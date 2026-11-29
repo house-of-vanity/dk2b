@@ -1,6 +1,8 @@
 //! Ask the X window manager and the keyboard seat which top-level window owns
 //! focus. Native Wayland surfaces are invisible to X; an inconclusive result
 //! must hide the HUD, even if an earlier observation belonged to Dota.
+mod panels;
+
 use super::Foreground;
 use std::{
     cell::RefCell,
@@ -23,6 +25,10 @@ x11rb::atom_manager! {
         _NET_WM_STATE,
         _NET_WM_STATE_FOCUSED,
         _NET_WM_STATE_HIDDEN,
+        _NET_WM_STATE_FULLSCREEN,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DOCK,
+        _NET_CLIENT_LIST,
         _NET_SUPPORTED,
         _NET_WM_NAME,
         UTF8_STRING,
@@ -38,12 +44,18 @@ struct Display {
     local_socket: bool,
     reports_hidden: bool,
     last_game: Option<GameWindow>,
+    panels: panels::Panels,
 }
 
 #[derive(Clone, Copy)]
 struct GameWindow {
     id: Window,
     owner_pid: Option<u32>,
+}
+
+struct Geometry {
+    bounds: [i32; 4],
+    fullscreen: bool,
 }
 
 static BOUNDS: RwLock<Option<[i32; 4]>> = RwLock::new(None);
@@ -58,6 +70,12 @@ fn one_id(reply: GetPropertyReply) -> Option<u32> {
         .then(|| reply.value32()?.next())
         .flatten()
         .filter(|id| *id != 0)
+}
+
+fn active_window(reply: GetPropertyReply) -> Option<Window> {
+    // Xfwm can append a zero after the active XID. We request the first
+    // WINDOW and independently verify it against the keyboard focus.
+    reply.value32()?.next().filter(|id| *id != 0)
 }
 
 fn client_rect(
@@ -154,6 +172,7 @@ impl Display {
             local_socket,
             reports_hidden,
             last_game: None,
+            panels: Default::default(),
         })
     }
 
@@ -169,7 +188,7 @@ impl Display {
             1,
         )?;
         let keyboard = c.get_input_focus()?;
-        let Some(window) = one_id(active.reply()?) else {
+        let Some(window) = active_window(active.reply()?) else {
             return Ok(None);
         };
         // During Alt+Tab/root focus and on XWayland over a native surface, a
@@ -242,7 +261,7 @@ impl Display {
         ))
     }
 
-    fn visible_bounds(&self, window: Window) -> Result<Option<[i32; 4]>, ReplyError> {
+    fn visible_geometry(&self, window: Window) -> Result<Option<Geometry>, ReplyError> {
         let c = &self.connection;
         let a = &self.atoms;
         let attributes = c.get_window_attributes(window)?;
@@ -257,13 +276,17 @@ impl Display {
                 .is_some_and(|mut ids| ids.any(|id| id == a._NET_WM_STATE_HIDDEN));
         let extent = geometry.reply()?;
         let origin = origin.reply()?;
+        let fullscreen = state
+            .value32()
+            .is_some_and(|mut ids| ids.any(|id| id == a._NET_WM_STATE_FULLSCREEN));
         Ok(client_rect(
             attributes.map_state,
             hidden,
             origin.same_screen,
             [origin.dst_x, origin.dst_y],
             [extent.width, extent.height],
-        ))
+        )
+        .map(|bounds| Geometry { bounds, fullscreen }))
     }
 
     fn focused(&mut self) -> Result<(Foreground, Option<[i32; 4]>), ReplyError> {
@@ -294,11 +317,16 @@ impl Display {
             }
             other => return Ok((other, None)),
         };
-        let Some(bounds) = self.visible_bounds(game.id)? else {
+        let Some(geometry) = self.visible_geometry(game.id)? else {
             return Ok((Foreground::Other, None));
         };
+        if kind == Foreground::Overlay && geometry.fullscreen && !self.wayland {
+            self.hide_panels(game.id, geometry.bounds);
+        } else {
+            self.panels = Default::default();
+        }
         self.last_game = Some(game);
-        Ok((kind, Some(bounds)))
+        Ok((kind, Some(geometry.bounds)))
     }
 }
 
@@ -317,7 +345,7 @@ impl Monitor {
             self.retry = Some(Instant::now() + Duration::from_secs(3));
             self.display = Display::open();
         }
-        match self.display.as_mut().map(Display::focused) {
+        let result = match self.display.as_mut().map(Display::focused) {
             Some(Ok(result)) => result,
             Some(Err(ReplyError::ConnectionError(_))) => {
                 self.display = None;
@@ -326,7 +354,13 @@ impl Monitor {
             }
             // A BadWindow while switching focus is ordinary; keep the socket.
             _ => (Foreground::Unknown, None),
+        };
+        if result.0 != Foreground::Overlay
+            && let Some(display) = &mut self.display
+        {
+            display.panels = Default::default();
         }
+        result
     }
 }
 
@@ -342,6 +376,22 @@ pub(super) fn foreground() -> Foreground {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn active_window_accepts_xfwm_padding() {
+        let reply = |id: u32, bytes_after| GetPropertyReply {
+            format: 32,
+            type_: AtomEnum::WINDOW.into(),
+            length: 1,
+            value_len: 1,
+            value: id.to_ne_bytes().to_vec(),
+            bytes_after,
+            ..Default::default()
+        };
+        assert_eq!(active_window(reply(42, 0)), Some(42));
+        assert_eq!(active_window(reply(42, 4)), Some(42));
+        assert_eq!(active_window(reply(0, 4)), None);
+        assert_eq!(active_window(GetPropertyReply::default()), None);
+    }
     #[test]
     fn geometry_tracks_the_client_and_drops_minimized_or_unmapped_games() {
         let geometry =

@@ -86,7 +86,7 @@ fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
         party_ui: Default::default(),
         pending_language: None,
         overlay: false,
-        overlay_created: false,
+        overlay_viewport: None,
         game_focus: Default::default(),
         interactive: false,
         quitting: false,

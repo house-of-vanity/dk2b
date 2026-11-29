@@ -332,11 +332,24 @@ verification bindings. See `rust/research/stats.md` for cases and results.
 ## Platforms
 
 Windows release build and native window/overlay interaction were checked.
-macOS and Linux have platform paths and tray adapters but have not been run on
-those systems. Linux builds require GTK3/AppIndicator and usual X11/Wayland
+On Linux/XFCE, Alt+D, Alt+I, the tray input toggle, dragging and buttons were
+checked with Dota running on X11. macOS has a platform path and tray adapter
+that still need native verification. Linux builds require GTK3/AppIndicator and usual X11/Wayland
 development libraries. On Linux the live overlay requires verifiable X11/XWayland
 foreground-window information. It stays hidden when the compositor withholds it.
 Wayland can also restrict global hotkeys and overlay stacking.
+
+If Alt+I minimizes Dota on X11, open Dota's launch options in Steam.
+Set `SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS=0 %command%` and keep any existing
+game arguments after `%command%`. If the launch options already contain
+`%command%`, prepend only `SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS=0`.
+Restart Dota to apply the setting. This also changes minimize behavior on
+Alt+Tab. Dota can rewrite the corresponding setting in `video.txt`.
+
+On XFCE/X11, dk2b temporarily hides panels on the game's monitor while the
+interactive HUD has focus over fullscreen Dota. Switching back to the desktop
+restores them. The panel's desktop auto-hide setting is preserved.
+
 macOS can require OS permission for hotkeys. A native external overlay over
 exclusive fullscreen is outside scope. No system-wide autostart service or
 installer is installed in this version.

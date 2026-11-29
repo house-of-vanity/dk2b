@@ -341,10 +341,12 @@ impl BuddyApp {
                 .clicked()
             {
                 self.prefs.position = [30., 70.];
-                ui.ctx().send_viewport_cmd_to(
-                    egui::ViewportId::from_hash_of("doka_overlay"),
-                    egui::ViewportCommand::OuterPosition(egui::pos2(30., 70.)),
-                );
+                if let Some(viewport) = self.overlay_viewport {
+                    ui.ctx().send_viewport_cmd_to(
+                        viewport,
+                        egui::ViewportCommand::OuterPosition(egui::pos2(30., 70.)),
+                    );
+                }
             }
         });
         card(

@@ -86,7 +86,7 @@ struct BuddyApp {
     pending_language: Option<Language>,
     overlay: bool,
     game_focus: crate::game_focus::GameFocus,
-    overlay_created: bool,
+    overlay_viewport: Option<egui::ViewportId>,
     interactive: bool,
     quitting: bool,
     question: String,
@@ -281,7 +281,7 @@ impl BuddyApp {
             pending_language: None,
             overlay: visual_proof,
             game_focus: Default::default(),
-            overlay_created: false,
+            overlay_viewport: None,
             interactive: false,
             quitting: false,
             question: String::new(),
@@ -1482,57 +1482,71 @@ impl eframe::App for BuddyApp {
                 .with_mouse_passthrough(!self.interactive)
                 .with_active(false)
                 .with_taskbar(false);
-            if !self.overlay_created {
+            let viewport = egui::ViewportId::from_hash_of("doka_overlay");
+            #[cfg(target_os = "linux")]
+            let viewport = {
+                // Map the passive HUD as a dock so Xfwm leaves focus with Dota.
+                // A separate, focusable viewport lets the game release its mouse
+                // grab when the user explicitly switches to overlay controls.
+                if self.interactive {
+                    builder = builder.with_active(true);
+                    egui::ViewportId::from_hash_of("doka_overlay_interactive")
+                } else {
+                    builder = builder.with_window_type(egui::X11WindowType::Dock);
+                    viewport
+                }
+            };
+            if self.overlay_viewport != Some(viewport) {
                 builder = builder
                     .with_position(self.prefs.position)
                     .with_inner_size(self.overlay_size);
-                self.overlay_created = true;
+                self.overlay_viewport = Some(viewport);
             }
-            ctx.show_viewport_immediate(
-                egui::ViewportId::from_hash_of("doka_overlay"),
-                builder,
-                |ctx, _| {
-                    if let Err(e) = self
-                        .native_opacity
-                        .apply(self.prefs.opacity, ctx.pixels_per_point())
-                    {
-                        self.toasts.error(format!("Windows transparency: {e}"));
+            ctx.show_viewport_immediate(viewport, builder, |ctx, _| {
+                if let Err(e) = self
+                    .native_opacity
+                    .apply(self.prefs.opacity, ctx.pixels_per_point())
+                {
+                    self.toasts.error(format!("Windows transparency: {e}"));
+                }
+                if !self.visual_proof && !self.test_preview {
+                    #[cfg(windows)]
+                    if let Err(e) = self.native_opacity.confine_to_game() {
+                        self.toasts.error(format!(
+                            "{}: {e}",
+                            i18n::current(ctx).pick("Overlay position", "Положение оверлея")
+                        ));
                     }
-                    if !self.visual_proof && !self.test_preview {
-                        #[cfg(windows)]
-                        if let Err(e) = self.native_opacity.confine_to_game() {
-                            self.toasts.error(format!(
-                                "{}: {e}",
-                                i18n::current(ctx).pick("Overlay position", "Положение оверлея")
-                            ));
-                        }
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        crate::game_focus::confine_viewport(ctx);
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    crate::game_focus::confine_viewport(ctx);
+                }
+                if ctx.input(|input| input.viewport().close_requested()) {
+                    self.overlay = false;
+                }
+                let compact = self.prefs.compact;
+                let content_height = self.overlay_panel(ctx);
+                if compact == self.prefs.compact {
+                    let min_height = if compact { 32.0 } else { 85.0 };
+                    let height = (content_height + 2.0 * self.prefs.panel_margin() + 1.4)
+                        .ceil()
+                        .clamp(min_height, 850.0);
+                    let target = egui::vec2(self.prefs.overlay_width(), height);
+                    if (target - self.overlay_size).abs().max_elem() >= 1.0 {
+                        self.overlay_size = target;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
                     }
-                    if ctx.input(|input| input.viewport().close_requested()) {
-                        self.overlay = false;
-                    }
-                    let compact = self.prefs.compact;
-                    let content_height = self.overlay_panel(ctx);
-                    if compact == self.prefs.compact {
-                        let min_height = if compact { 32.0 } else { 85.0 };
-                        let height = (content_height + 2.0 * self.prefs.panel_margin() + 1.4)
-                            .ceil()
-                            .clamp(min_height, 850.0);
-                        let target = egui::vec2(self.prefs.overlay_width(), height);
-                        if (target - self.overlay_size).abs().max_elem() >= 1.0 {
-                            self.overlay_size = target;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
-                        }
-                    }
-                    self.chat_text.show_active_card(ctx, &mut self.icons);
-                    if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
-                        self.prefs.position = [rect.min.x, rect.min.y];
-                    }
-                },
-            );
+                }
+                self.chat_text.show_active_card(ctx, &mut self.icons);
+                if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
+                    self.prefs.position = [rect.min.x, rect.min.y];
+                }
+            });
         } else {
-            self.overlay_created = false;
+            #[cfg(target_os = "linux")]
+            if self.overlay_viewport.is_some() {
+                self.interactive = false;
+            }
+            self.overlay_viewport = None;
             self.overlay_controls = false;
             self.native_opacity = Default::default();
         }
