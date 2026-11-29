@@ -1050,6 +1050,54 @@ impl BuddyApp {
             });
         });
         self.review_timeline(ui, detail);
+        ui.group(|ui| {
+            let ru = i18n::lang(ui) == Language::Russian;
+            ui.strong(if ru {
+                "Рекомендации ИИ в этот момент"
+            } else {
+                "AI recommendations at this time"
+            });
+            egui::ScrollArea::vertical()
+                .id_salt(("recorded_ai_recommendations", detail.summary.id))
+                .max_height(150.0)
+                .min_scrolled_height(150.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if let Some(plan) = &detail.replay.recorded {
+                        if plan.generating {
+                            ui.weak(if ru {
+                                "ИИ обрабатывает рекомендации…"
+                            } else {
+                                "AI is processing recommendations…"
+                            });
+                        }
+                        if let Some(error) = &plan.error {
+                            ui.colored_label(egui::Color32::LIGHT_RED, error);
+                        }
+                        for purchase in &plan.purchases {
+                            ui.label(format!(
+                                "{} · {} — {}",
+                                purchase.item.trim_start_matches("item_"),
+                                purchase.cost,
+                                purchase.reason_for(i18n::lang(ui))
+                            ));
+                        }
+                        if plan.purchases.is_empty() {
+                            ui.weak(if ru {
+                                "Рекомендаций о покупке пока нет"
+                            } else {
+                                "No purchase recommendations yet"
+                            });
+                        }
+                    } else {
+                        ui.weak(if ru {
+                            "На этот момент рекомендации ИИ не записаны"
+                        } else {
+                            "No AI recommendations recorded at this time"
+                        });
+                    }
+                });
+        });
         ui.separator();
         crate::hud::archive(ui, &detail.latest, &mut self.icons, &self.chat_text);
         crate::overlay_dashboard::teammates(
