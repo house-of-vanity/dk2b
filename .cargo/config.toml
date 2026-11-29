@@ -1,0 +1,3 @@
+[alias]
+test-party = "test --locked -p dk2b party"
+test-party-relay = "test --locked -p dk2b party_transport::tests::public_relay_carries_party_without_any_udp_path -- --ignored --exact"

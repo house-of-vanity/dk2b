@@ -1,0 +1,345 @@
+//! Index the retained GSI event buffer by match. A native HERO_KILL carries
+//! the victim and killer's player IDs, and its inner time is the match clock.
+use crate::model::{LocalCombatEvent, LocalCombatKind};
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::Value;
+
+pub fn initialize(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS match_kill_events (
+            match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+            stamp_source INTEGER NOT NULL, stamp REAL NOT NULL,
+            victim_slot INTEGER NOT NULL, killer_slot INTEGER NOT NULL,
+            game_clock REAL, local_slot INTEGER,
+            first_packet_id INTEGER NOT NULL REFERENCES gsi_packets(id),
+            PRIMARY KEY(match_id,stamp_source,stamp,victim_slot,killer_slot)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS match_kills_by_clock ON match_kill_events(match_id,game_clock);
+        CREATE TABLE IF NOT EXISTS match_local_slots (
+            match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+            slot INTEGER NOT NULL, PRIMARY KEY(match_id,slot)
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS timeline_index_progress (
+            session_id INTEGER PRIMARY KEY REFERENCES capture_sessions(id) ON DELETE CASCADE,
+            packet_id INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS packets_by_session ON gsi_packets(session_id,id);",
+    )?;
+    Ok(())
+}
+
+fn player_slot(v: &Value) -> Option<i64> {
+    v.as_i64().filter(|slot| (0..=9).contains(slot))
+}
+
+fn record_kills(db: &Connection, match_id: i64, packet_id: i64, raw: &Value) -> Result<()> {
+    let local = player_slot(&raw["player"]["player_slot"]);
+    if let Some(slot) = local {
+        db.prepare_cached("INSERT OR IGNORE INTO match_local_slots(match_id,slot) VALUES(?,?)")?
+            .execute(params![match_id, slot])?;
+    }
+    let events = &raw["events"];
+    let mut insert = db.prepare_cached(
+        "INSERT INTO match_kill_events(match_id,stamp_source,stamp,victim_slot,killer_slot,
+                                       game_clock,local_slot,first_packet_id)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+         ON CONFLICT(match_id,stamp_source,stamp,victim_slot,killer_slot) DO UPDATE SET
+             game_clock=coalesce(match_kill_events.game_clock,excluded.game_clock),
+             local_slot=coalesce(match_kill_events.local_slot,excluded.local_slot),
+             first_packet_id=min(match_kill_events.first_packet_id,excluded.first_packet_id)
+         WHERE (match_kill_events.game_clock IS NULL AND excluded.game_clock IS NOT NULL)
+            OR (match_kill_events.local_slot IS NULL AND excluded.local_slot IS NOT NULL)
+            OR excluded.first_packet_id<match_kill_events.first_packet_id",
+    )?;
+    let list = events.as_array().into_iter().flatten();
+    let named = events.as_object().into_iter().flat_map(|m| m.values());
+    for event in list.chain(named) {
+        if event["event_type"] != "generic_event" {
+            continue;
+        }
+        let decoded;
+        let payload = if let Some(s) = event["data"].as_str() {
+            if !s.contains("CHAT_MESSAGE_HERO_KILL") {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(s) else {
+                continue;
+            };
+            decoded = value;
+            &decoded
+        } else {
+            &event["data"]
+        };
+        if payload["type"] != "CHAT_MESSAGE_HERO_KILL" {
+            continue;
+        }
+        // Real GSI spells these playerid1/playerid2. Some protobuf serializers
+        // expose the wire field names playerid_1/playerid_2. Slot zero is valid.
+        let slot = |name: &str, alternate: &str| {
+            payload
+                .get(name)
+                .or_else(|| payload.get(alternate))
+                .and_then(player_slot)
+                .unwrap_or(-1)
+        };
+        let (victim, killer) = (
+            slot("playerid1", "playerid_1"),
+            slot("playerid2", "playerid_2"),
+        );
+        let (source, stamp, clock) = if let Some(time) = payload["time"].as_f64() {
+            (0, time, Some(time))
+        } else if let Some(outer) = event["game_time"].as_f64() {
+            let converted = raw["map"]["clock_time"]
+                .as_f64()
+                .zip(raw["map"]["game_time"].as_f64())
+                .map(|(clock, now)| clock + (outer - now));
+            (1, outer, converted)
+        } else {
+            // Still stored in the original packet; receipt time would count
+            // the same buffered event repeatedly and invent a match clock.
+            continue;
+        };
+        insert.execute(params![
+            match_id, source, stamp, victim, killer, clock, local, packet_id
+        ])?;
+    }
+    Ok(())
+}
+
+pub fn record(
+    db: &Connection,
+    match_id: i64,
+    packet_id: i64,
+    session_id: i64,
+    received: i64,
+    raw: &Value,
+) -> Result<()> {
+    record_kills(db, match_id, packet_id, raw)?;
+    crate::tavern::record(db, match_id, packet_id, session_id, received, raw)?;
+    db.prepare_cached(
+        "INSERT INTO timeline_index_progress(session_id,packet_id) VALUES(?1,?2)
+         ON CONFLICT(session_id) DO UPDATE SET packet_id=excluded.packet_id WHERE packet_id<excluded.packet_id"
+    )?.execute(params![session_id,packet_id])?;
+    Ok(())
+}
+
+/// Upgrade only the requested archive. A live capture starts a fresh session
+/// and commits its projection with each packet. Historical sessions never
+/// overwrite that cursor. A failed/interrupted batch can be replayed.
+pub fn ensure_indexed(db: &mut Connection, match_id: i64) -> Result<()> {
+    const NEXT: &str = "SELECT s.id,coalesce(t.packet_id,0) FROM capture_sessions s
+         LEFT JOIN timeline_index_progress t ON t.session_id=s.id
+         WHERE s.match_id=? AND EXISTS (SELECT 1 FROM gsi_packets p
+             WHERE p.match_id=s.match_id AND p.session_id=s.id AND p.id>coalesce(t.packet_id,0))
+         ORDER BY s.id LIMIT 1";
+    loop {
+        let remaining = db
+            .prepare_cached(NEXT)?
+            .query_row([match_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })
+            .optional()?;
+        let Some((session_id, through)) = remaining else {
+            return Ok(());
+        };
+        // The retained GSI documents can be large. Locate and decode them on
+        // the reader before competing with live ingestion for SQLite's writer.
+        let batch = {
+            let mut stmt = db.prepare_cached(
+                "SELECT id,received_at,raw_json FROM gsi_packets WHERE match_id=? AND session_id=? AND id>? ORDER BY id LIMIT 32"
+            )?;
+            let mut rows = stmt.query(params![match_id, session_id, through])?;
+            let mut batch = Vec::new();
+            while let Some(row) = rows.next()? {
+                let raw = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
+                batch.push((row.get(0)?, row.get(1)?, raw));
+            }
+            batch
+        };
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: Option<i64> = tx
+            .query_row(
+                "SELECT packet_id FROM timeline_index_progress WHERE session_id=?",
+                [session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if current.unwrap_or(0) != through {
+            // Another reviewer already committed this batch while it was decoded.
+            continue;
+        }
+        for (packet, received, raw) in batch {
+            record(&tx, match_id, packet, session_id, received, &raw)?;
+        }
+        tx.commit()?;
+    }
+}
+
+pub fn local_marks(db: &Connection, match_id: i64) -> Result<Vec<LocalCombatEvent>> {
+    let mut query = db.prepare_cached(
+        "SELECT game_clock,victim_slot,killer_slot,coalesce(local_slot,
+             (SELECT CASE WHEN count(*)=1 THEN min(slot) END FROM match_local_slots WHERE match_id=?1)) AS actor
+         FROM match_kill_events WHERE match_id=?1 AND game_clock IS NOT NULL
+         AND (victim_slot=actor OR (killer_slot=actor AND victim_slot>=0))
+         ORDER BY game_clock,victim_slot,killer_slot"
+    )?;
+    Ok(query
+        .query_map([match_id], |r| {
+            let victim: i64 = r.get(1)?;
+            let killer: i64 = r.get(2)?;
+            let actor: i64 = r.get(3)?;
+            let (kind, other) = if victim == actor {
+                (LocalCombatKind::Death, killer)
+            } else {
+                (LocalCombatKind::Kill, victim)
+            };
+            Ok(LocalCombatEvent {
+                clock: r.get(0)?,
+                kind,
+                other_slot: (other >= 0).then_some(other),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    use serde_json::json;
+    use std::path::Path;
+
+    fn packet(clock: i64, events: Value) -> Value {
+        json!({"map":{"matchid":"42","clock_time":clock,"game_time":clock+110},
+            "player":{"steamid":"test","team_name":"radiant","player_slot":0},
+            "hero":{"name":"npc_dota_hero_sniper","alive":true}, "events":events})
+    }
+
+    fn event(victim: i64, killer: i64, time: f64) -> Value {
+        json!({"event_type":"generic_event","game_time":time.floor() as i64+110,
+            "data":json!({"type":"CHAT_MESSAGE_HERO_KILL","playerid1":victim,
+                          "playerid2":killer,"time":time,"value":200}).to_string()})
+    }
+
+    #[test]
+    fn repeated_buffers_count_each_slot_pair_once_and_project_only_local_actions() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let events = json!([event(5,0,273.266), event(6,0,273.266), event(7,9,274.0),
+            event(0,-1,280.3),event(0,0,290.0),
+            {"event_type":"generic_event","data":{"type":"CHAT_MESSAGE_STREAK_KILL","playerid1":0,"time":280}},
+            {"event_type":"generic_event","data":"malformed"}]);
+        let first = packet(290, events.clone());
+        let id = store.append(&first, 100)?;
+        store.close_sessions("recording paused")?;
+        store.append(&packet(295, events.clone()), 200)?;
+        let mut other = first;
+        other["map"]["matchid"] = json!("43");
+        store.append(&other, 300)?;
+        let db = store.connection();
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM match_kill_events WHERE match_id=?",
+                [id],
+                |r| r.get::<_, i64>(0)
+            )?,
+            5
+        );
+        let markers = store.detail_at(id, Some(290.0))?.timeline.events;
+        assert_eq!(
+            markers,
+            vec![
+                LocalCombatEvent {
+                    clock: 273.266,
+                    kind: LocalCombatKind::Kill,
+                    other_slot: Some(5)
+                },
+                LocalCombatEvent {
+                    clock: 273.266,
+                    kind: LocalCombatKind::Kill,
+                    other_slot: Some(6)
+                },
+                LocalCombatEvent {
+                    clock: 280.3,
+                    kind: LocalCombatKind::Death,
+                    other_slot: None
+                },
+                LocalCombatEvent {
+                    clock: 290.0,
+                    kind: LocalCombatKind::Death,
+                    other_slot: Some(0)
+                }
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn outer_clock_fallback_and_only_unambiguous_local_slot_linkage() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let old = json!({"event0":{"event_type":"generic_event","game_time":100,
+            "data":{"type":"CHAT_MESSAGE_HERO_KILL","playerid_1":9,"playerid_2":5}}});
+        let mut first = packet(-5, old);
+        first["player"]
+            .as_object_mut()
+            .unwrap()
+            .remove("player_slot");
+        let id = store.append(&first, 100)?;
+        assert!(local_marks(store.connection(), id)?.is_empty());
+        let mut next = packet(0, Value::Null);
+        next["player"]["player_slot"] = json!(5);
+        store.append(&next, 200)?;
+        assert_eq!(
+            local_marks(store.connection(), id)?,
+            vec![LocalCombatEvent {
+                clock: -10.,
+                kind: LocalCombatKind::Kill,
+                other_slot: Some(9)
+            }]
+        );
+        next["player"]["player_slot"] = json!(7);
+        store.append(&next, 300)?;
+        assert!(local_marks(store.connection(), id)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn upgrading_a_match_indexes_old_sessions_alongside_new_live_packets_only_once() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("test.sqlite");
+        let mut store = Store::open(&file)?;
+        let mut before = packet(1, json!([event(0, 7, 1.2)]));
+        before["hero"]["alive"] = json!(false);
+        let id = store.append(&before, 1000)?;
+        for time in 2..70 {
+            before["map"]["clock_time"] = json!(time);
+            store.append(&before, time * 1000)?;
+        }
+        drop(store);
+        let mut reader = Connection::open(&file)?;
+        reader.execute_batch(
+            "DELETE FROM match_kill_events; DELETE FROM timeline_index_progress;
+                              DELETE FROM match_local_slots; DELETE FROM tavern_intervals;",
+        )?;
+        let mut store = Store::open(&file)?;
+        store.append(&packet(100, json!([event(5, 0, 99.9)])), 100_000)?;
+        assert_eq!(local_marks(&reader, id)?.len(), 1);
+        // A failed batch cannot move the cursor past unprocessed history.
+        reader.execute_batch(
+            "CREATE TEMP TRIGGER fail_migration BEFORE INSERT ON timeline_index_progress
+                             BEGIN SELECT raise(ABORT,'simulated write failure'); END;",
+        )?;
+        assert!(ensure_indexed(&mut reader, id).is_err());
+        assert_eq!(local_marks(&reader, id)?.len(), 1);
+        reader.execute_batch("DROP TRIGGER fail_migration")?;
+        ensure_indexed(&mut reader, id)?;
+        let timeline = store.detail(id)?.timeline;
+        assert_eq!(timeline.events.len(), 2);
+        assert_eq!(timeline.events[0].clock, 1.2);
+        assert_eq!(timeline.tavern.len(), 1);
+        let changes = reader.total_changes();
+        ensure_indexed(&mut reader, id)?;
+        assert_eq!(reader.total_changes(), changes);
+        Ok(())
+    }
+}

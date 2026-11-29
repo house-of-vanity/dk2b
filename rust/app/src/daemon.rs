@@ -1,0 +1,764 @@
+mod reports;
+mod simulation;
+mod socket_push;
+mod team;
+
+use crate::{
+    config::{self, Config},
+    model::*,
+    platform,
+    store::{self, Store},
+};
+use anyhow::{Context, Result};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{
+        DefaultBodyLimit, Path, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+
+struct Inner {
+    team: team::LiveTeam,
+    live_updates: tokio::sync::watch::Sender<Option<Arc<LiveUpdate>>>,
+    metrics: crate::overlay_metrics::PlayerMetrics,
+    tracker: crate::overlay_metrics::PlayerTracker,
+    last_recorded_plan: Option<(i64, Option<OverlayPlan>)>,
+    store: Store,
+    coach: crate::overlay_coach::Coach,
+    farm: crate::overlay_metrics::FarmTracker,
+    config: Config,
+    health: Health,
+    live: Option<Value>,
+    item_prices: Arc<Value>,
+    live_match_id: Option<i64>,
+}
+
+impl Inner {
+    fn record_plan(&mut self) {
+        let Some(id) = self.live_match_id else {
+            self.last_recorded_plan = None;
+            return;
+        };
+        let current = &self.coach.plan;
+        if self
+            .last_recorded_plan
+            .as_ref()
+            .is_some_and(|(old_id, old)| *old_id == id && old == current)
+        {
+            return;
+        }
+        match crate::replay::record_visible(self.store.connection(), id, current.as_ref()) {
+            Ok(()) => self.last_recorded_plan = Some((id, current.clone())),
+            Err(error) => {
+                self.health.message = format!("Overlay history write failed: {error:#}");
+                eprintln!("{}", self.health.message);
+            }
+        }
+    }
+
+    fn share_local(&self, party: &crate::party::Party) {
+        let frame = self
+            .live
+            .as_ref()
+            .and_then(crate::team_state::TeamFrame::from_gsi)
+            .filter(|_| self.live_match_id.is_some())
+            .map(|mut f| {
+                if let Some(plan) = &self.coach.plan {
+                    f.set_build_intent(&plan.selected_intent);
+                }
+                let combo = self
+                    .coach
+                    .plan
+                    .as_ref()
+                    .map_or(&[][..], |p| p.combo.as_slice());
+                f.set_readiness(combo, &self.metrics);
+                f
+            });
+        self.team.set_local(self.live_match_id.zip(frame.clone()));
+        let age_ms = now_ms()
+            .saturating_sub(self.health.last_received.unwrap_or_default())
+            .max(0);
+        party.set_local_team(frame, std::time::Duration::from_millis(age_ms as u64));
+        if self.live_updates.receiver_count() > 0 {
+            self.live_updates.send_replace(Some(Arc::new(LiveUpdate {
+                match_id: self.live_match_id,
+                last_received: self.health.last_received,
+                live: self
+                    .live
+                    .clone()
+                    .map(|v| crate::presentation::enrich(v, &self.item_prices)),
+                metrics: self.metrics.clone(),
+                farm: self.farm.pace(),
+                plan: self.coach.plan.clone(),
+            })));
+        }
+    }
+
+    fn plan_work(&mut self, manual: bool) -> Result<Option<crate::overlay_coach::Work>> {
+        let (Some(id), Some(packet)) = (self.live_match_id, self.live.as_ref()) else {
+            anyhow::ensure!(!manual, "No current recorded match");
+            return Ok(None);
+        };
+        self.coach.set_teammates(self.team.members(Some(id)));
+        self.coach.set_metrics(self.metrics.clone());
+        self.coach
+            .prepare(self.store.connection(), id, packet, &self.config.ai, manual)
+    }
+}
+
+#[derive(Clone)]
+struct AppState {
+    reports: reports::Reports,
+    inner: Arc<Mutex<Inner>>,
+    archive: Arc<tokio::sync::Mutex<Store>>,
+    queue: Arc<Semaphore>,
+    stop: CancellationToken,
+    dir: PathBuf,
+    own_account: Option<String>,
+    assets: Arc<crate::assets::Assets>,
+    ai: Arc<crate::ai::AiService>,
+    party: crate::party::Party,
+    team: team::LiveTeam,
+    live_updates: tokio::sync::watch::Sender<Option<Arc<LiveUpdate>>>,
+    simulations: simulation::Simulations,
+}
+
+async fn icon(
+    State(state): State<AppState>,
+    Path((kind, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let token = match state.token().await {
+        Ok(t) => t,
+        Err(e) => return failure(e),
+    };
+    if !authorized(&headers, &token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !crate::assets::valid(&kind, &name) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match state.assets.get(&kind, &name).await {
+        Ok(bytes) => (
+            [
+                ("content-type", "image/png"),
+                ("cache-control", "private, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "Icon unavailable").into_response(),
+    }
+}
+
+impl AppState {
+    fn launch_plan(&self, work: crate::overlay_coach::Work) {
+        let state = self.clone();
+        tokio::spawn(async move {
+            let directory = state.dir.join("knowledge");
+            let task = std::panic::AssertUnwindSafe(work.generate(&state.ai, &directory));
+            use futures_util::FutureExt;
+            let result = tokio::select! {
+                _=work.cancel.cancelled()=>return,
+                result=tokio::time::timeout(std::time::Duration::from_secs(600),task.catch_unwind())=>match result {
+                    Ok(Ok(result))=>result,
+                    Ok(Err(_))=>Err(anyhow::anyhow!("The plan worker stopped unexpectedly. Retry is available.")),
+                    Err(_)=>Err(anyhow::anyhow!("AI plan timed out after 10 minutes.")),
+                }
+            };
+            let party = state.party.clone();
+            if let Err(e) = state
+                .blocking(move |s| {
+                    if let Some(raw) = s.live.as_ref() {
+                        s.coach.set_teammates(s.team.members(s.live_match_id));
+                        s.coach.complete(s.store.connection(), &work, raw, result)?;
+                        s.record_plan();
+                        s.share_local(&party);
+                    }
+                    Ok(())
+                })
+                .await
+            {
+                eprintln!("Overlay plan: {e:#}");
+            }
+            state.ai.notify();
+        });
+    }
+
+    async fn refresh_plan(&self, match_id: Option<i64>, settings_changed: bool) -> Result<()> {
+        let party = self.party.clone();
+        let work = self
+            .blocking(move |s| {
+                if let Some(id) = match_id {
+                    anyhow::ensure!(s.live_match_id == Some(id), "The active match changed");
+                }
+                if settings_changed {
+                    s.coach.cancel_generation();
+                }
+                let work = s.plan_work(match_id.is_some())?;
+                s.record_plan();
+                s.share_local(&party);
+                Ok(work)
+            })
+            .await?;
+        if let Some(work) = work {
+            self.launch_plan(work);
+        }
+        self.ai.notify();
+        Ok(())
+    }
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Inner) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        // Bound queued disk work; an HTTP failure never claims that a packet was saved.
+        let permit = self.queue.clone().acquire_owned().await?;
+        let state = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut inner = state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Storage worker lock poisoned"))?;
+            work(&mut inner)
+        })
+        .await?
+    }
+
+    async fn token(&self) -> Result<String> {
+        self.blocking(|s| Ok(s.config.token.clone())).await
+    }
+
+    async fn select_history(
+        &self,
+        selected: &mut Option<MatchSelection>,
+        next: MatchSelection,
+    ) -> Result<()> {
+        self.team.flush(None).await?;
+        if selected.is_none_or(|old| old.id != next.id) {
+            // Legacy recordings may have thousands of snapshots to index. Keep
+            // parsing them off the recorder lock and reuse the index while seeking.
+            let path = self.dir.join("matches.sqlite3");
+            let permit = self.queue.clone().acquire_owned().await?;
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let _permit = permit;
+                let mut db = rusqlite::Connection::open_with_flags(
+                    path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+                )?;
+                db.busy_timeout(std::time::Duration::from_secs(5))?;
+                db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+                crate::kill_events::ensure_indexed(&mut db, next.id)
+            })
+            .await?
+            .context("Could not prepare the recorded match timeline")?;
+        }
+        *selected = Some(next);
+        Ok(())
+    }
+
+    async fn snapshot(&self, selected: Option<MatchSelection>) -> Result<UiSnapshot> {
+        let party = self.party.snapshot();
+        let delivery = self.reports.latest();
+        let (mut snapshot, prices) = self
+            .blocking(move |s| {
+                let mut health = s.health.clone();
+                if let Some(err) = s.team.error.lock().unwrap().as_ref() {
+                    health.message = err.clone();
+                }
+                Ok((
+                    UiSnapshot {
+                        report_endpoint: s.config.report_endpoint.clone(),
+                        report_delivery: delivery,
+                        ai_settings_saved: false,
+                        metrics: s.metrics.clone(),
+                        replay_run: None,
+                        teammates: s.team.members(s.live_match_id),
+                        party,
+                        language: s.config.language,
+                        health,
+                        live: s
+                            .live
+                            .clone()
+                            .map(|v| crate::presentation::enrich(v, &s.item_prices)),
+                        matches: s.store.list()?,
+                        selected: None,
+                        ai_reply: None,
+                        error: None,
+                        ai_requests: Vec::new(),
+                        live_match_id: s.live_match_id,
+                        protocol_version: PROTOCOL_VERSION,
+                        overlay_plan: s.coach.plan.clone(),
+                        overlay_ai_enabled: s.config.ai.enabled,
+                        farm: s.farm.pace(),
+                    },
+                    s.item_prices.clone(),
+                ))
+            })
+            .await?;
+        if let Some(point) = selected {
+            let reader = self.archive.clone().lock_owned().await;
+            snapshot.selected = Some(
+                tokio::task::spawn_blocking(move || -> Result<MatchDetail> {
+                    let mut detail = match point.clock {
+                        Some(clock) => reader.detail_at(point.id, Some(clock))?,
+                        None => reader.detail(point.id)?,
+                    };
+                    detail.latest = crate::presentation::enrich(detail.latest, &prices);
+                    Ok(detail)
+                })
+                .await??,
+            );
+        }
+        snapshot.ai_requests = self
+            .ai
+            .list(snapshot.live_match_id, selected.map(|s| s.id))
+            .await?;
+        Ok(snapshot)
+    }
+}
+
+fn failure(error: impl std::fmt::Display) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":error.to_string()})),
+    )
+        .into_response()
+}
+
+async fn ingest(State(state): State<AppState>, bytes: Bytes) -> Response {
+    let packet: Value = match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(obj)) => Value::Object(obj),
+        _ => return (StatusCode::BAD_REQUEST, "Expected JSON object").into_response(),
+    };
+    let token = match state.token().await {
+        Ok(t) => t,
+        Err(e) => return failure(e),
+    };
+    if packet.pointer("/auth/token").and_then(Value::as_str) != Some(token.as_str()) {
+        return (StatusCode::FORBIDDEN, "Invalid GSI token").into_response();
+    }
+    let own = state.own_account.clone();
+    let party = state.party.clone();
+    match state.blocking(move |s| {
+        let received = now_ms();
+        s.health.received += 1;
+        s.health.last_received = Some(received);
+        let candidate = store::classify(&packet, own.as_deref());
+        if let Err(reason) = candidate {
+            s.health.ignored += 1;
+            s.health.message = reason.clone();
+            // Do not leave a previous match looking live when back in the menu.
+            s.live = None;
+            s.live_match_id=None;
+            s.tracker.reset();
+            s.metrics=Default::default();
+            s.last_recorded_plan=None;
+            s.coach.reset();
+            s.farm.reset();
+            s.share_local(&party);
+            s.store.close_sessions("left eligible match")?;
+            return Ok((json!({"saved":false,"reason":reason}),None));
+        }
+        // Game heartbeats advance party expiry even when local recording is paused.
+        if matches!(packet.pointer("/map/game_state").and_then(Value::as_str),
+            Some("DOTA_GAMERULES_STATE_HERO_SELECTION" | "DOTA_GAMERULES_STATE_STRATEGY_TIME"
+                | "DOTA_GAMERULES_STATE_TEAM_SHOWCASE" | "DOTA_GAMERULES_STATE_PRE_GAME"
+                | "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS")) {
+            party.activity();
+        }
+        let clean = store::sanitize(packet);
+        if !s.health.recording {
+            s.live = Some(clean);
+            s.live_match_id=None;
+            s.coach.reset();
+            s.farm.reset();
+            s.tracker.reset();
+            s.metrics=Default::default();
+            s.last_recorded_plan=None;
+            s.share_local(&party);
+            return Ok((json!({"saved":false,"reason":"Recording paused"}),None));
+        }
+        match s.store.append(&clean, received) {
+            Ok(id) => {
+                s.farm.observe(id,&clean);
+                s.metrics=s.tracker.observe(id,&clean);
+                s.live_match_id=Some(id);
+                s.health.saved += 1;
+                s.health.message = if store::is_local_test(&clean) {
+                    "Recording local bot/test game (synthetic local match ID)."
+                } else {"Recording. Native GSI may not report lobby type/mode; public classification is heuristic."}.into();
+                s.live = Some(clean);
+                let work = s.plan_work(false).unwrap_or_else(|e| {
+                    eprintln!("Overlay planning unavailable: {e:#}");
+                    None
+                });
+                s.record_plan();
+                s.share_local(&party);
+                Ok((json!({"saved":true,"match_id":id}),work))
+            },
+            Err(e) => {
+                s.health.message = format!("STORAGE ERROR: {e}. Packet was NOT acknowledged as saved.");
+                Err(e)
+            }
+        }
+    }).await {
+        Ok((result,work)) => {
+            if let Some(work) = work {state.launch_plan(work);state.ai.notify();}
+            Json(result).into_response()
+        },
+        Err(e) => failure(e),
+    }
+}
+
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    headers.get("authorization").and_then(|v| v.to_str().ok())
+        == Some(format!("Bearer {token}").as_str())
+}
+
+async fn health(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let token = match state.token().await {
+        Ok(t) => t,
+        Err(e) => return failure(e),
+    };
+    if !authorized(&headers, &token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match state.snapshot(None).await {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => failure(e),
+    }
+}
+
+async fn websocket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let token = match state.token().await {
+        Ok(t) => t,
+        Err(e) => return failure(e),
+    };
+    if !authorized(&headers, &token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // Browsers cannot open authenticated sockets from an unrelated website.
+    if headers.contains_key("origin") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    ws.max_message_size(64 * 1024)
+        .on_upgrade(move |socket| serve_socket(socket, state))
+}
+
+async fn serve_socket(socket: WebSocket, state: AppState) {
+    use futures_util::StreamExt;
+    let (sink, input) = socket.split();
+    let (send, replies) = tokio::sync::mpsc::channel(2);
+    let refresh = tokio::sync::Notify::new();
+    let writer = socket_push::write(
+        sink,
+        replies,
+        &refresh,
+        state.live_updates.subscribe(),
+        state.team.subscribe(),
+        state.party.subscribe(),
+    );
+    // Dropping either side closes this socket without cancelling daemon-owned AI work.
+    tokio::select! {
+        _=state.stop.cancelled()=>{},
+        _=writer=>{},
+        _=socket_commands(input, &state, send, &refresh)=>{},
+    }
+}
+
+async fn socket_commands(
+    mut input: futures_util::stream::SplitStream<WebSocket>,
+    state: &AppState,
+    replies: tokio::sync::mpsc::Sender<socket_push::Full>,
+    refresh: &tokio::sync::Notify,
+) {
+    use futures_util::StreamExt;
+    let mut selected = None;
+    let mut changes = state.ai.subscribe();
+    let mut report_changes = state.reports.subscribe();
+    let mut party_changes = state.party.subscribe();
+    let mut replay: Option<tokio::sync::watch::Receiver<ReplayRun>> = None;
+    let mut wait_replay = false;
+    let mut fast_team = false;
+    party_changes.borrow_and_update();
+    let mut watch_party = true;
+    loop {
+        let mut error = None;
+        let mut ai_settings_saved = false;
+        tokio::select! {
+            biased;
+            _=state.stop.cancelled()=>break,
+            incoming=input.next()=>{
+                let Some(Ok(message))=incoming else{break;};
+                let Message::Text(text)=message else{if matches!(message,Message::Close(_)){break;}continue;};
+                let command:ClientCommand=match serde_json::from_str(&text){Ok(c)=>c,Err(_)=>{error=Some("Invalid command".into());ClientCommand::Refresh}};
+                let action:Result<()>=match command {
+                    ClientCommand::Refresh=>Ok(()),
+                    ClientCommand::SetReportEndpoint(value)=>{
+                        let dir = state.dir.clone();
+                        state.blocking(move|s| {
+                            let mut next=s.config.clone();
+                            next.report_endpoint=if value.trim().is_empty() {String::new()}
+                                else {crate::party_transport::canonical_id(&value)?};
+                            config::save(&dir,&next)?;
+                            s.config=next;
+                            Ok(())
+                        }).await
+                    },
+                    ClientCommand::SendReport(draft)=>{
+                        let destination = state.blocking(|s| Ok(s.config.report_endpoint.clone())).await;
+                        destination.and_then(|destination| state.reports.start(state.clone(), draft, destination))
+                    },
+                    ClientCommand::SubscribeTeamUpdates=>{fast_team=true;Ok(())},
+                    ClientCommand::SimulateOverlay{request_id,match_id,cursor}=>{
+                        replay=Some(state.simulations.start(state,request_id,match_id,cursor));Ok(())
+                    },
+                    ClientCommand::Party(command)=>state.party.command(command).await,
+                    ClientCommand::SetLanguage(language)=>{
+                        let dir = state.dir.clone();
+                        let result = state.blocking(move |s| {
+                            let mut next = s.config.clone();
+                            next.language = language;
+                            config::save(&dir, &next)?;
+                            s.config = next;
+                            Ok(())
+                        }).await;
+                        if result.is_ok() {state.ai.notify();}
+                        result
+                    },
+                    ClientCommand::SelectMatch(id)=>state.select_history(&mut selected,MatchSelection{id,clock:None}).await,
+                    ClientCommand::SeekMatch{match_id,clock_seconds}=>state.select_history(&mut selected,MatchSelection{id:match_id,clock:Some(clock_seconds)}).await,
+                    ClientCommand::SetRecording(enabled)=>{let party=state.party.clone(); state.blocking(move|s|{
+                        if !enabled{s.store.close_sessions("recording paused")?;s.coach.reset();s.farm.reset();s.tracker.reset();s.metrics=Default::default();s.last_recorded_plan=None;s.live_match_id=None;s.share_local(&party);}
+                        s.health.recording=enabled;s.health.message=if enabled{"Waiting for GSI"}else{"Recording paused"}.into();Ok(())
+                    }).await},
+                    ClientCommand::SaveAi(ai)=>{
+                        let dir=state.dir.clone();
+                        match state.blocking(move|s|{let mut next=s.config.clone();next.ai=ai;config::save(&dir,&next)?;s.config=next;Ok(())}).await {
+                            Ok(())=>{ai_settings_saved=true;state.refresh_plan(None,true).await},Err(e)=>Err(e)
+                        }
+                    },
+                    ClientCommand::RefreshOverlayPlan{match_id}=>state.refresh_plan(Some(match_id),false).await,
+                    ClientCommand::SelectBuildIntent{match_id,intent_id}=>{
+                        let party = state.party.clone();
+                        let work = state.blocking(move |s| {
+                            anyhow::ensure!(s.live_match_id == Some(match_id), "The active match changed");
+                            s.coach.select(s.store.connection(), match_id, &intent_id)?;
+                            let work=s.plan_work(false)?;
+                            s.record_plan();
+                            s.share_local(&party);
+                            Ok(work)
+                        }).await;
+                        work.map(|work| {
+                            if let Some(work) = work { state.launch_plan(work); }
+                            state.ai.notify();
+                        })
+                    },
+                    ClientCommand::InstallGsi=>state.blocking(|s|{
+                        let path=platform::install_gsi(s.config.port,&s.config.token)?;
+                        s.health.message=format!("GSI config installed: {}. Enable -gamestateintegration and restart Dota yourself.",path.display());Ok(())
+                    }).await,
+                    ClientCommand::AskAi{question,match_id,request_id,cursor}=>{
+                        let ready = if cursor.is_some(){state.team.flush(match_id).await}else{Ok(())};
+                        if let Err(e) = ready {Err(e)} else {match state.blocking(move|s|{
+                            let target=match_id.or(s.live_match_id);
+                            let teammates=s.team.members(target);
+                            Ok((s.config.chat_settings(),target,crate::ai_db::QuestionPoint::new(cursor,teammates)))
+                        }).await {
+                            Ok((config,target,point))=>state.ai.submit(target,question,config,None,request_id,point).await.map(|_|()),Err(e)=>Err(e)
+                        }}
+                    },
+                    ClientCommand::RetryAi{request_id}=>{
+                        match state.blocking(|s|Ok(s.config.chat_settings())).await {
+                            Ok(config)=>state.ai.retry(request_id,config).await.map(|_|()),Err(e)=>Err(e)
+                        }
+                    },
+                    ClientCommand::CancelAi{request_id}=>state.ai.cancel(&request_id),
+                    ClientCommand::Shutdown=>{state.stop.cancel();break;},
+                };
+                if let Err(e)=action{error=Some(format!("{e:#}"));}
+            },
+            _=refresh.notified(), if fast_team => {},
+            _=async { if let Some(r)=&mut replay {let _=r.changed().await;} }, if wait_replay => {},
+            _=changes.changed()=>{},
+            _=report_changes.changed()=>{},
+            result=party_changes.changed(), if watch_party => {watch_party = result.is_ok();},
+        }
+        let before = state.live_updates.borrow().clone();
+        let snapshot = match state.snapshot(selected).await {
+            Ok(mut snapshot) => {
+                snapshot.replay_run = replay.as_mut().map(|r| r.borrow_and_update().clone());
+                wait_replay = snapshot.replay_run.as_ref().is_some_and(|r| r.pending);
+                snapshot.error = error;
+                snapshot.ai_settings_saved = ai_settings_saved;
+                snapshot
+            }
+            Err(e) => UiSnapshot {
+                error: Some(format!("{e:#}")),
+                ..Default::default()
+            },
+        };
+        if replies
+            .send(socket_push::Full {
+                snapshot,
+                before,
+                fast: fast_team,
+            })
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+    // Generations belong to the daemon and are deliberately not cancelled here.
+}
+
+pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
+    eprintln!("Starting daemon in {}", dir.display());
+    std::fs::create_dir_all(&dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("daemon.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock)
+        .context("Daemon already running for this data directory")?;
+    // Bind before database recovery; a second daemon cannot mutate the active writer's sessions.
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, config.port))
+        .await
+        .context("Cannot bind daemon port; another program may already use it")?;
+    let db_path = dir.join("matches.sqlite3");
+    let store = Store::open(&db_path)?;
+    let ai = crate::ai::AiService::new(crate::ai_db::AiDb::new(db_path.clone())?, dir.clone());
+    eprintln!("SQLite ready; discovering Dota installation");
+    let message = match platform::install_gsi(config.port, &config.token) {
+        Ok(p) => format!(
+            "GSI config: {}. Enable -gamestateintegration in Steam and restart Dota yourself. Waiting for packets.",
+            p.display()
+        ),
+        Err(e) => format!(
+            "Waiting for GSI. Config not installed: {e}. Use Install GSI after setting DOKA_DOTA_DIR if needed."
+        ),
+    };
+    let item_prices = match std::fs::read(dir.join("item-prices.json")) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .context("Invalid optional item-prices.json; expected a name-to-price object")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(e.into()),
+    };
+    anyhow::ensure!(
+        item_prices.is_object(),
+        "item-prices.json must contain a name-to-price object"
+    );
+    let assets = Arc::new(crate::assets::Assets::new(dir.join("icons"))?);
+    let party_stop = tokio_util::sync::CancellationToken::new();
+    let (team, team_writer) = team::LiveTeam::open(&db_path)?;
+    let live_updates = tokio::sync::watch::channel(None).0;
+    let (party, mut team_events) = crate::party::Party::start(dir.clone(), party_stop.clone());
+    let incoming_team = team.clone();
+    let team_receiver = tokio::task::spawn_blocking(move || {
+        while let Some(event) = team_events.blocking_recv() {
+            incoming_team.apply(event);
+        }
+    });
+    let state = AppState {
+        reports: reports::Reports::new(&dir),
+        archive: Arc::new(tokio::sync::Mutex::new(Store::read_only(&db_path)?)),
+        inner: Arc::new(Mutex::new(Inner {
+            team: team.clone(),
+            live_updates: live_updates.clone(),
+            tracker: Default::default(),
+            metrics: Default::default(),
+            last_recorded_plan: None,
+            store,
+            coach: crate::overlay_coach::Coach::new(&dir.join("knowledge")),
+            farm: Default::default(),
+            config,
+            live: None,
+            item_prices: Arc::new(item_prices),
+            live_match_id: None,
+            health: Health {
+                recording: true,
+                db_path: db_path.display().to_string(),
+                message,
+                ..Default::default()
+            },
+        })),
+        queue: Arc::new(Semaphore::new(128)),
+        stop: CancellationToken::new(),
+        dir,
+        own_account: platform::local_account_id(),
+        assets,
+        ai,
+        party,
+        team,
+        live_updates,
+        simulations: Default::default(),
+    };
+    eprintln!(
+        "Listening on 127.0.0.1:{}",
+        state
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Storage lock"))?
+            .config
+            .port
+    );
+    let router = Router::new()
+        .route("/gsi", post(ingest))
+        .route("/health", get(health))
+        .route("/api/ws", get(websocket))
+        .route("/assets/{kind}/{name}", get(icon))
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+        .with_state(state.clone());
+    let shutdown = state.stop.clone();
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            // A Windows GUI-subsystem executable may have no console and cannot register
+            // Ctrl+C. That is not a shutdown request; the socket/tray remains authoritative.
+            let console_signal = async {
+                if tokio::signal::ctrl_c().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! { _=shutdown.cancelled()=>{}, _=console_signal=>shutdown.cancel() }
+        })
+        .await?;
+    state
+        .blocking(|s| {
+            s.coach.reset();
+            Ok(())
+        })
+        .await?;
+    party_stop.cancel();
+    state.party.shutdown().await;
+    state.simulations.join().await;
+    team_receiver.await?;
+    state.team.finish()?;
+    team_writer.await??;
+    state.ai.shutdown().await;
+    state
+        .blocking(|s| {
+            s.store.close_sessions("agent stopped")?;
+            s.store.checkpoint()
+        })
+        .await?;
+    Ok(())
+}

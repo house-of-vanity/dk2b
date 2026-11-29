@@ -1,0 +1,47 @@
+[package]
+name = "dk2b"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dk2b-ai-provider = { path = "../ai-provider" }
+dk2b-dota-assets = { path = "../dota-assets" }
+dk2b-report-wire = { path = "../report-wire" }
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+blake3 = "1"
+directories = "6"
+dk2b-report-types = { path = "../report-types" }
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+fs2 = "0.4"
+futures-util = "0.3"
+global-hotkey = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+iroh = "1.4.1"
+iroh-mdns-address-lookup = "0.6.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tempfile = "3"
+tray-icon = "0.21"
+tungstenite = "0.28"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+socket2 = "0.6"
+x11rb = "0.13.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication", "NSApplication", "NSResponder", "NSWindow"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGGeometry", "CGWindow"] }
+
+[target.'cfg(windows)'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+

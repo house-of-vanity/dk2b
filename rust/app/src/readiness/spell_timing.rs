@@ -1,0 +1,479 @@
+//! Time until each visible, learned spell could be cast individually.
+use super::{State, mana_cost, state};
+use crate::{chat_text::ChatText, i18n::Language};
+use serde_json::Value;
+
+pub(crate) fn visible_ability(ability: &Value) -> bool {
+    if [
+        "hidden",
+        "is_hidden",
+        "ability_hidden",
+        "talent",
+        "is_talent",
+    ]
+    .iter()
+    .any(|flag| ability[*flag] == true)
+    {
+        return false;
+    }
+    ability["name"].as_str().is_some_and(|name| {
+        let last = name
+            .rsplit('_')
+            .next()
+            .unwrap_or(name)
+            .trim_end_matches(|c: char| c.is_ascii_digit());
+        crate::assets::valid("abilities", name)
+            && !name.starts_with("special_bonus")
+            && !name.starts_with("generic_hidden")
+            && !matches!(name, "attribute_bonus" | "generic_attributes")
+            && !matches!(last, "empty" | "hidden")
+    })
+}
+
+pub(crate) fn visible_slots(abilities: &Value) -> Vec<(u32, &Value)> {
+    let mut slots: Vec<_> = abilities
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, ability)| {
+            let suffix = key.strip_prefix("ability")?;
+            if !suffix.bytes().all(|c| c.is_ascii_digit()) || !visible_ability(ability) {
+                return None;
+            }
+            Some((suffix.parse::<u32>().ok()?, ability))
+        })
+        .collect();
+    slots.sort_unstable_by_key(|(index, _)| *index);
+    slots.truncate(6);
+    slots
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reason {
+    MissingAbilities,
+    MissingLevel,
+    CooldownUnknown,
+    AvailabilityUnknown,
+    NoCharges,
+    Disabled,
+    Stunned,
+    Silenced,
+    Disarmed,
+    ManaCost,
+    ManaUnknown,
+    RegenUnknown,
+    NoRegen,
+    ConflictingMana,
+    ManaCapacity,
+    Expired,
+}
+
+impl Reason {
+    pub(crate) fn text(self, language: Language) -> &'static str {
+        use Reason::*;
+        let (en, ru) = match self {
+            MissingAbilities => ("No spells observed", "Нет данных о способностях"),
+            MissingLevel => ("Spell level unknown", "Уровень способности неизвестен"),
+            CooldownUnknown => ("Cooldown unknown", "Перезарядка неизвестна"),
+            AvailabilityUnknown => ("Cast availability unknown", "Нет данных о доступности"),
+            NoCharges => (
+                "Charge restore time unknown",
+                "Время восстановления заряда неизвестно",
+            ),
+            Disabled => ("Cast unavailable", "Применение недоступно"),
+            Stunned => ("Stunned or hexed", "Оглушение или проклятие"),
+            Silenced => ("Silenced", "Безмолвие"),
+            Disarmed => ("Disarmed", "Бессилие"),
+            ManaCost => ("Mana cost unknown", "Расход маны неизвестен"),
+            ManaUnknown => ("Current mana unknown", "Запас маны неизвестен"),
+            RegenUnknown => (
+                "Mana recovery unknown",
+                "Скорость восстановления маны неизвестна",
+            ),
+            NoRegen => ("Mana is not regenerating", "Мана не восстанавливается"),
+            ConflictingMana => (
+                "Game reports insufficient mana",
+                "По данным игры маны недостаточно",
+            ),
+            ManaCapacity => (
+                "Cost exceeds maximum mana",
+                "Расход превышает максимум маны",
+            ),
+            Expired => ("Awaiting a fresh observation", "Ожидается новый снимок"),
+        };
+        language.pick(en, ru)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Timer {
+    Ready,
+    Wait { seconds: u32, mana_limited: bool },
+    Unknown(Reason),
+    Dead,
+    NoActiveSpells,
+}
+
+pub(crate) struct SpellSlot<'a> {
+    pub name: &'a str,
+    pub ability: &'a Value,
+    pub state: State,
+}
+
+pub(crate) struct Timing<'a> {
+    pub slots: Vec<SpellSlot<'a>>,
+    pub timer: Timer,
+}
+
+pub(crate) fn project<'a>(
+    raw: &'a Value,
+    knowledge: &ChatText,
+    mana_regen: Option<f64>,
+    age: f64,
+) -> Timing<'a> {
+    project_with(raw, mana_regen, age, |name, ability| {
+        knowledge.with_definition("abilities", name, |definition| {
+            evidence(ability, &raw["hero"], definition)
+        })
+    })
+}
+
+fn evidence(ability: &Value, hero: &Value, definition: Option<&Value>) -> (State, Option<f64>) {
+    let observed = state("abilities", ability, hero, definition);
+    let cost = mana_cost(ability, definition).map(|cost| cost.value);
+    (observed, cost)
+}
+
+#[derive(Default)]
+struct Wait {
+    cooldown: f64,
+    mana: f64,
+}
+
+fn mana_wait(
+    ability: &Value,
+    hero: &Value,
+    cost: Option<f64>,
+    regen: Option<f64>,
+) -> Result<f64, Reason> {
+    let affordable = ability["mana_can_cast"].as_bool();
+    if affordable == Some(true) {
+        return Ok(0.0);
+    }
+    let cost = cost.ok_or(Reason::ManaCost)?;
+    if cost == 0.0 && affordable != Some(false) {
+        return Ok(0.0);
+    }
+    let mana = hero["mana"]
+        .as_f64()
+        .filter(|v| *v >= 0.0)
+        .ok_or(Reason::ManaUnknown)?;
+    if cost <= mana {
+        return if affordable == Some(false) {
+            Err(Reason::ConflictingMana)
+        } else {
+            Ok(0.0)
+        };
+    }
+    if hero["max_mana"]
+        .as_f64()
+        .is_some_and(|cap| cap >= 0.0 && cost > cap)
+    {
+        return Err(Reason::ManaCapacity);
+    }
+    match regen.filter(|r| r.is_finite()) {
+        Some(r) if r > 0.0 => Ok((cost - mana) / r),
+        Some(_) => Err(Reason::NoRegen),
+        None => Err(Reason::RegenUnknown),
+    }
+}
+
+/// Waits are measured from the source snapshot in game time. The caller
+/// accounts for elapsed game seconds once for both kinds of wait.
+fn observed_wait(
+    ability: &Value,
+    hero: &Value,
+    observed: &State,
+    cost: Option<f64>,
+    regen: Option<f64>,
+) -> Result<Wait, Reason> {
+    if ability["level"].as_u64().is_none() {
+        return Err(Reason::MissingLevel);
+    }
+    match observed {
+        State::Ready => return Ok(Wait::default()),
+        State::Stunned => return Err(Reason::Stunned),
+        State::Silenced => return Err(Reason::Silenced),
+        State::Disarmed => return Err(Reason::Disarmed),
+        State::NoCharges => return Err(Reason::NoCharges),
+        State::Disabled => return Err(Reason::Disabled),
+        State::Cooldown(_) | State::NoMana(_) | State::Unknown => {}
+        // These do not participate in the timer.
+        State::Unlearned | State::Passive | State::Dead => unreachable!(),
+    }
+    let cd = ability["cooldown"]
+        .as_f64()
+        .filter(|v| *v >= 0.0)
+        .ok_or(Reason::CooldownUnknown)?;
+    let cooldown = match observed {
+        State::Cooldown(charge_or_spell) => cd.max(*charge_or_spell),
+        _ => cd,
+    };
+    let mana = mana_wait(ability, hero, cost, regen)?;
+    if matches!(observed, State::Unknown) && cooldown == 0.0 && mana == 0.0 {
+        // A zero cooldown does not confirm that the engine allows the cast.
+        return Err(Reason::AvailabilityUnknown);
+    }
+    Ok(Wait { cooldown, mana })
+}
+
+fn project_with<'a>(
+    raw: &'a Value,
+    regen: Option<f64>,
+    age: f64,
+    mut read: impl FnMut(&str, &Value) -> (State, Option<f64>),
+) -> Timing<'a> {
+    let age = if age.is_finite() { age.max(0.0) } else { 0.0 };
+    let hero = &raw["hero"];
+    let dead = hero["alive"] == false;
+    let mut longest = Wait::default();
+    let mut unconfirmed = None;
+    let mut active = false;
+    let mut expired = false;
+    let mut slots = Vec::new();
+    for (_, ability) in visible_slots(&raw["abilities"]) {
+        let name = ability["name"].as_str().expect("visible slots have a name");
+        let (mut state, cost) = read(name, ability);
+        if !dead && !matches!(state, State::Passive | State::Unlearned | State::Dead) {
+            active = true;
+            let wait = observed_wait(ability, hero, &state, cost, regen);
+            if let State::Cooldown(cd) = state {
+                state = if cd > age {
+                    State::Cooldown(cd - age)
+                } else {
+                    State::Unknown
+                };
+            }
+            match wait {
+                Err(reason) => {
+                    unconfirmed.get_or_insert(reason);
+                }
+                Ok(wait) => {
+                    let cooldown = (wait.cooldown - age).max(0.0);
+                    let mana = (wait.mana - age).max(0.0);
+                    longest.cooldown = longest.cooldown.max(cooldown);
+                    longest.mana = longest.mana.max(mana);
+                    if cooldown == 0.0 && mana > 0.0 {
+                        state = State::NoMana(cost);
+                    } else if cooldown == 0.0 && mana == 0.0 && state != State::Ready {
+                        state = State::Unknown;
+                        expired = true;
+                    }
+                }
+            }
+        }
+        slots.push(SpellSlot {
+            name,
+            ability,
+            state,
+        });
+    }
+    let mana = longest.mana.ceil();
+    let cooldown = longest.cooldown.ceil();
+    let seconds = mana.max(cooldown);
+    let timer = if dead {
+        Timer::Dead
+    } else if slots.is_empty() {
+        Timer::Unknown(Reason::MissingAbilities)
+    } else if !active {
+        Timer::NoActiveSpells
+    } else if let Some(reason) = unconfirmed {
+        Timer::Unknown(reason)
+    } else if seconds > f64::from(u32::MAX) {
+        Timer::Unknown(Reason::AvailabilityUnknown)
+    } else if seconds > 0.0 {
+        Timer::Wait {
+            seconds: seconds as u32,
+            mana_limited: mana > cooldown,
+        }
+    } else if expired {
+        Timer::Unknown(Reason::Expired)
+    } else {
+        Timer::Ready
+    };
+    Timing { slots, timer }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn projection(raw: &Value, regen: Option<f64>, age: f64) -> Timing<'_> {
+        project_with(raw, regen, age, |_, ability| {
+            evidence(ability, &raw["hero"], None)
+        })
+    }
+
+    fn spell(name: &str, level: u32, cooldown: u32, mana_cost: u32, can_cast: bool) -> Value {
+        json!({ "name": name, "level": level, "cooldown": cooldown, "mana_cost": mana_cost, "can_cast": can_cast })
+    }
+
+    fn expected(seconds: u32, mana_limited: bool) -> Timer {
+        Timer::Wait {
+            seconds,
+            mana_limited,
+        }
+    }
+
+    #[test]
+    fn first_six_real_slots_follow_numeric_gsi_order_after_filtering() {
+        let mut spells = json!({
+            "ability0":{"name":"generic_hidden"},
+            "ability1":{"name":"secret","is_hidden":true},
+            "ability3":{"name":"special_bonus_attack_speed_10"},
+            "ability4":{"name":"attribute_bonus"},
+            "ability5":{"name":"invoker_empty1"},
+            "ability6":{"name":"hidden_spell","hidden":true},
+            "ability_7":{"name":"bad_slot_key"},
+            "ability9":{"name":""},
+            "hero":{"name":"not_a_slot"}
+        });
+        for n in [15, 2, 13, 10, 14, 8, 12, 11] {
+            spells[format!("ability{n}")] = spell(&format!("test_{n}"), 1, n, 0, false);
+        }
+        let raw = json!({"hero":{"alive":true},"abilities":spells});
+        let view = projection(&raw, None, 0.);
+        assert_eq!(
+            view.slots.iter().map(|s| s.name).collect::<Vec<_>>(),
+            [
+                "test_2", "test_8", "test_10", "test_11", "test_12", "test_13"
+            ]
+        );
+        assert_eq!(view.timer, expected(13, false));
+    }
+
+    #[test]
+    fn weaver_four_spells_at_11_12_are_limited_by_nine_seconds_of_shukuchi() {
+        let raw = json!({"map":{"clock_time":672},"hero":{"name":"npc_dota_hero_weaver","mana":349,"health":675,"alive":true},
+        "abilities":{
+            "ability0":{"name":"weaver_the_swarm","level":1,"passive":false,"can_cast":true,"cooldown":0},
+            "ability1":{"name":"weaver_shukuchi","level":1,"passive":false,"can_cast":false,"cooldown":9},
+            "ability2":{"name":"weaver_geminate_attack","level":3,"passive":false,"can_cast":false,"cooldown":2},
+            "ability3":{"name":"weaver_time_lapse","level":1,"passive":false,"can_cast":true,"cooldown":0}
+        }});
+        let view = projection(&raw, None, 0.);
+        assert_eq!(
+            view.slots.iter().map(|s| s.name).collect::<Vec<_>>(),
+            [
+                "weaver_the_swarm",
+                "weaver_shukuchi",
+                "weaver_geminate_attack",
+                "weaver_time_lapse"
+            ]
+        );
+        assert_eq!(view.timer, expected(9, false));
+        assert_eq!(projection(&raw, None, 1.).timer, expected(8, false));
+        assert_eq!(
+            projection(&raw, None, 9.).timer,
+            Timer::Unknown(Reason::Expired)
+        );
+    }
+
+    #[test]
+    fn takes_the_longest_individual_wait_including_long_cooldowns_and_rounding_ties() {
+        let mut raw = json!({"hero":{"mana":100, "max_mana":600},"abilities":{
+            "ability0":spell("test_cd",1,130,80,false),
+            "ability1":spell("test_mana",1,3,360,false),
+            "ability2":spell("test_second_cost",1,3,330,false)
+        }});
+        // 260 mana / 2 per second = 130s, the same as the other spell's CD.
+        assert_eq!(projection(&raw, Some(2.), 0.).timer, expected(130, false));
+        let later = projection(&raw, Some(2.), 3.5);
+        assert_eq!(later.timer, expected(127, false));
+        assert_eq!(later.slots[0].state, State::Cooldown(126.5));
+        assert_eq!(later.slots[1].state, State::NoMana(Some(360.0)));
+        raw["abilities"]["ability0"]["cooldown"] = json!(128);
+        assert_eq!(projection(&raw, Some(2.), 0.).timer, expected(130, true));
+        raw["abilities"]["ability1"]["mana_cost"] = json!(355.5);
+        assert_eq!(projection(&raw, Some(2.), 0.).timer, expected(128, false));
+    }
+
+    #[test]
+    fn mana_is_never_summed_and_observed_castability_wins_over_base_cost_and_cooldown() {
+        let raw = json!({"hero":{"mana":100},"abilities":{
+            "ability0":spell("test_first",1,0,80,true),
+            "ability1":spell("test_second",1,0,90,true),
+            "ability2":spell("test_discount",1,13,1000,true)
+        }});
+        assert_eq!(projection(&raw, None, 0.).timer, Timer::Ready);
+        let mut on_cd = raw.clone();
+        on_cd["abilities"]["ability1"] = spell("test_second", 1, 91, 90, false);
+        assert_eq!(projection(&on_cd, None, 0.).timer, expected(91, false));
+    }
+
+    #[test]
+    fn passive_and_unlearned_icons_remain_visible_without_delaying_active_spells() {
+        let mut raw = json!({"hero":{"mana":0},"abilities":{
+            "ability0":{"name":"test_passive","level":3,"passive":true,"can_cast":false, "cooldown":190},
+            "ability1":spell("test_unlearned",0,355,999,false),
+            "ability2":spell("test_free",1,9,0,false)
+        }});
+        let view = projection(&raw, None, 0.);
+        assert_eq!(view.slots.len(), 3);
+        assert_eq!(view.slots[0].state, State::Passive);
+        assert_eq!(view.slots[1].state, State::Unlearned);
+        assert_eq!(view.timer, expected(9, false));
+        raw["abilities"].as_object_mut().unwrap().remove("ability2");
+        assert_eq!(projection(&raw, None, 0.).timer, Timer::NoActiveSpells);
+        raw["hero"]["alive"] = json!(false);
+        assert_eq!(projection(&raw, None, 0.).timer, Timer::Dead);
+        assert_eq!(
+            projection(&Value::Null, None, 0.).timer,
+            Timer::Unknown(Reason::MissingAbilities)
+        );
+    }
+
+    #[test]
+    fn shortage_unknown_cooldowns_disabled_casts_and_charges_keep_honest_estimates() {
+        let mut raw = json!({"hero":{"mana":40,"max_mana":110},"abilities":{
+            "ability0":spell("test_charge",1,2,100,false)
+        }});
+        assert_eq!(
+            projection(&raw, None, 0.).timer,
+            Timer::Unknown(Reason::RegenUnknown)
+        );
+        assert_eq!(
+            projection(&raw, Some(0.), 0.).timer,
+            Timer::Unknown(Reason::NoRegen)
+        );
+        raw["hero"]["max_mana"] = json!(90);
+        assert_eq!(
+            projection(&raw, Some(2.), 0.).timer,
+            Timer::Unknown(Reason::ManaCapacity)
+        );
+        raw["abilities"]["ability0"]["mana_can_cast"] = json!(true);
+        assert_eq!(projection(&raw, None, 0.).timer, expected(2, false));
+        raw["abilities"]["ability0"]["charges"] = json!(0);
+        raw["abilities"]["ability0"]["max_charges"] = json!(2);
+        assert_eq!(
+            projection(&raw, None, 0.).timer,
+            Timer::Unknown(Reason::NoCharges)
+        );
+        raw["abilities"]["ability0"]["charge_cooldown"] = json!(10);
+        assert_eq!(projection(&raw, None, 0.).timer, expected(10, false));
+        raw["abilities"]["ability0"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cooldown");
+        assert_eq!(
+            projection(&raw, None, 0.).timer,
+            Timer::Unknown(Reason::CooldownUnknown)
+        );
+        raw["hero"]["silenced"] = json!(true);
+        assert_eq!(
+            projection(&raw, None, 0.).timer,
+            Timer::Unknown(Reason::Silenced)
+        );
+    }
+}

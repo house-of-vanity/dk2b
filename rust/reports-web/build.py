@@ -1,0 +1,31 @@
+"""Build the browser files served by dk2b-reports, on Linux, macOS or Windows."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+
+def build():
+    root = Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wasm-bindgen", default=os.environ.get("WASM_BINDGEN", "wasm-bindgen"))
+    parser.add_argument("--out", type=Path, default=root / "target/reports-web")
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args()
+    common = ["--locked"] + (["--offline"] if args.offline else [])
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1", *common], cwd=root))
+    target = Path(metadata["target_directory"])
+    subprocess.run(["cargo", "build", "--release", "-p", "dk2b-reports-web",
+                    "--target", "wasm32-unknown-unknown", *common], cwd=root, check=True)
+    args.out.mkdir(parents=True, exist_ok=True)
+    subprocess.run([args.wasm_bindgen, "--target", "web", "--no-typescript", "--out-name", "reports",
+                    "--out-dir", str(args.out),
+                    str(target / "wasm32-unknown-unknown/release/dk2b_reports_web.wasm")], check=True)
+    shutil.copyfile(Path(__file__).with_name("index.html"), args.out / "index.html")
+
+
+if __name__ == "__main__":
+    build()

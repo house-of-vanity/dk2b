@@ -1,0 +1,95 @@
+{"fn":"computeNetWorth","args":[{"a":"b"},{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":"b"},0],"ok":0}
+{"fn":"computeNetWorth","args":[true,[]],"ok":0}
+{"fn":"computeNetWorth","args":[["a",1],["a",1]],"ok":0}
+{"fn":"computeNetWorth","args":[["a",1],true],"ok":0}
+{"fn":"computeNetWorth","args":[true,{"a":"b"}],"ok":0}
+{"fn":"computeNetWorth","args":[[],null],"ok":0}
+{"fn":"computeNetWorth","args":[null,true],"error":"Cannot read properties of null (reading 'player')"}
+{"fn":"computeNetWorth","args":[0,null],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":{"b":"c"}},true],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":"b"},["a",1]],"ok":0}
+{"fn":"computeNetWorth","args":[{},0],"ok":0}
+{"fn":"computeNetWorth","args":[null,["a",1]],"error":"Cannot read properties of null (reading 'player')"}
+{"fn":"computeNetWorth","args":[null,0],"error":"Cannot read properties of null (reading 'player')"}
+{"fn":"computeNetWorth","args":[{"a":"b"},[]],"ok":0}
+{"fn":"computeNetWorth","args":[["a",1],null],"ok":0}
+{"fn":"computeNetWorth","args":[["a",1],{}],"ok":0}
+{"fn":"computeNetWorth","args":[true,{}],"ok":0}
+{"fn":"computeNetWorth","args":[["a",1],{"a":"b"}],"ok":0}
+{"fn":"computeNetWorth","args":[[],0],"ok":0}
+{"fn":"computeNetWorth","args":[0,"x"],"ok":0}
+{"fn":"computeNetWorth","args":[null,{"a":{"b":"c"}}],"error":"Cannot read properties of null (reading 'player')"}
+{"fn":"computeNetWorth","args":[null,{"a":"b"}],"error":"Cannot read properties of null (reading 'player')"}
+{"fn":"computeNetWorth","args":["x",{"a":"b"}],"ok":0}
+{"fn":"computeNetWorth","args":[0,{"a":"b"}],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":{"b":"c"}},{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":{"b":"c"}},0],"ok":0}
+{"fn":"computeNetWorth","args":[0,true],"ok":0}
+{"fn":"computeNetWorth","args":[{},["a",1]],"ok":0}
+{"fn":"computeNetWorth","args":[[],{}],"ok":0}
+{"fn":"computeNetWorth","args":[["a",1],{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[[],{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[[],{"a":"b"}],"ok":0}
+{"fn":"computeNetWorth","args":[[],true],"ok":0}
+{"fn":"computeNetWorth","args":["x","x"],"ok":0}
+{"fn":"computeNetWorth","args":[null,"x"],"error":"Cannot read properties of null (reading 'player')"}
+{"fn":"computeNetWorth","args":[{"a":"b"},{}],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":{"b":"c"}},["a",1]],"ok":0}
+{"fn":"computeNetWorth","args":[0,{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[0,[]],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":{"b":"c"}},[]],"ok":0}
+{"fn":"computeNetWorth","args":["x",true],"ok":0}
+{"fn":"computeNetWorth","args":[{},{"a":"b"}],"ok":0}
+{"fn":"computeNetWorth","args":["x",0],"ok":0}
+{"fn":"computeNetWorth","args":[{},null],"ok":0}
+{"fn":"computeNetWorth","args":[true,{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[[],[]],"ok":0}
+{"fn":"computeNetWorth","args":[null,{}],"error":"Cannot read properties of null (reading 'player')"}
+{"fn":"computeNetWorth","args":[{"a":{"b":"c"}},"x"],"ok":0}
+{"fn":"computeNetWorth","args":["x",{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":{"b":"c"}},{"a":"b"}],"ok":0}
+{"fn":"computeNetWorth","args":[[],"x"],"ok":0}
+{"fn":"computeNetWorth","args":[true,["a",1]],"ok":0}
+{"fn":"computeNetWorth","args":[{},"x"],"ok":0}
+{"fn":"computeNetWorth","args":[null,[]],"error":"Cannot read properties of null (reading 'player')"}
+{"fn":"computeNetWorth","args":["x",{}],"ok":0}
+{"fn":"computeNetWorth","args":[0,["a",1]],"ok":0}
+{"fn":"computeNetWorth","args":[null,null],"error":"Cannot read properties of null (reading 'player')"}
+{"fn":"computeNetWorth","args":[true,true],"ok":0}
+{"fn":"computeNetWorth","args":[{},{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[true,0],"ok":0}
+{"fn":"computeNetWorth","args":[0,{}],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":{"b":"c"}},null],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":{"b":"c"}},{}],"ok":0}
+{"fn":"computeNetWorth","args":[0,0],"ok":0}
+{"fn":"computeNetWorth","args":[["a",1],0],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":"b"},true],"ok":0}
+{"fn":"computeNetWorth","args":["x",["a",1]],"ok":0}
+{"fn":"computeNetWorth","args":[[],["a",1]],"ok":0}
+{"fn":"computeNetWorth","args":["x",null],"ok":0}
+{"fn":"computeNetWorth","args":[["a",1],[]],"ok":0}
+{"fn":"computeNetWorth","args":[{},[]],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":"b"},{"a":"b"}],"ok":0}
+{"fn":"computeNetWorth","args":[true,"x"],"ok":0}
+{"fn":"computeNetWorth","args":[{},true],"ok":0}
+{"fn":"computeNetWorth","args":[{},{}],"ok":0}
+{"fn":"computeNetWorth","args":["x",[]],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":"b"},"x"],"ok":0}
+{"fn":"computeNetWorth","args":[["a",1],"x"],"ok":0}
+{"fn":"computeNetWorth","args":[true,null],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":"b"},null],"ok":0}
+{"fn":"computeNetWorth","args":["X","x"],"ok":0}
+{"fn":"computeNetWorth","args":[{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6},{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7},{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[[3,1,2],{"a":{"b":"c"}}],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":"b"},{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6}],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":"b"},{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7}],"ok":0}
+{"fn":"computeNetWorth","args":[{"a":"b"},[3,1,2]],"ok":0}
+{"fn":"computeNetWorth","args":[{"player":{"gold":250},"items":{"slot0":{"name":"item_blink","charges":5},"stash0":{"name":"item_blink"},"neutral0":{"name":"empty"},"slot1":{"name":"unknown"}}},{"blink":2250}],"ok":4750}
+{"fn":"computeNetWorth","args":[{"player":{"gold":123},"items":{}},{}],"ok":123}
+{"fn":"computeNetWorth","args":[{"items":{"slot0":null,"slot1":{"name":""},"slot2":{"name":"item_tango","charges":3},"slot3":{"name":"item_unknown"}}},{"tango":90}],"ok":90}
+{"fn":"computeNetWorth","args":[{"player":{"gold":"123"},"items":{"slot0":{"name":"item_recipe_blink"}}},{"recipe_blink":50}],"ok":50}
+{"fn":"computeNetWorth","args":[{"player":{"gold":-20},"items":{"slot6":{"name":"item_boots"},"stash1":{"name":"item_branches"},"neutral0":{"name":"item_neutral"}}},{"boots":500,"branches":50,"neutral":0}],"ok":530}
+{"fn":"computeNetWorth","args":[{"items":{"slot0":{"name":42}}},{}],"error":"name.replace is not a function"}
+{"fn":"computeNetWorth","args":[null,{}],"error":"Cannot read properties of null (reading 'player')"}

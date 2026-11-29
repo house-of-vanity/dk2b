@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS dk2b_reports (
+    seq bigserial UNIQUE NOT NULL, id text PRIMARY KEY, sender text NOT NULL,
+    digest text NOT NULL, metadata json NOT NULL, received_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS dk2b_report_packets (
+    report_id text NOT NULL REFERENCES dk2b_reports ON DELETE CASCADE,
+    id bigint NOT NULL, session_id bigint NOT NULL, received_ms bigint NOT NULL,
+    clock double precision, raw json NOT NULL, PRIMARY KEY(report_id,id)
+);
+CREATE INDEX IF NOT EXISTS dk2b_report_clock ON dk2b_report_packets(report_id,clock,id);
+CREATE TABLE IF NOT EXISTS dk2b_report_peers (
+    seq bigserial PRIMARY KEY, report_id text NOT NULL REFERENCES dk2b_reports ON DELETE CASCADE,
+    peer text NOT NULL, clock double precision NOT NULL, received_ms bigint NOT NULL, body json NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dk2b_report_peer_clock ON dk2b_report_peers(report_id,peer,clock,seq);
+CREATE TABLE IF NOT EXISTS dk2b_report_chat (
+    seq bigserial PRIMARY KEY, report_id text NOT NULL, packet_id bigint NOT NULL,
+    requested_clock double precision, question text NOT NULL, answer text NOT NULL DEFAULT '',
+    status text NOT NULL, error text, FOREIGN KEY(report_id,packet_id) REFERENCES dk2b_report_packets(report_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS dk2b_report_chat_order ON dk2b_report_chat(report_id,seq);
+CREATE UNIQUE INDEX IF NOT EXISTS dk2b_report_chat_active ON dk2b_report_chat(report_id) WHERE status='running';

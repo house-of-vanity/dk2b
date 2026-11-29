@@ -1,0 +1,381 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+mod build_purpose;
+pub use build_purpose::BuildPurpose;
+
+pub const PROTOCOL_VERSION: u32 = 11;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartySnapshot {
+    pub endpoint_id: String,
+    pub nickname: String,
+    #[serde(default)]
+    pub avatar_hash: Option<String>,
+    pub party_id: Option<String>,
+    pub contacts: Vec<PartyPeer>,
+    /// Remote members only. This endpoint is described by the fields above.
+    pub members: Vec<PartyPeer>,
+    pub incoming: Vec<PartyPeer>,
+    pub outgoing: Vec<PartyPeer>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartyPeer {
+    pub endpoint_id: String,
+    pub nickname: String,
+    #[serde(default)]
+    pub avatar_hash: Option<String>,
+    pub online: bool,
+    pub probe: Option<PartyProbe>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartyProbe {
+    pub requested_at: i64,
+    pub completed_at: Option<i64>,
+    pub version: Option<String>,
+    pub rtt_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", content = "value", rename_all = "snake_case")]
+pub enum PartyCommand {
+    AddContact(String),
+    ForgetContact(String),
+    Invite(String),
+    Accept(String),
+    Decline(String),
+    Leave,
+    SetNickname(String),
+    Ping(String),
+    RotateIdentity,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Health {
+    pub recording: bool,
+    pub received: u64,
+    pub saved: u64,
+    pub ignored: u64,
+    pub last_received: Option<i64>,
+    pub db_path: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MatchSummary {
+    pub id: i64,
+    pub dota_match_id: String,
+    pub hero: String,
+    pub mode: String,
+    pub result: String,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    pub packets: i64,
+    #[serde(default)]
+    pub last_game_clock: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MatchDetail {
+    #[serde(default)]
+    pub replay: crate::replay::ReplayData,
+    #[serde(default)]
+    pub teammates: Vec<crate::team_state::TeamMember>,
+    pub summary: MatchSummary,
+    /// Selected GSI state. The wire key is retained for older clients that always select the latest packet.
+    pub latest: Value,
+    #[serde(default)]
+    pub packet_id: i64,
+    #[serde(default)]
+    pub clock: Option<f64>,
+    #[serde(default)]
+    pub clock_bounds: Option<[f64; 2]>,
+    #[serde(default)]
+    pub requested_clock: Option<f64>,
+    #[serde(default)]
+    pub timeline: ArchiveTimeline,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveTimeline {
+    pub events: Vec<LocalCombatEvent>,
+    pub tavern: Vec<TavernInterval>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalCombatKind {
+    Kill,
+    Death,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LocalCombatEvent {
+    pub clock: f64,
+    pub kind: LocalCombatKind,
+    pub other_slot: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TavernInterval {
+    pub start: f64,
+    pub end: f64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ReviewCursor {
+    pub packet_id: i64,
+    pub requested_clock: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReportDraft {
+    pub report_id: String,
+    pub match_id: i64,
+    pub cursor: ReviewCursor,
+    pub comment: String,
+    pub include_chat: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportStatus {
+    Preparing,
+    Sending,
+    Sent,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReportDelivery {
+    #[serde(flatten)]
+    pub draft: ReportDraft,
+    pub endpoint: String,
+    pub status: ReportStatus,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MatchSelection {
+    pub id: i64,
+    pub clock: Option<f64>,
+}
+
+impl MatchSelection {
+    pub fn command(self) -> ClientCommand {
+        match self.clock {
+            Some(clock_seconds) => ClientCommand::SeekMatch {
+                match_id: self.id,
+                clock_seconds,
+            },
+            None => ClientCommand::SelectMatch(self.id),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct UiSnapshot {
+    #[serde(default)]
+    pub report_endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_delivery: Option<ReportDelivery>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ai_settings_saved: bool,
+    #[serde(default)]
+    pub metrics: crate::overlay_metrics::PlayerMetrics,
+    #[serde(default)]
+    pub replay_run: Option<ReplayRun>,
+    #[serde(default)]
+    pub teammates: Vec<crate::team_state::TeamMember>,
+    #[serde(default)]
+    pub party: PartySnapshot,
+    #[serde(default)]
+    pub language: crate::i18n::Language,
+    pub health: Health,
+    pub live: Option<Value>,
+    pub matches: Vec<MatchSummary>,
+    pub selected: Option<MatchDetail>,
+    pub ai_reply: Option<String>,
+    pub error: Option<String>,
+    #[serde(default)]
+    pub ai_requests: Vec<AiRequest>,
+    #[serde(default)]
+    pub live_match_id: Option<i64>,
+    #[serde(default)]
+    pub protocol_version: u32,
+    #[serde(default)]
+    pub farm: crate::overlay_metrics::FarmPace,
+    #[serde(default)]
+    pub overlay_plan: Option<OverlayPlan>,
+    #[serde(default)]
+    pub overlay_ai_enabled: bool,
+}
+
+/// A standalone push to subscribed local UIs. Never replaces their selected archive or chat.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TeamUpdate {
+    pub match_id: Option<i64>,
+    pub teammates: Vec<crate::team_state::TeamMember>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct TeamPush {
+    pub team_update: TeamUpdate,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LiveUpdate {
+    pub match_id: Option<i64>,
+    #[serde(default)]
+    pub last_received: Option<i64>,
+    pub live: Option<Value>,
+    pub metrics: crate::overlay_metrics::PlayerMetrics,
+    pub farm: crate::overlay_metrics::FarmPace,
+    pub plan: Option<OverlayPlan>,
+}
+
+#[derive(Serialize)]
+pub struct LivePush<'a> {
+    pub live_update: &'a LiveUpdate,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReplayRun {
+    pub request_id: String,
+    pub match_id: i64,
+    pub cursor: ReviewCursor,
+    pub pending: bool,
+    pub plan: Option<OverlayPlan>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlayPlan {
+    pub hero: String,
+    pub combo: Vec<String>,
+    pub purchases: Vec<PurchaseOption>,
+    #[serde(default)]
+    pub intents: Vec<BuildIntent>,
+    #[serde(default)]
+    pub selected_intent: String,
+    pub generating: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurchaseOption {
+    pub item: String,
+    pub reason: String,
+    #[serde(default)]
+    pub reason_ru: String,
+    pub cost: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildIntent {
+    pub id: String,
+    #[serde(default, deserialize_with = "build_purpose::optional_purpose")]
+    pub purpose: Option<BuildPurpose>,
+    pub label: String,
+    pub label_ru: String,
+    pub purchases: Vec<PurchaseOption>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AiRequest {
+    pub id: String,
+    pub match_id: Option<i64>,
+    pub question: String,
+    pub answer: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub anchor_packet_id: Option<i64>,
+    #[serde(default)]
+    pub requested_clock: Option<f64>,
+    #[serde(default)]
+    pub anchor_clock: Option<f64>,
+    #[serde(default)]
+    pub history_end_packet_id: Option<i64>,
+    pub retry_of: Option<String>,
+    pub progress: String,
+    pub finish_reason: Option<String>,
+    pub tool_trace: Value,
+}
+impl AiRequest {
+    pub fn active(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "queued" | "running" | "streaming" | "tools"
+        )
+    }
+}
+
+pub use dk2b_ai_provider::{AiConfig, AiProvider};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "command", content = "data", rename_all = "snake_case")]
+pub enum ClientCommand {
+    Refresh,
+    SetReportEndpoint(String),
+    SendReport(ReportDraft),
+    SubscribeTeamUpdates,
+    SimulateOverlay {
+        request_id: String,
+        match_id: i64,
+        cursor: ReviewCursor,
+    },
+    Party(PartyCommand),
+    SetLanguage(crate::i18n::Language),
+    SelectBuildIntent {
+        match_id: i64,
+        intent_id: String,
+    },
+    SetRecording(bool),
+    RefreshOverlayPlan {
+        match_id: i64,
+    },
+    SelectMatch(i64),
+    SeekMatch {
+        match_id: i64,
+        clock_seconds: f64,
+    },
+    AskAi {
+        question: String,
+        #[serde(default)]
+        match_id: Option<i64>,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        cursor: Option<ReviewCursor>,
+    },
+    RetryAi {
+        request_id: String,
+    },
+    CancelAi {
+        request_id: String,
+    },
+    SaveAi(AiConfig),
+    InstallGsi,
+    Shutdown,
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+pub fn text_at(value: &Value, pointer: &str) -> String {
+    match value.pointer(pointer) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}

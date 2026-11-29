@@ -1,0 +1,13 @@
+[package]
+name = "dk2b-dota-assets"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+futures-util = "0.3"
+serde_json = "1"
+anyhow = "1"
+reqwest = {version="0.12", default-features=false,features=["rustls-tls"]}
+tokio = {version="1",features=["fs","sync"]}
+uuid = {version="1",features=["v4"]}
+image = {version="0.25",default-features=false,features=["jpeg","png"]}

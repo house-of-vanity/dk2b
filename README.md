@@ -1,0 +1,358 @@
+# dk2b
+
+Native Rust Dota 2 recorder, desktop manager and external overlay. No Electron,
+Node runtime, injected DLLs, render hooks, game-memory access or automated game inputs.
+
+Players can send a saved match and a timestamped comment to a private iroh
+collector from **Saved matches → Report**. The separate PostgreSQL-backed
+`dk2b-reports` service opens that exact snapshot in a browser for review.
+See the [collector setup and deployment guide](rust/reports-server/README.md).
+
+## Run on Windows
+
+Build: `cargo build --release`. Run `target/release/dk2b.exe`.
+
+The app starts a separate recorder process, opens the egui desktop window and
+adds a tray menu. The recorder remains active when the window is hidden. Close
+the window to hide it in the tray; use **Quit agent** to stop both processes.
+If the tray cannot initialize, closing minimizes the window instead.
+
+1. The recorder discovers Steam libraries and installs its own GSI config. If
+   discovery fails, set `DOKA_DOTA_DIR` to the `dota 2 beta` installation directory,
+   then restart the app or use **Install / repair GSI configuration**.
+2. In Steam's Dota launch options enable `-gamestateintegration`.
+3. Restart Dota yourself after config installation. This app never starts Dota.
+4. Play in **borderless window mode**. The enabled overlay follows Dota's
+   foreground window. It hides on Alt+Tab or minimize and returns when the game
+   regains focus. Its own controls stay usable while the game is underneath.
+   The HUD follows the game window onto its monitor.
+   `Alt+D` toggles the overlay; `Alt+I`
+   toggles overlay interaction. The passive overlay passes mouse clicks through.
+   In interactive mode, drag the overlay by its background, text, or stats.
+   Buttons, the chat input, and sliders handle their own gestures. Use the wheel
+   or scrollbar to scroll the chat. The tray also offers these controls.
+   In interactive mode, **···** opens a floating menu with the transparency
+   slider and **Return mouse to game**. Press **Alt+I** to use the overlay again.
+   The inward arrows switch to a compact dashboard. It shows GPM and XPM, item
+   icons, playstyle buttons and a refresh button. Hover a style to see its name.
+   Each player has one row with an avatar and up to six spell icons in HUD slot
+   order. A radial shade and seconds show each remaining cooldown. A green row
+   means ready, yellow means still preparing, and red means dead. On a red row,
+   the number counts down to respawn. The buyback icon beside it turns gold when
+   buyback is available. Hover a gray icon to distinguish an unavailable buyback
+   from missing data. Stale rows lose their tint. The outward arrows restore the
+   full dashboard. The app remembers the last size mode.
+   The chat button opens the match conversation. The dashboard shows reported GPM,
+   the change in GPM and recent last hits per minute. The large number at the
+   right is the wait in seconds until every displayed learned active spell is
+   individually usable. White means cooldown is limiting. Blue means extra
+   mana could shorten the wait. Zero means ready. Hover for details if the
+   available data cannot support an estimate.
+   With AI enabled, the dashboard
+   also shows alternative purchases.
+   Pick a goal beneath the items to switch builds immediately. Each button has
+   an icon and the selected goal explains what its purchases help you do.
+   **Other picks** refreshes the selected goal. A percentage
+   beside an item shows the value of its owned components divided by its total
+   cost. Hover for the component breakdown. A quick-buy marker appears only
+   when the incoming game data explicitly identifies the queued item. Standard
+   recordings typically contain just the observed inventory and stash.
+   The same dashboard is on the
+   desktop Live match tab. Position and opacity are saved in `ui.json`.
+   Desktop Settings has the same slider
+   and a reset-position button. On Windows the native HWND opacity applies to the
+   whole widget, including its GPU backing, text and icons (0–80% transparency).
+   Other platforms use background paint alpha.
+5. **Saved matches** lists hero portraits, game clocks and observed outcomes.
+   Drag the game clock to see the last recorded snapshot at or before that time.
+   A sword marks your kills and a skull marks your deaths. Select a marker to
+   jump to its time. Nearby markers open a list of individual events. Red spans
+   cover the time your hero was observed dead, with gaps where capture stopped.
+   In a capture gap, the view shows both the cursor and the actual snapshot time.
+   Questions use the displayed snapshot. With match tools enabled, the coach can
+   also inspect earlier and later observations captured by the time of the question.
+   **Archive overlay** opens the gameplay dashboard in a separate opaque window.
+   The recorded view shows the decision saved at that time. **Refresh** takes
+   the selected snapshot and, when AI is enabled, runs the current planner on
+   the observations available then. The simulation is saved separately.
+   Older recordings without decision revisions support a fresh simulation.
+6. Choose **Settings → Interface language → Русский** for the Russian interface.
+   The overlay, desktop, tray and shopping advice switch immediately. New chat
+   replies use the selected language and keep Dota entity names in English.
+
+The daemon binds only `127.0.0.1:3001` by default. If the port is occupied, change
+`port` in `config.json` while the app is stopped, then repair the GSI config.
+Do not run the old JS tracker on the same port.
+
+## Party
+
+Copy your Endpoint ID from the desktop app and share it with a teammate.
+Open the party picker, paste their ID and invite them. Accepting the invitation
+saves both contacts. Future invitations can be sent by selecting the saved name.
+In Settings, edit the nickname initially taken from the computer's hostname.
+Connected peers see name changes immediately and reconnecting peers get the latest name.
+The agent reads the selected account's portrait from Steam's local avatar cache.
+It shares a 48 × 48 PNG with contacts over iroh when the picture changes. Saved
+portraits are available offline. A contact without a picture appears with initials.
+
+The ping action beside a teammate asks their agent for its dk2b version.
+A green flash signals a reply and the tooltip shows its round-trip time.
+Hiding the window keeps the daemon connected. Peers try to reconnect after
+an interruption. Leaving ends your membership and keeps the saved contact.
+A party expires after three hours without observed gameplay from any member,
+counting from its creation until someone plays.
+
+While both agents record the same Dota match on the same side, each publishes its
+own hero, resources, item slots, spell levels, cooldowns and build direction.
+The first exchange supplies a baseline. Later exchanges carry changed fields.
+The overlay receives a push for each new remote state and calculates spell
+availability in Rust, including when AI is disabled. A disconnected teammate is
+marked stale. Reconnecting establishes a fresh baseline.
+
+SQLite stores teammate observations and gaps by match, player, source and game clock.
+Select a time in Saved matches to inspect the observations available at that time.
+Chat uses that selection for a historical question and the latest received state
+for a live question. Party telemetry requires a shared positive Dota match ID.
+Local bot recordings with a machine-specific match ID remain local.
+
+The peer connection uses iroh with Endpoint ID lookup and relay fallback.
+The endpoint identity survives restarts. Generating a new identity in Settings
+gives you a new ID to share. The local recorder and desktop socket remain on
+loopback. [iroh address lookup](https://docs.iroh.computer/concepts/address-lookup)
+
+## Dota icons
+
+Hero portraits, ability and item icons are fetched on demand by the daemon from
+Valve's public `cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/`
+image paths and cached under `icons/` in the app data directory. GSI supplies
+entity names, not image bytes. See the [GSI entity structure](https://github.com/antonpup/Dota2GSI)
+and [OpenDota's matching hero image paths](https://github.com/odota/dotaconstants/blob/master/build/heroes.json).
+
+The UI requests images over authenticated local HTTP and never sends the local
+token to Valve. Four background requests at most, bounded request queue and a
+256-texture UI cache keep networking out of the render loop. Cached files work
+offline; missing icons use text placeholders and retries are throttled. CDN
+failure cannot stop recording. Incoming GSI packet storage remains unchanged.
+
+## Storage and filtering
+
+The application's OS-specific local data directory contains `config.json`,
+`matches.sqlite3`, and daemon logs. Its exact path is shown in Settings.
+Override it with `--data-dir PATH` or `DOKA_DATA_DIR`. The configuration holds
+the local GSI/socket token and optional AI key; keep it private.
+
+Every eligible received packet is saved as JSON, including unknown/new GSI
+fields, with receive time, provider timestamp and game clock. Authentication
+secrets are removed. Original packets are retained independently of calculated
+display fields. Repeated packets are intentionally retained. Nothing is
+automatically pruned. Capture sessions distinguish process restarts, recording
+pauses and transitions out of a game; the same account and Dota match ID resume
+the same archived match. Missing beginnings/endings are valid. Unknown outcomes
+remain unknown; closing the app never fabricates the end of a match.
+
+Each distinct timed hero-kill event is also indexed by match, game time and
+the reported killer and victim slots. The timeline highlights events involving
+the recorded player. Opening an older match builds its index from saved packets.
+
+SQLite uses WAL, FULL synchronous commits, foreign keys and transactional
+packet/session/summary updates. A successful `saved:true` response is sent only
+after commit. Storage failures return HTTP 503 and are visible in the UI.
+There is no unbounded in-memory packet backlog. No claim is made about data
+the game never delivered, OS/hardware failure guarantees beyond SQLite, or
+delivery while the app is off. Back up a running database with SQLite's backup
+API; copying only the main file can omit the WAL.
+
+Local bot/test games on the standard map are also accepted while the local
+player is actively playing. Without a positive match ID they receive an internal
+`local:<UUID>` archive key; the original packet's match ID remains unchanged.
+Clock resets, returning to hero selection after play, or leaving the game start
+a separate local record. Pausing recording alone preserves that local identity.
+After an agent restart, an eligible local game can continue its last recording
+when the game clocks, player and recorded match state support continuity.
+Ambiguous sessions start a new recording. Existing archive entries retain their IDs.
+
+Demo/replay flags, menu states without an active local game, nonstandard maps, custom game
+markers, spectator-shaped data and mismatched player accounts are excluded.
+When lobby/mode metadata is present, known private/practice/unsupported modes
+are rejected, except local bot/practice lobbies admitted for testing. **Native GSI may not expose lobby type or game mode**: the remaining
+local online-match admission is a heuristic, not proof of public matchmaking.
+Mode is explicitly unavailable in that case. Some private/replay cases cannot
+be categorically ruled out from GSI alone; verify this on real public games.
+See `rust/research/gsi.md`. There is no claim of Valve approval or ban immunity.
+
+## Optional AI
+
+In Settings, choose the AI provider. For an OpenAI-compatible server, enter its
+base URL (for example `http://127.0.0.1:1234/v1`) and an API key if required.
+Use the button beside the address to fetch `/models` and select a model. Manual
+model entry is available for servers that do not publish a model list. The
+Claude and Codex providers have separate CLI executable and model settings.
+The app appends `/chat/completions` to API base URLs. Enable AI and save,
+then use the dashboard or the desktop/overlay chat. Chat defaults to a short
+call for an experienced player: an action and its matchup reason, with a second
+option when it addresses a different threat. Ask explicitly for a recipe,
+timing calculation or longer replay breakdown when you need one.
+Enabling AI allows the
+recorder to request a plan automatically for an active hero. The configured
+provider receives a compact match context and returns a spell sequence and
+three or four hero-specific playstyles with item options and short explanations
+in both languages. dk2b saves the plan and selected playstyle in SQLite and calculates combo availability and
+mana locally on each update. The shop considers the hero's attack type, game
+clock, personal and team kill scores, inventory and observed opponents. For
+example, Battle Fury's melee cleave excludes it from Sniper's recommendations.
+The default planner stops suggesting a new Hand of Midas at 20 minutes, or
+from 15 minutes with a strong personal kill lead.
+
+The recorder remembers opponents identified in the match. The shop ranks
+responses to their mechanics against the selected goal. Attack builds can
+consider accuracy against evasion, detection can expose an invisible enemy,
+and a dispel can remove an enemy's Ghost Shroud. Reasons identify the hero and
+the effect. An observed enemy's own kill/death score and known counter items
+can lower or raise that priority. If those fields are missing, the decision uses
+the remaining evidence. An unseen opponent's location, purchases and personal
+score remain unknown. Reference-based costs are marked as estimates.
+A refresh or acquiring a suggested item can trigger new purchase options.
+A missing or slow AI server does not block recording.
+
+AI requests, partial/final answers, failures, model name, source packet anchor and
+read-tool traces are archived in the same SQLite database. Closing/reconnecting a
+window does not cancel daemon-owned inference. Streaming is committed and pushed
+about every 200 ms; a broken stream retains its partial text and a visible error.
+Every attempt has an ID and terminal status. **Cancel** stops the attempt;
+**Repeat** creates a new attempt with the same match/snapshot and current AI
+connection settings, without overwriting the previous failure. A hard daemon
+restart marks unfinished attempts interrupted; it does not pretend they completed
+or automatically repeat a potentially expensive model call.
+
+The total request deadline is **10 minutes**, including tool rounds and queue
+wait. The connection deadline is 15 seconds. Each model round uses a fresh HTTP/1
+connection, with no proxy for loopback addresses. A connection closed before
+response headers is retried up to twice; the progress is shown and the 10-minute
+overall deadline is retained. Streams are drained through `[DONE]` or EOF before
+the next tool round, avoiding half-consumed pooled connections through local
+port-forwarders. Empty output, token exhaustion,
+server HTTP errors, stream truncation and internal task errors are surfaced in
+chat. The default output budget is 8192 tokens, configurable in Settings, with an
+optional Qwen thinking switch (requires compatible server support). A server that
+ignores streaming and returns normal JSON is supported too. Tools can be disabled
+for servers without function-calling support. Two jobs run concurrently, at most
+eight are queued/running, and a match has at most one active generation.
+
+In **Saved matches**, select a row and scroll to its AI chat. Historical chat
+works even without live GSI. Dialogues are separated by match; the recent ten
+completed turns provide conversation context. The current match and selected
+archive are never silently swapped. Unacknowledged submissions remain visible
+in the window until acknowledged or rejected; accepted attempts are durable in
+SQLite. Client-generated request IDs deduplicate replay after reconnect.
+
+The assistant receives a compact frozen state and can call six read-only tools:
+`current_state`, `state_at`, `match_timeline`, `match_summary`, `find_matches`,
+`lookup_entities`. State/time queries are bounded by the request's saved packet
+ID. Timeline output reports gaps/truncation (at most 1000 packets and 60 changes
+per call); it compares item identities/charges and skill levels rather than
+counting every cooldown tick as an event. Only observed changes are facts;
+inventory changes do not prove purchases. Broad queries can require narrower
+intervals. Six tool rounds with four calls per round are the safety limit.
+
+Entity definitions come from public OpenDota `dotaconstants` JSON datasets,
+downloaded concurrently on demand and cached under `knowledge/` for 24 hours.
+An unavailable remote source falls back to cache with a warning. No question,
+Steam ID or API key is sent to that source. Historical match patches may differ
+from current constants; the tool explicitly reports this limitation. No
+unrestricted SQL, file system or shell tools are exposed to the model.
+
+Native Gemini API and OpenDota player scouting remain outside this version;
+OpenAI-compatible providers share the configured connector.
+
+The selectively ported inventory calculation is used in both live and history
+views. An optional `item-prices.json` in the data directory maps item names
+without `item_` to numeric prices. No external price fetch is needed. An absent
+or partial catalog is explicitly labelled incomplete; it is not authoritative
+net worth. Historical estimates use the currently loaded catalog. Raw packets
+remain unchanged. `_doka` fields in socket output are calculated for display.
+
+## Development and validation
+
+The project, window and binary are named **dk2b**. The existing
+`Doka/Doka2 Buddy/data` directory and GSI config filename are intentionally retained
+for compatibility, so existing matches, connection settings and icons are reused.
+SQLite schema upgrades from v1 to v2 in place; no game data is deleted.
+
+`cargo test --workspace --locked` runs the regular Rust suite.
+`cargo clippy --all-targets --locked -- -D warnings` checks all targets.
+
+### Party network tests
+
+Run `python scripts/team_smoke.py --binary target/release/dk2b.exe` to exercise
+two separate daemon processes with synthetic GSI, unsolicited cooldown updates,
+disconnect/reconnect, and historical readback after restart.
+
+Run **`cargo test-party`** during development. The suite needs loopback UDP.
+With Cargo dependencies already available, it can run offline. Each peer has
+its own identity, temporary database and ephemeral port. Dota and Steam can stay closed.
+
+| Layer | Where to add a regression | What it exercises |
+| --- | --- | --- |
+| Party rules | `rust/app/src/party/state/tests.rs` | Deliver, delay or repeat frames between in-memory peers. Advance explicit timestamps to test the three-hour deadline instantly. |
+| QUIC transport | `rust/app/src/party_transport/tests.rs` | Connect authenticated iroh endpoints on loopback. The shared test fixture supplies address lookup and uses real QUIC streams. |
+| Persistence and replies | `rust/app/src/party/service_tests.rs` | Force a SQLite write failure and replay the invitation. Supply stale ping replies to check that only the matching response confirms a probe. |
+| Party service | `rust/app/src/party/network_tests.rs` | Send commands to running actors, observe snapshots, reopen SQLite and verify that peers still converge and respond. |
+
+Before distributing a binary, run the following checks from the workspace root.
+
+- **Two processes:** `python scripts/party_smoke.py --binary target/release/dk2b.exe`. Uses normal discovery, the desktop WebSocket API, temporary Steam profiles and a hard process restart. Covers invitations, avatar changes, pings, exit while disconnected and identity rotation. On macOS or Linux use `target/release/dk2b`.
+- **Public relay:** `cargo test-party-relay`. Requires Internet access. Both endpoints disable direct UDP routes, share only their IDs and exchange requests over a public relay.
+
+### Recorder and AI checks
+
+`python scripts/smoke.py` exercises the **release** executable using isolated
+temporary Steam/Dota folders and a local mock LLM. It checks HTTP auth, all-packet
+storage, filters, socket controls, history readback, transaction failure,
+hard-stop recovery, continued games, AI independence/history and shutdown.
+It never launches Dota or changes its installed configuration.
+
+`python scripts/ai_smoke.py --binary target/release/dk2b.exe` checks durable SSE
+partials (including split UTF-8), all six tool calls, historical chat, socket
+reconnection, empty/length/HTTP/stream failures, idempotency, repeat, cancellation
+and hard-stop recovery. Its model and knowledge fixtures are local; no real model
+or Dota is launched. The 10-minute deadline is configured in code; the test does
+not spend ten minutes waiting for it to elapse.
+
+`python scripts/preview.py` launches a separate UI with synthetic data under
+`target/preview`. Quit it through its own **Quit agent** button before rebuilding.
+Use an installed Python 3 interpreter; WindowsApps aliases may not work.
+
+The original JS inventory calculation is retained as a development-only oracle
+under `rust/reference/stats`; its Rust verification crate is `rust/stats-rs`.
+`rust-anything gate rust/stats-rs` verifies that selected port. This is **not** a
+claim of whole-app equivalence: the SQLite recorder, protocol and UI are new.
+The runtime directly includes the pure Rust port and does not load the N-API
+verification bindings. See `rust/research/stats.md` for cases and results.
+
+## Platforms
+
+Windows release build and native window/overlay interaction were checked.
+macOS and Linux have platform paths and tray adapters but have not been run on
+those systems. Linux builds require GTK3/AppIndicator and usual X11/Wayland
+development libraries. On Linux the live overlay requires verifiable X11/XWayland
+foreground-window information. It stays hidden when the compositor withholds it.
+Wayland can also restrict global hotkeys and overlay stacking.
+macOS can require OS permission for hotkeys. A native external overlay over
+exclusive fullscreen is outside scope. No system-wide autostart service or
+installer is installed in this version.
+
+Additional CLI: `--daemon`, `--status`, `--shutdown`, `--install-gsi`, `--help`.
+
+
+## Diagnosing the actual local setup
+
+`python scripts/preview.py --binary PATH --ui-proof` launches an isolated
+checkerboard behind the HUD, to check actual Windows composition rather than
+judging transparent pixels on a black screenshot background. It never launches
+Dota. On Windows native layered-window alpha is restricted to the current GUI
+thread's `dk2b overlay`; no game HWND, memory or rendering hook is touched.
+
+`python scripts/real_ai_probe.py --binary PATH --settings CONFIG_JSON` explicitly
+runs a short request against the configured real provider using a synthetic match.
+It checks a real `current_state` tool call followed by a final answer. Unlike the
+mock test, this consumes inference on the configured server; it is opt-in.

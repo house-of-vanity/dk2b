@@ -1,0 +1,19 @@
+{
+  "unit": "index.js",
+  "files": 1,
+  "fingerprint": "52ee92aae3c77029",
+  "cases": 95,
+  "cases_hash": "8c316bbe04eeea06",
+  "coverage": {
+    "lines": 17,
+    "reached": 17,
+    "files": [
+      {
+        "file": "index.js",
+        "lines": 17,
+        "reached": 17,
+        "missed": ""
+      }
+    ]
+  }
+}

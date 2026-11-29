@@ -1,0 +1,37 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "C:\\Users\\ab\\repos\\doka2-buddy\\rust\\reference\\stats",
+  "unit": "index.js",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "doka-stats-rs",
+  "exports": [
+    {
+      "name": "computeNetWorth",
+      "file": "index.js",
+      "line": 5,
+      "params": [
+        {
+          "name": "raw",
+          "ts_type": "object",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "itemCostCache",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

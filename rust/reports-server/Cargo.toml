@@ -1,0 +1,23 @@
+[package]
+name = "dk2b-reports"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+axum = { version="0.8", features=["json"] }
+blake3 = "1"
+dk2b-ai-provider = {path="../ai-provider"}
+dk2b-dota-assets = {path="../dota-assets"}
+dk2b-report-types = {path="../report-types"}
+dk2b-report-wire = {path="../report-wire"}
+iroh = "1.4.1"
+iroh-mdns-address-lookup = "0.6.1"
+reqwest = {version="0.12", default-features=false,features=["json","rustls-tls"]}
+serde = {version="1",features=["derive"]}
+serde_json = {version="1",features=["raw_value","preserve_order"]}
+sqlx = {version="0.8.6",default-features=false, features=["postgres","runtime-tokio","tls-rustls-ring-webpki","json"]}
+tempfile = "3"
+tokio = {version="1",features=["full"]}
+tower-http = {version="0.6",features=["fs"]}
+uuid = {version="1",features=["v4"]}

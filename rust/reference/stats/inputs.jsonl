@@ -1,0 +1,7 @@
+{"fn":"computeNetWorth","args":[{"player":{"gold":250},"items":{"slot0":{"name":"item_blink","charges":5},"stash0":{"name":"item_blink"},"neutral0":{"name":"empty"},"slot1":{"name":"unknown"}}},{"blink":2250}]}
+{"fn":"computeNetWorth","args":[{"player":{"gold":123},"items":{}},{}]}
+{"fn":"computeNetWorth","args":[{"items":{"slot0":null,"slot1":{"name":""},"slot2":{"name":"item_tango","charges":3},"slot3":{"name":"item_unknown"}}},{"tango":90}]}
+{"fn":"computeNetWorth","args":[{"player":{"gold":"123"},"items":{"slot0":{"name":"item_recipe_blink"}}},{"recipe_blink":50}]}
+{"fn":"computeNetWorth","args":[{"player":{"gold":-20},"items":{"slot6":{"name":"item_boots"},"stash1":{"name":"item_branches"},"neutral0":{"name":"item_neutral"}}},{"boots":500,"branches":50,"neutral":0}]}
+{"fn":"computeNetWorth","args":[{"items":{"slot0":{"name":42}}},{}]}
+{"fn":"computeNetWorth","args":[null,{}]}
