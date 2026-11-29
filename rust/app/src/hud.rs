@@ -36,108 +36,19 @@ pub fn game_clock(v: &Value) -> String {
     )
 }
 
-pub fn render(
+/// Compact summary shared by the live desktop and the selected archive packet.
+pub fn packet(
     ui: &mut egui::Ui,
-    state: Option<&Value>,
+    v: &Value,
     health: Option<&Health>,
     icons: &mut Icons,
-    opacity: f32,
-    collapsed: bool,
     knowledge: &ChatText,
 ) {
-    let Some(v) = state else {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(RichText::new(tr(ui, "Waiting for a match")).size(17.0));
-        });
-        let received = health.map_or(0, |h| h.received);
-        ui.label(
-            RichText::new(if received == 0 {
-                tr(ui, "No GSI packets")
-            } else {
-                tr(ui, "No match identified")
-            })
-            .color(MUTED)
-            .size(12.0),
-        )
-        .on_hover_text(
-            health
-                .map(|h| diagnostic(lang(ui), &h.message))
-                .unwrap_or_else(|| tr(ui, "Connecting to agent").into()),
-        );
-        return;
-    };
-    ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
-    let hero = text_at(v, "/hero/name");
-    let hero = hero.strip_prefix("npc_dota_hero_").unwrap_or(&hero);
-    ui.horizontal(|ui| {
-        portrait(ui, icons, knowledge, hero, egui::vec2(64.0, 36.0), opacity);
-        ui.vertical(|ui| {
-            let title = ui.label(
-                RichText::new(crate::history_row::hero_name(hero, knowledge, lang(ui)))
-                    .strong()
-                    .size(17.0),
-            );
-            knowledge.attach_tooltip(&title, title.rect, "heroes", hero, None);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{} {}", tr(ui, "LV"), num(v, "/hero/level")))
-                        .color(GOLD)
-                        .size(11.0),
-                );
-                let score = format!(
-                    "{} : {}",
-                    num(v, "/map/radiant_score"),
-                    num(v, "/map/dire_score")
-                );
-                ui.label(RichText::new(score).size(12.0))
-                    .on_hover_text(tr(ui, "Radiant : Dire"));
-                ui.label(
-                    RichText::new(game_clock(v))
-                        .monospace()
-                        .color(MUTED)
-                        .size(12.0),
-                );
-            });
-        });
-    });
-    bars(ui, v, opacity, 16.0);
-    if collapsed {
-        return;
-    }
-    respawn(ui, v);
-    ui.horizontal_wrapped(|ui| effects(ui, v));
-    let width = (ui.available_width() - 18.0) / 4.0;
-    ui.horizontal(|ui| {
-        for (label, value, color) in combat_stats(v, lang(ui)) {
-            metric(ui, width, label, value, color, opacity);
-        }
-    });
-    let mut tiles = TileContext {
-        icons,
-        knowledge,
-        hero: &v["hero"],
-        opacity,
-        size: egui::vec2(42.0, 38.0),
-    };
-    let abilities = ability_slots(v);
-    if !abilities.is_empty() {
-        ui.horizontal_wrapped(|ui| ability_tiles(ui, &mut tiles, &abilities));
-    }
-    if let Some(items) = v["items"].as_object() {
-        ui.horizontal_wrapped(|ui| item_tiles(ui, &mut tiles, items));
-    }
-    ui.horizontal(|ui| footer(ui, v, health));
-}
-
-/// Packet details in the match review. The containing page reserves the space
-/// we actually use, so resizing the window also resizes the chat below.
-pub fn archive(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &ChatText) {
     let width = ui.available_width();
     ui.scope(|ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
-        if width >= 680.0 {
+        if width >= 680.0 || (health.is_some() && width >= 570.) {
             let summary_width = (width * 0.45).min(480.0);
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
@@ -152,7 +63,7 @@ pub fn archive(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &Chat
             archive_slots(ui, v, icons, knowledge);
         }
         ui.horizontal_wrapped(|ui| {
-            footer(ui, v, None);
+            footer(ui, v, health);
             respawn(ui, v);
             effects(ui, v);
         });
@@ -544,20 +455,6 @@ fn footer(ui: &mut egui::Ui, v: &Value, health: Option<&Health>) {
     );
 }
 
-fn metric(ui: &mut egui::Ui, width: f32, label: &str, value: String, color: Color32, opacity: f32) {
-    egui::Frame::new()
-        .fill(tint([28, 42, 57], opacity * 0.65))
-        .corner_radius(5)
-        .inner_margin(5.0)
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.set_width((width - 10.0).max(35.0));
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(label).color(MUTED).size(9.0));
-                ui.label(RichText::new(value).strong().size(16.0).color(color));
-            });
-        });
-}
 struct TileContext<'a> {
     icons: &'a mut Icons,
     knowledge: &'a crate::chat_text::ChatText,

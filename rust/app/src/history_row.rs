@@ -2,7 +2,7 @@ use crate::i18n::{Language, lang};
 use crate::{chat_text::ChatText, icons::Icons, model::MatchSummary, phosphor::glyph};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Ui};
 
-pub const HEIGHT: f32 = 66.0;
+pub const HEIGHT: f32 = 40.0;
 const SECONDARY: Color32 = Color32::from_rgb(159, 178, 195);
 const ACTIVE: Color32 = Color32::from_rgb(116, 229, 190);
 
@@ -55,7 +55,7 @@ pub fn show(
     let fill = match (selected, response.hovered()) {
         (true, _) => Color32::from_rgb(30, 61, 62),
         (_, true) => Color32::from_rgb(35, 47, 61),
-        _ => Color32::from_rgb(24, 33, 44),
+        _ => Color32::from_rgb(32, 36, 44),
     };
     let p = ui.painter_at(row);
     p.rect_filled(row, 5.0, fill);
@@ -68,7 +68,7 @@ pub fn show(
     }
     let left = row.left() + 9.0;
     let right = row.right() - 8.0;
-    let art = Rect::from_min_size(egui::pos2(left, row.top() + 8.0), egui::vec2(49.0, 28.0));
+    let art = Rect::from_min_size(egui::pos2(left, row.top() + 6.0), egui::vec2(49.0, 28.0));
     let key = game.hero.trim_start_matches("npc_dota_hero_");
     if let Some(texture) = icons.get(ui.ctx(), "heroes", key) {
         p.image(
@@ -87,25 +87,6 @@ pub fn show(
             SECONDARY,
         );
     }
-    let id = format!("#{}", game.id);
-    let id_box = p.text(
-        egui::pos2(right, art.top()),
-        Align2::RIGHT_TOP,
-        id,
-        FontId::proportional(10.0),
-        SECONDARY,
-    );
-    let title_box = Rect::from_min_max(
-        egui::pos2(art.right() + 7.0, art.top() - 2.0),
-        egui::pos2(id_box.left() - 4.0, art.bottom()),
-    );
-    p.with_clip_rect(title_box).text(
-        title_box.min,
-        Align2::LEFT_TOP,
-        hero_name(&game.hero, catalog, language),
-        FontId::proportional(14.0),
-        Color32::WHITE,
-    );
     let mode = match game.mode.as_str() {
         "Local bots / test" => language.text("Local bots"),
         s if s.starts_with("Mode unavailable") => language.text("Online match"),
@@ -122,14 +103,6 @@ pub fn show(
         Some(code) => format!("{} {code}", language.text("Mode")),
         None => mode.to_owned(),
     };
-    p.text(
-        egui::pos2(art.right() + 7.0, art.top() + 16.0),
-        Align2::LEFT_TOP,
-        &mode,
-        FontId::proportional(11.0),
-        SECONDARY,
-    );
-    let bottom_y = row.bottom() - 13.0;
     let (result, color) = match game.result.as_str() {
         "Win" => (language.text("Victory"), ACTIVE),
         "Loss" => (language.text("Defeat"), Color32::from_rgb(239, 146, 138)),
@@ -137,7 +110,7 @@ pub fn show(
         _ => (language.text("Partial"), SECONDARY),
     };
     let result_box = p.text(
-        egui::pos2(right, bottom_y),
+        egui::pos2(right, row.top() + 12.),
         Align2::RIGHT_CENTER,
         result,
         FontId::proportional(11.0),
@@ -150,20 +123,30 @@ pub fn show(
         .last_game_clock
         .map(clock_label)
         .unwrap_or_else(|| "—".into());
-    let foot = format!(
-        "{} {clock}   ·   {}",
-        glyph("timer"),
-        age(game.last_seen, language)
+    p.text(
+        egui::pos2(right, row.bottom() - 10.),
+        Align2::RIGHT_CENTER,
+        clock,
+        FontId::monospace(11.),
+        SECONDARY,
     );
-    let info = Rect::from_min_max(
-        egui::pos2(left, bottom_y - 8.0),
-        egui::pos2(result_box.left() - 5.0, row.bottom()),
+    let title = Rect::from_min_max(
+        egui::pos2(art.right() + 7., row.top()),
+        egui::pos2(result_box.left().min(right - 44.) - 5., row.bottom()),
     );
-    p.with_clip_rect(info).text(
-        egui::pos2(left, bottom_y),
-        Align2::LEFT_CENTER,
-        foot,
-        FontId::proportional(11.0),
+    let lane = p.with_clip_rect(title);
+    lane.text(
+        title.min + egui::vec2(0., 3.),
+        Align2::LEFT_TOP,
+        hero_name(&game.hero, catalog, language),
+        FontId::proportional(14.),
+        Color32::WHITE,
+    );
+    lane.text(
+        title.min + egui::vec2(0., 21.),
+        Align2::LEFT_TOP,
+        format!("{} · {}", age(game.last_seen, language), mode),
+        FontId::proportional(11.),
         SECONDARY,
     );
     response.widget_info(|| {

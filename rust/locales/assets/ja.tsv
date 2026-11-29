@@ -185,7 +185,6 @@ Deleting…	削除中…
 Diagnostics	診断
 Disable enemies	敵を妨害
 Disable game overlay	ゲーム内オーバーレイを無効化
-Disable Qwen thinking	Qwenの思考を無効化
 Disarmed	攻撃不可
 Dismiss	閉じる
 Dispel {0}’s {1} to make them vulnerable to attacks.	{0}の{1}を解除し、通常攻撃を通します。
@@ -357,7 +356,7 @@ Missing teammate checkpoint	チームメイトの基準データがありませ�
 Mode	モード
 Model	モデル
 Model (empty = provider default)	モデル（空欄＝プロバイダーの既定値）
-Model reached the {0} token limit before completion. Increase the limit or disable thinking if supported.	完了前に{0}トークンの上限に達しました。上限を増やすか、対応モデルでは思考を無効にしてください。
+Model reached the {0} token limit before completion. Increase the limit or disable thinking if supported.	完了前に{0}トークンの上限に達しました。上限を増やすか、対応モデルでは Thinking をオフにしてください。
 Model requested more than four tools in one round	モデルが1回に5件以上のツールを要求しました
 Models available: {0}	利用可能なモデル: {0}
 Movement speed	移動速度
@@ -4286,3 +4285,40 @@ Yes	はい
 You	自分
 Русский	Русский
 cli.help	dk2b\n  (引数なし)           記録・トレイ・画面を起動\n  --daemon             記録エージェントのみ起動\n  --data-dir PATH      専用のデータフォルダーを使用\n  --install-gsi        GSI設定をインストール\n  --status             現在のエージェント状態を出力\n  --shutdown           エージェントを停止\n  --help               ヘルプを表示\n\nDOKA_DOTA_DIRでDotaの場所を指定できます。Steamで-gamestateintegrationを有効にしてください。\nAlt+Dでオーバーレイ、Alt+Iでマウス操作を切り替えます。Dotaはボーダーレスウィンドウで使用してください。
+Game	ゲーム
+History	履歴
+General	一般
+Advanced	詳細
+Team	チーム
+Live match	現在の試合
+Scale	拡大率
+AI enabled	AI オン
+Dota connected	Dota 接続中
+Waiting for Dota	Dota 待機中
+Demo	デモ
+Last match	直近の試合
+All matches	すべての試合
+Saving…	保存中…
+Unsaved changes	未保存の変更
+Changes saved	保存済み
+Recorded picks	記録された購入候補
+No recorded picks	記録された候補はありません
+Checking…	確認中…
+Purchase budget	所持金と購入済み素材
+Alternatives	代替候補
+Assistant	アシスタント
+Gold needed	不足ゴールド
+AI coach	AI コーチ
+Token limit	トークン上限
+History and reference	試合履歴とゲーム資料
+Thinking	Thinking
+Optional	任意
+Hold to show key	長押しでキーを表示
+Model list updated	モデル一覧を更新しました
+Overlay position reset	オーバーレイの位置をリセットしました
+Match data	試合データ
+Repair GSI	GSI を設定
+Database path	DB パス
+Packets received	受信
+Packets saved	保存
+Packets ignored	スキップ

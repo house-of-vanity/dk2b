@@ -15,7 +15,6 @@ pub(super) struct PartyUi {
     endpoint_input: String,
     nickname_draft: Option<String>,
     copied_at: Option<Instant>,
-    confirm_rotate: bool,
 }
 
 fn short_id(id: &str) -> String {
@@ -368,16 +367,25 @@ impl PartyUi {
         ui: &mut Ui,
         party: &PartySnapshot,
         icons: &mut Icons,
+        saving: bool,
+        toasts: &mut super::toasts::Toasts,
     ) -> Option<PartyCommand> {
-        let language = lang(ui);
+        let l = lang(ui);
         let mut command = None;
+        if self
+            .nickname_draft
+            .as_ref()
+            .is_some_and(|draft| draft.trim() == party.nickname)
+        {
+            self.nickname_draft = None;
+        }
         let mut name = self
             .nickname_draft
             .as_deref()
             .unwrap_or(&party.nickname)
             .to_owned();
         ui.horizontal(|ui| {
-            let (portrait, _) = ui.allocate_exact_size(egui::vec2(32., 32.), egui::Sense::hover());
+            let (portrait, _) = ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::hover());
             avatar(
                 ui,
                 icons,
@@ -386,63 +394,64 @@ impl PartyUi {
                 &party.nickname,
                 !party.endpoint_id.is_empty(),
             );
-            let width = (ui.available_width() - 92.).clamp(52., 240.);
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut name)
-                    .hint_text(language.text("Nickname"))
-                    .desired_width(width)
-                    .char_limit(48),
-            );
-            let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let width = ui.available_width() - 26. - ui.spacing().item_spacing.x;
+            let edit = ui
+                .add_sized(
+                    [width, 22.],
+                    egui::TextEdit::singleline(&mut name)
+                        .id_salt("profile_name")
+                        .desired_width(f32::INFINITY)
+                        .hint_text(l.text("Nickname"))
+                        .char_limit(48),
+                )
+                .on_hover_text(l.text("Nickname"));
             if edit.changed() {
                 self.nickname_draft = Some(name.clone());
             }
-            let changed = !name.trim().is_empty() && name.trim() != party.nickname;
-            if ui
-                .add_enabled(changed, Button::new(language.text("Save name")))
-                .clicked()
-                || (changed && entered)
+            if !name.trim().is_empty()
+                && name.trim() != party.nickname
+                && (super::settings::action(ui, "check", l.text("Save name"), !saving).clicked()
+                    || (!saving
+                        && edit.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))))
             {
                 command = Some(PartyCommand::SetNickname(name.trim().to_owned()));
             }
         });
-        if self
-            .nickname_draft
-            .as_ref()
-            .is_some_and(|draft| draft.trim() == party.nickname)
-        {
-            self.nickname_draft = None;
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.label("ID");
-            ui.monospace(short_id(&party.endpoint_id))
-                .hud_hover(&party.endpoint_id);
-            self.copy_id(ui, party);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ID").small().color(MUTED));
+            let ready = !party.endpoint_id.is_empty();
+            let id = if ready {
+                short_id(&party.endpoint_id)
+            } else {
+                "—".to_owned()
+            };
             if ui
-                .add_enabled(
-                    !party.endpoint_id.is_empty(),
-                    Button::new(language.text("New ID…")).small(),
-                )
+                .add_enabled(ready, Button::new(RichText::new(id).monospace()))
+                .on_hover_text(format!("{}\n{}", l.text("Copy my ID"), party.endpoint_id))
                 .clicked()
             {
-                self.confirm_rotate = true;
+                ui.ctx().copy_text(party.endpoint_id.clone());
+                toasts.success("Copied");
             }
-        });
-        if self.confirm_rotate {
-            ui.colored_label(
-                AMBER,
-                language.text("Changing ID leaves the party. Share the new ID with your partners."),
-            );
-            ui.horizontal(|ui| {
-                if ui.button(language.text("Generate new ID")).clicked() {
-                    command = Some(PartyCommand::RotateIdentity);
-                    self.confirm_rotate = false;
-                }
-                if ui.button(language.text("Cancel")).clicked() {
-                    self.confirm_rotate = false;
-                }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let rotate = ui.add_enabled(ready, Button::new(l.text("New ID…")));
+                egui::Popup::menu(&rotate).width(244.).show(|ui| {
+                    ui.label(l.text(
+                        "Changing ID leaves the party. Share the new ID with your partners.",
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button(l.text("Generate new ID")).clicked() {
+                            command = Some(PartyCommand::RotateIdentity);
+                            ui.close();
+                        }
+                        if ui.button(l.text("Cancel")).clicked() {
+                            ui.close();
+                        }
+                    });
+                });
             });
-        }
+        });
         command
     }
 }

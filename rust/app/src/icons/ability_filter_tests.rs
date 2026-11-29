@@ -73,13 +73,11 @@ fn hud_and_combo_use_grayscale_blue_and_original_art_as_cast_state_changes() {
                             false,
                         );
                     } else {
-                        crate::hud::render(
+                        crate::hud::packet(
                             ui,
-                            snapshot.live.as_ref(),
+                            snapshot.live.as_ref().unwrap(),
                             None,
                             &mut icons,
-                            1.0,
-                            false,
                             &knowledge,
                         );
                     }

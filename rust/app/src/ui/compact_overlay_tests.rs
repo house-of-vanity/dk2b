@@ -46,7 +46,8 @@ fn switch_sizes_refresh_and_stable_numeric_layout() {
         assert_eq!(mini.height, changed.height);
         assert!(commands.try_recv().is_err());
         app.prefs.scale_percent = [125, 110];
-        app.persist_prefs();
+        app.persist_prefs(false);
+        app.persist_prefs(true);
         let saved: OverlayPrefs =
             serde_json::from_slice(&std::fs::read(&app.prefs_path).unwrap()).unwrap();
         assert_eq!(saved.scale_percent, [125, 110]);

@@ -95,6 +95,7 @@ fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
         report_ui: Default::default(),
         live_chat_match: None,
         review_target: None,
+        browsing_matches: false,
         seek_pending: false,
         last_seek: Instant::now(),
         raw_snapshot_open: false,
@@ -117,6 +118,7 @@ fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
         saved_prefs: OverlayPrefs::default(),
         prefs_path: directory.path().join("ui.json"),
         prefs_checked: Instant::now(),
+        prefs_write: None,
         pause_review: Default::default(),
         overlay_chat: false,
         overlay_size: egui::vec2(360.0, 300.0),
@@ -179,14 +181,26 @@ fn frame(
     size: Vec2,
     events: Vec<egui::Event>,
 ) -> Vec<Label> {
+    frame_at(ctx, app, size, events, None)
+}
+
+fn frame_at(
+    ctx: &egui::Context,
+    app: &mut BuddyApp,
+    size: Vec2,
+    events: Vec<egui::Event>,
+    time: Option<f64>,
+) -> Vec<Label> {
     let output = ctx.run(
         egui::RawInput {
+            time,
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             events,
             ..Default::default()
         },
         |ctx| {
             egui::TopBottomPanel::top("header").show(ctx, |ui| app.top_bar(ui));
+            app.status_bar(ctx);
             if let Some(snapshot) = app.snapshot.clone()
                 && let Some(command) = app.party_ui.footer(ctx, &snapshot.party, &mut app.icons)
             {
@@ -196,12 +210,84 @@ fn frame(
                 Tab::History => app.history(ui),
                 Tab::Live => app.shared_live(ui),
                 Tab::Settings => {
-                    egui::ScrollArea::vertical().show(ui, |ui| app.settings(ui));
+                    app.settings(ui);
                 }
             });
         },
     );
     frame_labels(output)
+}
+
+#[test]
+fn live_chat_replaces_all_four_picks_and_keeps_the_hero_and_composer_anchored() {
+    use crate::model::{OverlayPlan, PurchaseOption};
+    for size in [egui::vec2(640., 480.), egui::vec2(1200., 760.)] {
+        let (mut app, _commands, _dir) = archived_app();
+        app.tab = Tab::Live;
+        let s = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+        s.live = Some(s.selected.as_ref().unwrap().latest.clone());
+        s.live_match_id = Some(MATCH);
+        s.overlay_plan = Some(OverlayPlan {
+            hero: "sniper".into(),
+            purchases: ["blink", "black_king_bar", "refresher", "force_staff"]
+                .into_iter()
+                .map(|item| PurchaseOption {
+                    item: item.into(),
+                    cost: 2250,
+                    reason: "A long explanation. ".repeat(50),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        let draw = |app: &mut BuddyApp, time, events| frame_at(&ctx, app, size, events, Some(time));
+        draw(&mut app, 0., vec![]);
+        let base = draw(&mut app, 0.01, vec![]);
+        let piece = |labels: &[Label], name: &str| visible(labels, name, size).rect;
+        let hero = piece(&base, "Sniper");
+        let composer = piece(&base, "Ask about this match…");
+        let initial = piece(&base, "Assistant").top();
+        let picks = ["Blink", "Black King Bar", "Refresher", "Force Staff"];
+        for name in picks {
+            assert!(piece(&base, name).bottom() < initial);
+        }
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let press = |app: &mut BuddyApp, pos, time| {
+            draw(
+                app,
+                time,
+                vec![egui::Event::PointerMoved(pos), button(pos, true)],
+            );
+            draw(app, time + 0.01, vec![button(pos, false)]);
+        };
+        press(&mut app, composer.center(), 1.);
+        let mid = draw(&mut app, 1.11, vec![]);
+        let open = draw(&mut app, 1.211, vec![]);
+        let expanded = piece(&open, "Assistant").top();
+        assert!(
+            initial > piece(&mid, "Assistant").top() && piece(&mid, "Assistant").top() > expanded
+        );
+        assert!(initial - expanded > 100.);
+        assert!(!open.iter().any(|l| picks.contains(&l.text.as_str())));
+        assert_eq!(piece(&open, "Sniper"), hero);
+        assert_eq!(piece(&open, "Ask about this match…"), composer);
+        press(&mut app, hero.center(), 2.);
+        let mid = draw(&mut app, 2.06, vec![]);
+        assert!(
+            expanded < piece(&mid, "Assistant").top() && piece(&mid, "Assistant").top() < initial
+        );
+        let closed = draw(&mut app, 2.111, vec![]);
+        assert_eq!(piece(&closed, "Assistant").top(), initial);
+        for name in picks {
+            assert_eq!(piece(&closed, name), piece(&base, name));
+        }
+    }
 }
 
 fn frame_labels(output: egui::FullOutput) -> Vec<Label> {
@@ -217,6 +303,51 @@ fn frame_labels(output: egui::FullOutput) -> Vec<Label> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn desktop_percent_fields_drag_in_both_directions_without_reflow() {
+    let (mut app, _commands, _dir) = archived_app();
+    app.tab = Tab::Settings;
+    let ctx = egui::Context::default();
+    install_font(&ctx);
+    let size = egui::vec2(640., 480.);
+    frame(&ctx, &mut app, size, vec![]);
+    for (icon, label, dx) in [("drop", "22%", 18.), ("arrows-out", "100%", -18.)] {
+        let labels = frame(&ctx, &mut app, size, vec![]);
+        let prefix = format!("{}  ", crate::phosphor::glyph(icon));
+        // Transparency has a second shortcut in the window toolbar.
+        let pos = labels
+            .iter()
+            .rev()
+            .find(|l| l.text == format!("{prefix}{label}"))
+            .unwrap()
+            .rect
+            .center();
+        let dest = pos + egui::vec2(dx, 0.);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::PointerMoved(pos), press(pos, true)],
+        );
+        frame(&ctx, &mut app, size, vec![egui::Event::PointerMoved(dest)]);
+        frame(&ctx, &mut app, size, vec![press(dest, false)]);
+        let after = frame(&ctx, &mut app, size, vec![]);
+        assert_eq!(
+            visible(&labels, "Scale", size).rect,
+            visible(&after, "Scale", size).rect
+        );
+    }
+    assert!(app.prefs.opacity < 0.78);
+    assert!(app.prefs.scale_percent[0] < 100);
+    assert_eq!(app.prefs.scale_percent[1], 100);
 }
 
 fn visible<'a>(labels: &'a [Label], name: &str, size: Vec2) -> &'a Label {
@@ -301,7 +432,7 @@ fn overlay_layout(
             app.overlay_panel(ctx);
         });
     }
-    let output = ctx.run(input, |ctx| height = app.overlay_panel(ctx));
+    let output = ctx.run(input, |ctx| height = app.overlay_panel(ctx).y);
     let mut start_drag = false;
     for (id, viewport) in &output.viewport_output {
         for command in &viewport.commands {
@@ -602,15 +733,14 @@ fn language_dropdown_updates_settings_archive_and_chart_without_applying_provide
     ));
     assert!(commands.try_recv().is_err());
     let settings = frame(&ctx, &mut app, size, vec![]);
-    visible(&settings, "Подключение ИИ", size);
-    visible(&settings, "Сохранить настройки ИИ", size);
+    visible(&settings, "Интерфейс", size);
     app.tab = Tab::History;
     frame(&ctx, &mut app, size, vec![]);
     let history = frame(&ctx, &mut app, size, vec![]);
     for label in [
         "Sniper",
         "Время матча",
-        "Исходные данные",
+        crate::phosphor::glyph("database"),
         "Вопрос об этом матче…",
     ] {
         visible(&history, label, size);
@@ -645,7 +775,7 @@ fn every_registered_locale_switches_at_runtime_without_saving_provider_drafts() 
     app.config.model = "unsaved draft".into();
     let ctx = egui::Context::default();
     super::install_font(&ctx);
-    let size = egui::vec2(640., 960.);
+    let size = egui::vec2(640., 480.);
     for locale in crate::i18n::LOCALES
         .iter()
         .skip(1)
@@ -674,31 +804,51 @@ fn every_registered_locale_switches_at_runtime_without_saving_provider_drafts() 
         );
         assert_eq!(app.config.model, "unsaved draft");
         let page = frame(&ctx, &mut app, size, vec![]);
-        visible(&page, locale.text("Interface"), size);
+        visible(&page, "Thinking", size);
+        for key in [
+            "Interface",
+            "Language",
+            "AI coach",
+            "Token limit",
+            "Save",
+            "Party profile",
+            "New ID…",
+            "Scale",
+            "Report server",
+            "Record matches",
+            "Database path",
+        ] {
+            visible(&page, locale.text(key), size);
+        }
     }
 }
 
 #[test]
 fn settings_reflow_without_clipping_and_keep_cli_drafts_separate() {
     use crate::model::AiProvider;
-    for (width, wide) in [(360., false), (1120., true)] {
+    for width in [640., 1120.] {
         let (mut app, _commands, _directory) = archived_app();
         app.tab = Tab::Settings;
         let ctx = egui::Context::default();
-        let size = egui::vec2(width, 1400.);
+        let size = egui::vec2(width, 480.);
         frame(&ctx, &mut app, size, vec![]);
-        let labels = frame(&ctx, &mut app, size, vec![]);
-        let ai = visible(&labels, "AI connection", size).rect;
-        let iface = visible(&labels, "Interface", size).rect;
-        assert_eq!(iface.left() > ai.right(), wide);
-        for name in [
-            "Check",
-            "Save AI settings",
+        let page = frame(&ctx, &mut app, size, vec![]);
+        assert!(!page.iter().any(|l| l.text == "Save"));
+        for key in [
+            "AI coach",
             "Party profile",
-            "Diagnostics",
-            "Install / repair GSI",
+            "Interface",
+            "Scale",
+            "Match data",
+            "Record matches",
+            "Repair GSI",
+            "Database path",
+            "Report server",
+            "Token limit",
+            "Thinking",
+            "History and reference",
         ] {
-            visible(&labels, name, size);
+            visible(&page, key, size);
         }
         app.config.model = "http-model".into();
         app.config.codex_model = "codex-model".into();
@@ -719,6 +869,46 @@ fn settings_reflow_without_clipping_and_keep_cli_drafts_separate() {
             assert_eq!(app.config.provider, provider);
             visible(&labels, text, size);
         }
+    }
+}
+
+#[test]
+fn identity_confirmation_stays_anchored_and_does_not_apply_the_ai_draft() {
+    for width in [640., 1120.] {
+        let (mut app, commands, _directory) = archived_app();
+        app.tab = Tab::Settings;
+        app.config.model = "unsaved".into();
+        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
+            .party
+            .endpoint_id = "test-endpoint".into();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(width, 480.);
+        frame(&ctx, &mut app, size, vec![]);
+        let closed = frame(&ctx, &mut app, size, vec![]);
+        click(
+            &ctx,
+            &mut app,
+            size,
+            visible(&closed, "New ID…", size).rect.center(),
+        );
+        let popup = frame(&ctx, &mut app, size, vec![]);
+        for label in ["New ID…", "Party profile", "Repair GSI", "Save"] {
+            assert_eq!(
+                visible(&closed, label, size).rect,
+                visible(&popup, label, size).rect
+            );
+        }
+        visible(&popup, "Generate new ID", size);
+        click(
+            &ctx,
+            &mut app,
+            size,
+            visible(&popup, "Cancel", size).rect.center(),
+        );
+        let closed = frame(&ctx, &mut app, size, vec![]);
+        assert!(!closed.iter().any(|label| label.text == "Generate new ID"));
+        assert!(commands.try_recv().is_err());
+        assert_eq!(app.config.model, "unsaved");
     }
 }
 
@@ -751,14 +941,16 @@ fn model_check_and_selection_apply_only_on_save() {
         &ctx,
         &mut app,
         size,
-        visible(&labels, "Check", size).rect.center(),
+        visible(&labels, crate::phosphor::glyph("arrow-clockwise"), size)
+            .rect
+            .center(),
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     let labels = loop {
         let labels = frame(&ctx, &mut app, size, vec![]);
         if labels
             .iter()
-            .any(|label| label.text.contains("Models available: 2"))
+            .any(|label| label.text == crate::phosphor::glyph("arrow-clockwise"))
         {
             break labels;
         }
@@ -769,12 +961,14 @@ fn model_check_and_selection_apply_only_on_save() {
         std::thread::sleep(Duration::from_millis(5));
     };
     assert_eq!(app.config.model, "manual-before-check");
-    click(
-        &ctx,
-        &mut app,
-        size,
-        visible(&labels, "manual-before-check", size).rect.center(),
+    let picker = egui::pos2(
+        visible(&labels, crate::phosphor::glyph("arrow-clockwise"), size)
+            .rect
+            .center()
+            .x,
+        visible(&labels, "Model", size).rect.center().y,
     );
+    click(&ctx, &mut app, size, picker);
     let labels = frame(&ctx, &mut app, size, vec![]);
     click(
         &ctx,
@@ -789,10 +983,30 @@ fn model_check_and_selection_apply_only_on_save() {
         &ctx,
         &mut app,
         size,
-        visible(&labels, "Save AI settings", size).rect.center(),
+        visible(&labels, "Save", size).rect.center(),
     );
     assert!(
         matches!(commands.try_recv().unwrap(), ClientCommand::SaveAi(cfg) if cfg.model=="fixture/chat" && cfg.base_url==base)
+    );
+    let pending = frame(&ctx, &mut app, size, vec![]);
+    visible(&pending, "Saving…", size);
+    app.config.model = "next-draft".into();
+    app.settings_ui.observe_save(&UiSnapshot {
+        ai_settings_saved: true,
+        ..Default::default()
+    });
+    let edited = frame(&ctx, &mut app, size, vec![]);
+    visible(&edited, "Save", size);
+    assert_eq!(app.config.model, "next-draft");
+    app.config.model = "fixture/chat".into();
+    let acknowledged = frame(&ctx, &mut app, size, vec![]);
+    assert!(!acknowledged.iter().any(|label| matches!(
+        label.text.as_str(),
+        "Save" | "Saving…" | "Unsaved changes" | "Changes saved"
+    )));
+    assert_eq!(
+        visible(&acknowledged, "Party profile", size).rect,
+        visible(&edited, "Party profile", size).rect
     );
     worker.join().unwrap();
 }
@@ -800,6 +1014,7 @@ fn model_check_and_selection_apply_only_on_save() {
 #[test]
 fn toast_does_not_reflow_settings_and_can_be_dismissed() {
     let (mut app, _, _directory) = archived_app();
+    app.config.model = "unsaved model".into();
     let ctx = egui::Context::default();
     let size = egui::vec2(700., 730.);
     let draw = |app: &mut BuddyApp, events| {
@@ -816,11 +1031,11 @@ fn toast_does_not_reflow_settings_and_can_be_dismissed() {
         );
         frame_labels(output)
     };
-    let before = visible(&draw(&mut app, vec![]), "Save AI settings", size).rect;
+    let before = visible(&draw(&mut app, vec![]), "Save", size).rect;
     app.toasts.success("Settings saved");
     draw(&mut app, vec![]);
     let labels = draw(&mut app, vec![]);
-    assert_eq!(visible(&labels, "Save AI settings", size).rect, before);
+    assert_eq!(visible(&labels, "Save", size).rect, before);
     let message = visible(&labels, "Settings saved", size);
     let close = labels
         .iter()
@@ -865,7 +1080,7 @@ fn archive_snapshot_stays_above_scrollable_chat_and_sends_at_selected_time() {
         // Scroll areas and text edit resolve their geometry over successive passes.
         frame(&ctx, &mut app, size, vec![]);
         let labels = frame(&ctx, &mut app, size, vec![]);
-        let chat = visible(&labels, "AI", size);
+        let chat = visible(&labels, "Assistant", size);
         for name in [
             "HP", "MP", "3/0/2", "796", "382", "A1 · 2", "A8 · 2", "1", "6", "N", "XPM 667",
         ] {
@@ -907,6 +1122,7 @@ fn archive_snapshot_stays_above_scrollable_chat_and_sends_at_selected_time() {
 
     app.question = "What happened here?".into();
     let size = egui::vec2(1600., 960.);
+    frame(&ctx, &mut app, size, vec![]);
     click(&ctx, &mut app, size, send);
     assert!(commands.try_iter().any(|cmd| matches!(cmd, ClientCommand::AskAi {
         match_id: Some(MATCH), cursor: Some(ReviewCursor { packet_id: 25, requested_clock: Some(t) }),
@@ -944,12 +1160,7 @@ fn recorded_purchase_popover_preserves_archive_controls_and_updates_at_the_curso
         install_font(&ctx);
         frame(&ctx, &mut app, size, vec![]);
         let baseline = frame(&ctx, &mut app, size, vec![]);
-        let names = [
-            "AI recommendations at this time",
-            "HP",
-            "AI",
-            "Ask about this match…",
-        ];
+        let names = ["Recorded picks", "HP", "Assistant", "Ask about this match…"];
         let expected: Vec<_> = names
             .iter()
             .map(|name| visible(&baseline, name, size).rect)
@@ -957,7 +1168,7 @@ fn recorded_purchase_popover_preserves_archive_controls_and_updates_at_the_curso
         click(&ctx, &mut app, size, expected[0].center());
         frame(&ctx, &mut app, size, vec![]);
         let opened = frame(&ctx, &mut app, size, vec![]);
-        visible(&opened, "blink · 2250 — Recorded purchase", size);
+        visible(&opened, "Recorded purchase", size);
         for (name, rect) in names.iter().zip(&expected) {
             assert_eq!(visible(&opened, name, size).rect, *rect);
         }
@@ -970,7 +1181,7 @@ fn recorded_purchase_popover_preserves_archive_controls_and_updates_at_the_curso
             .replay
             .recorded = Some(plan("Purchase at another cursor"));
         let updated = frame(&ctx, &mut app, size, vec![]);
-        visible(&updated, "blink · 2250 — Purchase at another cursor", size);
+        visible(&updated, "Purchase at another cursor", size);
         for (name, rect) in names.iter().zip(&expected) {
             assert_eq!(visible(&updated, name, size).rect, *rect);
         }
@@ -1134,7 +1345,9 @@ fn failed_reply_keeps_partial_text_error_and_retry_when_raw_snapshot_is_opened()
         &ctx,
         &mut app,
         size,
-        visible(&before, "Raw snapshot", size).rect.center(),
+        visible(&before, crate::phosphor::glyph("database"), size)
+            .rect
+            .center(),
     );
     assert!(app.raw_snapshot_open);
     frame(&ctx, &mut app, size, vec![]);
@@ -1348,8 +1561,16 @@ fn archive_actions_fit_both_languages_at_the_minimum_window_width() {
     let ctx = egui::Context::default();
     let size = egui::vec2(640., 480.);
     for (language, raw, overlay) in [
-        (Language::English, "Raw snapshot", "Archive overlay"),
-        (Language::Russian, "Исходные данные", "Архивный оверлей"),
+        (
+            Language::English,
+            crate::phosphor::glyph("database"),
+            "Archive overlay",
+        ),
+        (
+            Language::Russian,
+            crate::phosphor::glyph("database"),
+            "Архивный оверлей",
+        ),
     ] {
         app.apply_language(&ctx, language);
         frame(&ctx, &mut app, size, vec![]);

@@ -350,7 +350,7 @@ fn item(
     ));
 }
 /// Draw a bare rotating arrow; reserve the same slot while idle and busy.
-fn refresh_icon(
+pub(super) fn refresh_icon(
     ui: &mut Ui,
     row: Rect,
     snapshot: &UiSnapshot,

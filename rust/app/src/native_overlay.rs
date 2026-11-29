@@ -74,22 +74,32 @@ impl Opacity {
             }
         }
         self.game_size_limit = Some(limit);
-        if let Some((_, _, _, diameter)) = self.last_region {
+        if let Some((_, right, bottom, diameter)) = self.last_region {
             self.set_region(
                 hwnd,
-                rect.right.saturating_sub(rect.left),
-                rect.bottom.saturating_sub(rect.top),
+                rect.right.saturating_sub(rect.left).min(right - 1),
+                rect.bottom.saturating_sub(rect.top).min(bottom - 1),
                 diameter,
             )?;
         }
         Ok(())
     }
     #[cfg(not(windows))]
-    pub fn apply(&mut self, _opacity: f32, _pixels_per_point: f32) -> Result<()> {
+    pub fn apply(
+        &mut self,
+        _opacity: f32,
+        _panel_pixels: f32,
+        _panel_size: eframe::egui::Vec2,
+    ) -> Result<()> {
         Ok(())
     }
     #[cfg(windows)]
-    pub fn apply(&mut self, opacity: f32, pixels_per_point: f32) -> Result<()> {
+    pub fn apply(
+        &mut self,
+        opacity: f32,
+        panel_pixels: f32,
+        panel_size: eframe::egui::Vec2,
+    ) -> Result<()> {
         use windows_sys::Win32::{
             Foundation::{GetLastError, HWND, LPARAM, SetLastError},
             System::Threading::GetCurrentThreadId,
@@ -161,14 +171,15 @@ impl Opacity {
             self.last = Some((hwnd as isize, alpha));
         }
         crate::game_focus::remember_overlay(hwnd);
-        self.clip_corners(hwnd, pixels_per_point)
+        self.clip_corners(hwnd, panel_pixels, panel_size)
     }
 
     #[cfg(windows)]
     fn clip_corners(
         &mut self,
         hwnd: windows_sys::Win32::Foundation::HWND,
-        pixels_per_point: f32,
+        panel_pixels: f32,
+        panel_size: eframe::egui::Vec2,
     ) -> Result<()> {
         use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetWindowRect};
         let mut rect = RECT::default();
@@ -176,11 +187,16 @@ impl Opacity {
         if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
             return Err(std::io::Error::last_os_error().into());
         }
-        let diameter = (2.0 * f32::from(CORNER_RADIUS) * pixels_per_point).round() as i32;
+        let diameter = (2.0 * f32::from(CORNER_RADIUS) * panel_pixels).round() as i32;
+        let pixels = panel_size * panel_pixels;
         self.set_region(
             hwnd,
-            rect.right.saturating_sub(rect.left),
-            rect.bottom.saturating_sub(rect.top),
+            rect.right
+                .saturating_sub(rect.left)
+                .min(pixels.x.round() as i32),
+            rect.bottom
+                .saturating_sub(rect.top)
+                .min(pixels.y.round() as i32),
             diameter,
         )
     }
@@ -384,7 +400,13 @@ fn overlay_region_tracks_resize_and_scale_without_losing_global_alpha_or_passthr
                 ),
                 0
             );
-            native.apply(0.5, scale).unwrap();
+            native
+                .apply(
+                    0.5,
+                    scale,
+                    eframe::egui::vec2(width as f32, height as f32) / scale,
+                )
+                .unwrap();
             assert_eq!(GetWindowRgn(window.0, region.0), COMPLEXREGION);
             for (x, y) in [
                 (0, 0),
@@ -415,6 +437,21 @@ fn overlay_region_tracks_resize_and_scale_without_losing_global_alpha_or_passthr
             );
         }
     }
+    // A backing window can remain larger during a drag or for a resize frame.
+    // Clip to the painted 100 × 60 point panel at 150% HUD scale and 125% DPI.
+    native
+        .apply(0.5, 1.5 * 1.25, eframe::egui::vec2(100., 60.))
+        .unwrap();
+    unsafe {
+        assert_eq!(GetWindowRgn(window.0, region.0), COMPLEXREGION);
+        assert_ne!(PtInRegion(region.0, 185, 55), 0);
+        assert_eq!(PtInRegion(region.0, 192, 55), 0);
+        assert_eq!(PtInRegion(region.0, 92, 117), 0);
+        assert_eq!(PtInRegion(region.0, 3, 3), 0);
+    }
+    native
+        .apply(0.5, 1., eframe::egui::vec2(240., 185.))
+        .unwrap();
     // Place the still-hidden native HUD over a synthetic negative-coordinate
     // game client that is smaller than the HUD. Its natural size is preserved;
     // both drawn pixels and the native pointer region stop at the game edge.

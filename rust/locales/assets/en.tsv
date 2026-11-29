@@ -185,7 +185,6 @@ Deleting…	Deleting…
 Diagnostics	Diagnostics
 Disable enemies	Disable enemies
 Disable game overlay	Disable game overlay
-Disable Qwen thinking	Disable Qwen thinking
 Disarmed	Disarmed
 Dismiss	Dismiss
 Dispel {0}’s {1} to make them vulnerable to attacks.	Dispel {0}’s {1} to make them vulnerable to attacks.
@@ -357,7 +356,7 @@ Missing teammate checkpoint	Missing teammate checkpoint
 Mode	Mode
 Model	Model
 Model (empty = provider default)	Model (empty = provider default)
-Model reached the {0} token limit before completion. Increase the limit or disable thinking if supported.	Model reached the {0} token limit before completion. Increase the limit or disable thinking if supported.
+Model reached the {0} token limit before completion. Increase the limit or disable thinking if supported.	Model reached the {0} token limit before completion. Increase the limit or turn off Thinking if supported.
 Model requested more than four tools in one round	Model requested more than four tools in one round
 Models available: {0}	Models available: {0}
 Movement speed	Movement speed
@@ -4286,3 +4285,40 @@ Yes	Yes
 You	You
 Русский	Русский
 cli.help	dk2b\n  (no arguments)       Start recorder, tray app and desktop\n  --daemon             Run only the recorder\n  --data-dir PATH      Use a separate data directory\n  --install-gsi        Install GSI configuration\n  --status             Print the current agent snapshot\n  --shutdown           Stop the agent\n  --help               Show help\n\nDOKA_DOTA_DIR overrides the Dota installation path. Enable -gamestateintegration in Steam.\nAlt+D toggles the overlay; Alt+I switches mouse control. Use borderless window mode in Dota.
+Game	Game
+History	History
+General	General
+Advanced	Advanced
+Team	Team
+Live match	Live match
+Scale	Scale
+AI enabled	AI enabled
+Dota connected	Dota connected
+Waiting for Dota	Waiting for Dota
+Demo	Demo
+Last match	Last match
+All matches	All matches
+Saving…	Saving…
+Unsaved changes	Unsaved changes
+Changes saved	Changes saved
+Recorded picks	Recorded picks
+No recorded picks	No recorded picks
+Checking…	Checking…
+Purchase budget	Purchase budget
+Alternatives	Alternatives
+Assistant	Assistant
+Gold needed	Gold needed
+AI coach	AI coach
+Token limit	Token limit
+History and reference	History and reference
+Thinking	Thinking
+Optional	Optional
+Hold to show key	Hold to show key
+Model list updated	Model list updated
+Overlay position reset	Overlay position reset
+Match data	Match data
+Repair GSI	Repair GSI
+Database path	Database path
+Packets received	Received
+Packets saved	Saved
+Packets ignored	Skipped

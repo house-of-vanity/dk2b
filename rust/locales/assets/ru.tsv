@@ -185,7 +185,6 @@ Deleting…	Удаление…
 Diagnostics	Диагностика
 Disable enemies	Контроль
 Disable game overlay	Выключить оверлей
-Disable Qwen thinking	Отключить рассуждения Qwen
 Disarmed	Бессилие
 Dismiss	Закрыть
 Dispel {0}’s {1} to make them vulnerable to attacks.	Развеивает {1}, чтобы по {0} снова проходили атаки.
@@ -357,7 +356,7 @@ Missing teammate checkpoint	Отсутствует опорный снимок �
 Mode	Режим
 Model	Модель
 Model (empty = provider default)	Модель (пусто = по умолчанию)
-Model reached the {0} token limit before completion. Increase the limit or disable thinking if supported.	Достигнут лимит в {0} токенов. Увеличьте лимит или отключите рассуждения, если модель это поддерживает.
+Model reached the {0} token limit before completion. Increase the limit or disable thinking if supported.	Достигнут лимит в {0} токенов. Увеличьте лимит или отключите Thinking, если модель это поддерживает.
 Model requested more than four tools in one round	Модель запросила слишком много инструментов за один раз
 Models available: {0}	Доступно моделей: {0}
 Movement speed	Movement speed
@@ -435,7 +434,7 @@ Party contacts	Напарники
 Party endpoint closed	Сетевое соединение пати закрыто
 Party endpoint has closed	Соединение пати закрыто
 Party is full	Пати заполнена
-Party profile	Профиль пати
+Party profile	Профиль игрока
 Party request queue is busy	Очередь сетевых запросов занята
 Party request timed out	Напарник не успел ответить
 Party service stopped	Сетевая служба пати остановлена
@@ -4286,3 +4285,40 @@ Yes	Yes
 You	Вы
 Русский	English
 cli.help	dk2b\n  (без аргументов)     Запустить запись, трей и интерфейс\n  --daemon             Запустить только агент записи\n  --data-dir PATH      Использовать отдельную папку данных\n  --install-gsi        Установить конфигурацию GSI\n  --status             Вывести текущий снимок агента\n  --shutdown           Остановить агент\n  --help               Показать справку\n\nDOKA_DOTA_DIR задаёт путь к Dota. Включите -gamestateintegration в Steam.\nAlt+D переключает оверлей; Alt+I переключает управление мышью. В Dota используйте окно без рамки.
+Game	Игра
+History	История
+General	Общее
+Advanced	Дополнительно
+Team	Команда
+Live match	Текущий матч
+Scale	Масштаб
+AI enabled	ИИ включён
+Dota connected	Dota подключена
+Waiting for Dota	Ожидание Dota
+Demo	Демо
+Last match	Последний матч
+All matches	Все матчи
+Saving…	Сохранение…
+Unsaved changes	Есть изменения
+Changes saved	Изменения сохранены
+Recorded picks	Советы по закупу
+No recorded picks	Нет сохранённых советов
+Checking…	Проверка…
+Purchase budget	Золото и купленные компоненты
+Alternatives	Альтернативы
+Assistant	Помощник
+Gold needed	Не хватает золота
+AI coach	ИИ-помощник
+Token limit	Лимит токенов
+History and reference	История матчей и справочник
+Thinking	Thinking
+Optional	Необязательно
+Hold to show key	Удерживайте, чтобы показать ключ
+Model list updated	Список моделей обновлён
+Overlay position reset	Положение оверлея сброшено
+Match data	Данные матчей
+Repair GSI	Настроить GSI
+Database path	Путь к базе
+Packets received	Получено
+Packets saved	Записано
+Packets ignored	Пропущено

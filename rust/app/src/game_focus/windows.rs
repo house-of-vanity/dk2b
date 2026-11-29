@@ -368,14 +368,18 @@ mod tests {
         for title in [w!("dk2b overlay preview"), w!("dk2b"), w!("Dota 2")] {
             // SAFETY: these NUL-terminated constants outlive the call on our test HWND.
             assert_ne!(unsafe { SetWindowTextW(window.0, title) }, 0);
-            opacity.apply(0.75, 1.).unwrap();
+            opacity
+                .apply(0.75, 1., eframe::egui::vec2(202., 110.))
+                .unwrap();
             assert_eq!(
                 unsafe { GetWindowLongPtrW(window.0, GWL_EXSTYLE) } & WS_EX_LAYERED as isize,
                 0
             );
         }
         assert_ne!(unsafe { SetWindowTextW(window.0, w!("dk2b overlay")) }, 0);
-        opacity.apply(0.75, 1.).unwrap();
+        opacity
+            .apply(0.75, 1., eframe::egui::vec2(202., 110.))
+            .unwrap();
         assert_ne!(
             unsafe { GetWindowLongPtrW(window.0, GWL_EXSTYLE) } & WS_EX_LAYERED as isize,
             0

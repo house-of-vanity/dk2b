@@ -1,3 +1,4 @@
+pub(crate) mod desktop_shop;
 mod group;
 mod layout;
 mod widget;
@@ -7,12 +8,12 @@ use crate::{
     chat_text::ChatText,
     i18n::{Language, diagnostic, lang, tr},
     icons::Icons,
-    model::{BuildIntent, ClientCommand, OverlayPlan, PurchaseOption, UiSnapshot},
+    model::{BuildIntent, ClientCommand, PurchaseOption, UiSnapshot},
     overlay_metrics::FarmPace,
     phosphor::glyph,
     readiness,
 };
-use eframe::egui::{self, Align, Align2, Color32, FontId, Rect, RichText, Sense, Ui};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Ui};
 use serde_json::Value;
 
 pub(crate) const MINT: Color32 = Color32::from_rgb(116, 229, 190);
@@ -20,6 +21,7 @@ pub(crate) const GOLD: Color32 = Color32::from_rgb(246, 197, 111);
 const BLUE: Color32 = Color32::from_rgb(133, 194, 255);
 const MUTED: Color32 = Color32::from_rgb(173, 188, 203);
 
+#[cfg(test)]
 pub fn show(
     ui: &mut Ui,
     snapshot: Option<&UiSnapshot>,
@@ -27,7 +29,10 @@ pub fn show(
     knowledge: &ChatText,
     interactive: bool,
 ) -> Option<ClientCommand> {
-    render(ui, snapshot, icons, knowledge, interactive, false, None)
+    let s = snapshot?;
+    let raw = s.live.as_ref()?;
+    team_overview(ui, s, raw, icons, knowledge, None);
+    desktop_shop::show(ui, s, raw, icons, knowledge, interactive)
 }
 
 pub fn show_replay(
@@ -37,121 +42,46 @@ pub fn show_replay(
     knowledge: &ChatText,
     clock: Option<f64>,
 ) {
-    render(ui, Some(snapshot), icons, knowledge, true, true, clock);
-}
-
-fn render(
-    ui: &mut Ui,
-    snapshot: Option<&UiSnapshot>,
-    icons: &mut Icons,
-    knowledge: &ChatText,
-    interactive: bool,
-    replay: bool,
-    clock: Option<f64>,
-) -> Option<ClientCommand> {
-    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-    let Some(snapshot) = snapshot else {
-        ui.label(tr(ui, "Connecting to the recorder…"));
-        return None;
+    ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
+    let Some(raw) = snapshot.live.as_ref() else {
+        ui.weak(tr(ui, "Waiting for a match"));
+        return;
     };
-    let Some((raw, match_id)) = snapshot.live.as_ref().zip(snapshot.live_match_id) else {
-        ui.label(if snapshot.health.recording {
-            tr(ui, "Waiting for a match")
-        } else {
-            tr(ui, "Recording paused")
-        });
-        return None;
-    };
-
-    farm(ui, &snapshot.farm);
+    team_overview(ui, snapshot, raw, icons, knowledge, clock);
     let hero = raw["hero"]["name"]
         .as_str()
         .unwrap_or("")
         .trim_start_matches("npc_dota_hero_");
-    let plan = snapshot
+    if let Some(plan) = snapshot
         .overlay_plan
         .as_ref()
-        .filter(|p| p.hero.trim_start_matches("npc_dota_hero_") == hero);
-    group::show(ui, snapshot, raw, icons, knowledge, clock);
-    if replay && plan.is_none() {
-        return None;
-    }
-    ui.separator();
-    if snapshot.protocol_version < 4 {
-        ui.label(tr(ui, "Restart the recorder to enable recommendations."));
-        return None;
-    }
-    if !replay && !snapshot.overlay_ai_enabled && plan.is_none_or(|p| p.purchases.is_empty()) {
-        ui.label(RichText::new(tr(ui, "Enable AI in Settings for item suggestions.")).color(MUTED));
-        return None;
-    }
-    if hero.is_empty() {
-        ui.label(tr(ui, "Waiting for hero selection…"));
-        return None;
-    }
-
-    let busy = !replay && plan.is_some_and(|p| p.generating);
-    let error = plan.and_then(|p| p.error.as_deref());
-    let picks = plan.map_or(&[][..], |p| p.purchases.as_slice());
-    let mut action = None;
-    ui.horizontal(|ui| {
-        section(ui, tr(ui, "Next purchase"));
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            if busy {
-                ui.add(egui::Spinner::new().size(13.0));
-            } else if !replay
-                && snapshot.overlay_ai_enabled
-                && (error.is_some() || !picks.is_empty())
-            {
-                let label = if error.is_some() {
-                    tr(ui, "Retry")
-                } else {
-                    tr(ui, "Other picks")
-                };
-                let button =
-                    egui::Button::new(format!("{} {label}", glyph("arrow-clockwise"))).small();
-                if ui
-                    .add_enabled(interactive, button)
-                    .on_hover_text(tr(ui, "Choose alternative items for this playstyle"))
-                    .clicked()
-                {
-                    action = Some(ClientCommand::RefreshOverlayPlan { match_id });
-                }
-            }
-        });
-    });
-    for pick in picks {
-        purchase(ui, pick, raw, icons, knowledge, interactive);
-    }
-    if !replay
-        && let Some(plan) = plan.filter(|p| !p.intents.is_empty())
-        && let Some(intent_id) = build_goals(
-            ui,
-            plan,
-            knowledge,
-            interactive && snapshot.protocol_version >= 5,
-        )
+        .filter(|p| p.hero.trim_start_matches("npc_dota_hero_") == hero)
     {
-        action = Some(ClientCommand::SelectBuildIntent {
-            match_id,
-            intent_id,
-        });
+        ui.separator();
+        for pick in &plan.purchases {
+            purchase(ui, pick, raw, icons, knowledge, true);
+        }
+        if let Some(error) = &plan.error {
+            let error = diagnostic(lang(ui), error);
+            ui.add(
+                egui::Label::new(RichText::new(&error).size(12.).color(Color32::LIGHT_RED))
+                    .truncate(),
+            )
+            .on_hover_text(error);
+        }
     }
-    if let Some(error) = error {
-        let error = diagnostic(lang(ui), error);
-        ui.add(
-            egui::Label::new(RichText::new(&error).size(12.0).color(Color32::LIGHT_RED)).truncate(),
-        )
-        .on_hover_text(error);
-    } else if !replay && picks.is_empty() {
-        let status = if busy {
-            tr(ui, "Choosing items…")
-        } else {
-            tr(ui, "Waiting for match context…")
-        };
-        ui.label(RichText::new(status).color(MUTED).size(12.0));
-    }
-    action
+}
+
+pub(crate) fn team_overview(
+    ui: &mut Ui,
+    snapshot: &UiSnapshot,
+    raw: &Value,
+    icons: &mut Icons,
+    knowledge: &ChatText,
+    clock: Option<f64>,
+) {
+    farm(ui, &snapshot.farm);
+    group::show(ui, snapshot, raw, icons, knowledge, clock);
 }
 
 fn section(ui: &mut Ui, label: &str) {
@@ -175,77 +105,6 @@ pub fn teammates(
             group::show_recorded_peer(ui, member, clock, icons, knowledge);
         });
     }
-}
-
-fn build_goals(
-    ui: &mut Ui,
-    plan: &OverlayPlan,
-    knowledge: &ChatText,
-    interactive: bool,
-) -> Option<String> {
-    let language = lang(ui);
-    let goals: Vec<_> = plan
-        .intents
-        .iter()
-        .enumerate()
-        .map(|(index, intent)| {
-            let (icon, label, detail) = goal_text(intent, index, language, knowledge);
-            (
-                intent.id.as_str(),
-                format!("{} {label}", glyph(icon)),
-                detail,
-            )
-        })
-        .collect();
-    let font = FontId::proportional(12.5);
-    let available = ui.available_width();
-    let spacing = ui.spacing().item_spacing.x;
-    let cell = goals
-        .iter()
-        .map(|(_, label, _)| {
-            ui.painter()
-                .layout_no_wrap(label.clone(), font.clone(), MUTED)
-                .size()
-                .x
-                .ceil()
-                + 2.0 * ui.spacing().button_padding.x
-                + 4.0
-        })
-        .fold(0.0, f32::max)
-        .min(available);
-    let fit = ((available + spacing) / (cell + spacing)).floor().max(1.0) as usize;
-    // Balance four goals into two rows when they don't all fit across the HUD.
-    let columns = if fit >= goals.len() {
-        goals.len()
-    } else {
-        fit.min(2)
-    }
-    .max(1);
-    ui.label(RichText::new(tr(ui, "Purchase goal")).strong().size(12.0));
-    let mut choice = None;
-    for row in goals.chunks(columns) {
-        ui.horizontal(|ui| {
-            for (id, label, detail) in row {
-                let selected = *id == plan.selected_intent;
-                let button = egui::Button::new(RichText::new(label).font(font.clone()))
-                    .selected(selected)
-                    .sense(if interactive {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    })
-                    .truncate();
-                let response = ui.add_sized([cell, 23.0], button);
-                if interactive && response.on_hover_text(detail.as_str()).clicked() && !selected {
-                    choice = Some(id.to_string());
-                }
-            }
-        });
-    }
-    if let Some((_, _, detail)) = goals.iter().find(|(id, _, _)| *id == plan.selected_intent) {
-        ui.add(egui::Label::new(RichText::new(detail).size(12.0).color(MUTED)).wrap());
-    }
-    choice
 }
 
 fn goal_text(
@@ -312,7 +171,7 @@ fn farm(ui: &mut Ui, pace: &FarmPace) {
     });
 }
 
-fn purchase(
+pub(crate) fn purchase(
     ui: &mut Ui,
     pick: &PurchaseOption,
     raw: &Value,
@@ -345,54 +204,11 @@ fn purchase(
             row.center().y - price.size().y * 0.5,
         );
         ui.painter().galley(price_pos, price, GOLD);
-        let mut badge = Vec::new();
-        if progress.queued {
-            badge.push(tr(ui, "Quickbuy").to_owned());
-        }
-        let badge =
-            ui.painter()
-                .layout_no_wrap(badge.join(" · "), FontId::proportional(10.5), MINT);
-        let badge_width = if badge.is_empty() {
-            0.0
-        } else {
-            badge.size().x + 12.0
-        };
         let title = Rect::from_min_max(
             egui::pos2(art.right() + 6.0, row.top()),
-            egui::pos2(price_pos.x - 5.0 - badge_width, row.bottom()),
+            egui::pos2(price_pos.x - 5.0, row.bottom()),
         );
         let text = fit_label(ui, title, &name, Color32::WHITE);
-        if badge_width > 0.0 {
-            let left = text.right().max(title.left()) + 4.0;
-            let rect = Rect::from_min_size(
-                egui::pos2(left, row.center().y - 8.0),
-                egui::vec2(badge_width - 4.0, 16.0),
-            );
-            ui.painter()
-                .rect_filled(rect, 4.0, Color32::from_rgb(29, 54, 53));
-            ui.painter()
-                .galley(rect.center() - badge.size() * 0.5, badge, MINT);
-            if interactive {
-                ui.interact(rect, ui.id().with("assembly"), Sense::hover())
-                    .on_hover_ui(|ui| {
-                        if progress.queued {
-                            ui.label(tr(ui, "Listed in quickbuy"));
-                        }
-                        if let Some(a) = &progress.assembly {
-                            ui.strong(format!(
-                                "{}  {} / {} {}",
-                                tr(ui, "Owned components"),
-                                a.owned,
-                                a.total,
-                                glyph("coins")
-                            ));
-                            for (part, cost) in &a.parts {
-                                ui.label(format!("{part}   {} {cost}", glyph("coins")));
-                            }
-                        }
-                    });
-            }
-        }
         if interactive {
             knowledge.attach_tooltip(&response, art.union(text), "items", &pick.item, None);
         }
@@ -572,7 +388,7 @@ fn image(ui: &Ui, rect: Rect, texture: Option<(egui::TextureHandle, Color32)>, f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::BuildPurpose;
+    use crate::model::{BuildPurpose, OverlayPlan};
     use serde_json::json;
 
     #[test]
@@ -659,6 +475,7 @@ mod tests {
             ..Default::default()
         };
         let mut time = 0.0;
+        let refresh = std::cell::Cell::new(egui::Pos2::ZERO);
         let mut frame = |events, snapshot: &UiSnapshot, interactive| {
             time += 0.25;
             let mut action = None;
@@ -667,7 +484,7 @@ mod tests {
                     time: Some(time),
                     screen_rect: Some(Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(336.0, 620.0),
+                        egui::vec2(640.0, 620.0),
                     )),
                     events,
                     ..Default::default()
@@ -676,6 +493,8 @@ mod tests {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let right = ui.max_rect().right();
                         action = show(ui, Some(snapshot), &mut icons, &knowledge, interactive);
+                        let id = ui.id().with(("purchase_refresh", snapshot.live_match_id));
+                        refresh.set(ctx.read_response(id).unwrap().rect.center());
                         assert!(ui.min_rect().right() <= right + 1.0);
                     });
                 },
@@ -702,26 +521,20 @@ mod tests {
             (action, text)
         };
         let (_, first) = frame(vec![], &snapshot, true);
-        for text in [
-            "Farm pace",
-            "Black King Bar",
-            "0",
-            "Quickbuy",
-            "Purchase goal",
-            BuildPurpose::Pickoff.description(Language::English),
-        ] {
+        for text in ["Farm pace", "Black King Bar", "0", "Blink Dagger"] {
             assert!(first.iter().any(|(s, _)| s == text), "Missing {text}");
         }
         assert!(
             !first
                 .iter()
+                .any(|(s, _)| s == "Next purchase" || s == "Quickbuy")
+        );
+        assert!(
+            !first
+                .iter()
                 .any(|(s, _)| s == "Midnight Pulse" || s == "Black Hole")
         );
-        let pointer = first
-            .iter()
-            .find(|(s, _)| s.contains("Other picks"))
-            .unwrap()
-            .1;
+        let pointer = refresh.get();
         let button = |pressed| egui::Event::PointerButton {
             pos: pointer,
             button: egui::PointerButton::Primary,
@@ -752,11 +565,8 @@ mod tests {
         for text in [
             "Темп фарма",
             "0",
-            "В закупке",
             "Black King Bar",
             "Займите позицию для начала боя.",
-            "Цель закупки",
-            BuildPurpose::Pickoff.description(Language::Russian),
         ] {
             assert!(russian.iter().any(|(s, _)| s == text), "Missing {text}");
         }
@@ -780,19 +590,17 @@ mod tests {
         });
         assert_eq!(buttons[0].y, buttons[1].y);
         assert_eq!(buttons[2].y, buttons[3].y);
-        assert!(buttons[0].y < buttons[2].y);
+        assert_eq!(buttons[0].y, buttons[2].y);
         assert!(!russian.iter().any(|(s, _)| s.contains("Фарм силы")));
         let target = buttons[1];
         frame(vec![egui::Event::PointerMoved(target)], &snapshot, true);
         let (_, hovered) = frame(vec![], &snapshot, true);
-        assert!(
-            hovered
-                .iter()
-                .any(|(text, _)| text == BuildPurpose::SaveAllies.description(Language::Russian))
-        );
+        assert!(hovered.iter().any(|(text, _)| {
+            text.contains(BuildPurpose::SaveAllies.description(Language::Russian))
+        }));
         let (_, passive) = frame(vec![egui::Event::PointerGone], &snapshot, false);
         assert!(
-            passive
+            !passive
                 .iter()
                 .any(|(text, _)| text == BuildPurpose::Pickoff.description(Language::Russian))
         );
@@ -822,7 +630,7 @@ mod tests {
                 .iter()
                 .any(|(s, _)| s == &format!("{} Blink Dagger", glyph("book-open")))
         );
-        assert!(legacy.iter().any(|(s, _)| s == "Первым начните драку."));
+        assert!(!legacy.iter().any(|(s, _)| s == "Первым начните драку."));
         assert!(!legacy.iter().any(|(s, _)| s.contains("Фарм силы")));
     }
 }

@@ -119,7 +119,6 @@ pub(super) struct Discovery {
     fingerprint: Option<blake3::Hash>,
     pending: Option<(blake3::Hash, mpsc::Receiver<Reply>)>,
     pub(super) result: Option<Reply>,
-    pub(super) manual: bool,
 }
 
 impl Discovery {
@@ -131,7 +130,6 @@ impl Discovery {
         let fingerprint = hash.finalize();
         if self.fingerprint != Some(fingerprint) {
             self.result = None;
-            self.manual = false;
             self.fingerprint = Some(fingerprint);
         }
         if let Some((source, rx)) = &self.pending {
@@ -157,7 +155,6 @@ impl Discovery {
         let (tx, rx) = mpsc::sync_channel(1);
         self.pending = Some((self.fingerprint.unwrap(), rx));
         self.result = None;
-        self.manual = false;
         let _ = std::thread::Builder::new()
             .name("dk2b-model-discovery".into())
             .spawn(move || {
