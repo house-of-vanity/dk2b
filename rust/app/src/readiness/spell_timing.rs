@@ -71,37 +71,25 @@ pub(crate) enum Reason {
 impl Reason {
     pub(crate) fn text(self, language: Language) -> &'static str {
         use Reason::*;
-        let (en, ru) = match self {
-            MissingAbilities => ("No spells observed", "Нет данных о способностях"),
-            MissingLevel => ("Spell level unknown", "Уровень способности неизвестен"),
-            CooldownUnknown => ("Cooldown unknown", "Перезарядка неизвестна"),
-            AvailabilityUnknown => ("Cast availability unknown", "Нет данных о доступности"),
-            NoCharges => (
-                "Charge restore time unknown",
-                "Время восстановления заряда неизвестно",
-            ),
-            Disabled => ("Cast unavailable", "Применение недоступно"),
-            Stunned => ("Stunned or hexed", "Оглушение или проклятие"),
-            Silenced => ("Silenced", "Безмолвие"),
-            Disarmed => ("Disarmed", "Бессилие"),
-            ManaCost => ("Mana cost unknown", "Расход маны неизвестен"),
-            ManaUnknown => ("Current mana unknown", "Запас маны неизвестен"),
-            RegenUnknown => (
-                "Mana recovery unknown",
-                "Скорость восстановления маны неизвестна",
-            ),
-            NoRegen => ("Mana is not regenerating", "Мана не восстанавливается"),
-            ConflictingMana => (
-                "Game reports insufficient mana",
-                "По данным игры маны недостаточно",
-            ),
-            ManaCapacity => (
-                "Cost exceeds maximum mana",
-                "Расход превышает максимум маны",
-            ),
-            Expired => ("Awaiting a fresh observation", "Ожидается новый снимок"),
+        let en = match self {
+            MissingAbilities => "No spells observed",
+            MissingLevel => "Spell level unknown",
+            CooldownUnknown => "Cooldown unknown",
+            AvailabilityUnknown => "Cast availability unknown",
+            NoCharges => "Charge restore time unknown",
+            Disabled => "Cast unavailable",
+            Stunned => "Stunned or hexed",
+            Silenced => "Silenced",
+            Disarmed => "Disarmed",
+            ManaCost => "Mana cost unknown",
+            ManaUnknown => "Current mana unknown",
+            RegenUnknown => "Mana recovery unknown",
+            NoRegen => "Mana is not regenerating",
+            ConflictingMana => "Game reports insufficient mana",
+            ManaCapacity => "Cost exceeds maximum mana",
+            Expired => "Awaiting a fresh observation",
         };
-        language.pick(en, ru)
+        language.text(en)
     }
 }
 

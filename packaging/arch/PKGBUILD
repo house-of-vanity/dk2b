@@ -1,0 +1,23 @@
+# CI copies the tagged source tree next to this PKGBUILD.
+pkgname=dk2b
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Dota 2 recorder, desktop manager and external overlay'
+arch=('x86_64')
+url="${RELEASE_URL:?RELEASE_URL must identify the source repository}"
+license=('custom')
+depends=('gtk3' 'libappindicator-gtk3' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'xdotool' 'gcc-libs' 'glibc')
+makedepends=('rust' 'pkgconf')
+options=('!lto' '!debug')
+
+build() {
+    cd "$startdir/source"
+    cargo build --release --locked -p dk2b
+}
+
+package() {
+    install -Dm755 "$startdir/source/target/release/dk2b" "$pkgdir/usr/bin/dk2b"
+    install -Dm644 "$startdir/source/README.md" "$pkgdir/usr/share/doc/dk2b/README.md"
+    install -Dm644 "$startdir/source/packaging/arch/dk2b.desktop" "$pkgdir/usr/share/applications/dk2b.desktop"
+    install -Dm644 "$startdir/source/rust/app/assets/phosphor/LICENSE" "$pkgdir/usr/share/licenses/dk2b/phosphor-LICENSE"
+}

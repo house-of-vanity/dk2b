@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=dk2b
+Comment=Dota 2 recorder and overlay
+Exec=dk2b
+Terminal=false
+Categories=Game;Utility;

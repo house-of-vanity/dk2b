@@ -57,8 +57,7 @@ impl BuddyApp {
             && !snapshot.health.db_path.is_empty()
         {
             self.settings_ui.pending_endpoint = None;
-            self.toasts
-                .success("Report settings saved", "Настройки отчётов сохранены");
+            self.toasts.success("Report settings saved");
         }
         if let Some(id) = &self.report_ui.awaiting {
             if let Some(delivery) = snapshot
@@ -68,7 +67,7 @@ impl BuddyApp {
             {
                 match delivery.status {
                     ReportStatus::Sent => {
-                        self.toasts.success("Report delivered", "Отчёт доставлен");
+                        self.toasts.success("Report delivered");
                         if self
                             .report_ui
                             .draft
@@ -85,7 +84,7 @@ impl BuddyApp {
                         let detail = delivery.error.as_deref().unwrap_or_default();
                         self.toasts.error(format!(
                             "{} · {detail}",
-                            language.pick("Report delivery failed", "Не удалось отправить отчёт")
+                            language.text("Report delivery failed")
                         ));
                         self.report_ui.awaiting = None;
                     }
@@ -105,13 +104,13 @@ impl BuddyApp {
     ) {
         let l = lang(ui);
         let label = if ui.available_width() >= 280. {
-            l.pick("Report", "Отчёт")
+            l.text("Report")
         } else {
             glyph("chat-circle")
         };
         let anchor = ui
             .add_enabled(supported, egui::Button::new(label).small())
-            .on_hover_text(l.pick("Report this moment", "Отправить отчёт об этом моменте"));
+            .on_hover_text(l.text("Report this moment"));
         let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };
@@ -163,7 +162,7 @@ impl BuddyApp {
             .show(|ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
-                    ui.strong(l.pick("Match report", "Отчёт о матче"));
+                    ui.strong(l.text("Match report"));
                     if let Some(clock) = self.report_ui.clock {
                         ui.weak(crate::history_row::clock_label(clock));
                     }
@@ -174,25 +173,16 @@ impl BuddyApp {
                         .desired_width(width)
                         .desired_rows(3)
                         .char_limit(4000)
-                        .hint_text(l.pick(
-                            "What happened at this moment?",
-                            "Что произошло в этот момент?",
-                        )),
+                        .hint_text(l.text("What happened at this moment?")),
                 );
                 ui.add_enabled(
                     !pending && !failed,
                     egui::Checkbox::new(
                         &mut draft.include_chat,
-                        l.pick(
-                            "Include my AI chat for this match",
-                            "Приложить мою переписку с ИИ по матчу",
-                        ),
+                        l.text("Include my AI chat for this match"),
                     ),
                 );
-                ui.small(l.pick(
-                    "The full recorded match will be sent to the report server.",
-                    "Вся запись матча будет отправлена на сервер отчётов.",
-                ));
+                ui.small(l.text("The full recorded match will be sent to the report server."));
                 // Reserve space so background progress does not move controls.
                 let (fraction, label) = if pending {
                     match delivery.and_then(|r| r.progress) {
@@ -200,30 +190,26 @@ impl BuddyApp {
                             1.0,
                             format!(
                                 "{} · {} {}",
-                                l.pick("Saving on server", "Сохранение на сервере"),
+                                l.text("Saving on server"),
                                 delivery
                                     .and_then(|r| r.waiting_since_ms)
                                     .map_or(0, |started| crate::model::now_ms()
                                         .saturating_sub(started)
                                         / 1000),
-                                l.pick("s", "с")
+                                l.text("s")
                             ),
                         ),
                         Some((sent, total)) => (
                             sent as f32 / total.max(1) as f32,
                             format!(
                                 "{} {:.0}% · {:.1}/{:.1} MiB",
-                                l.pick("Sending", "Отправка"),
+                                l.text("Sending"),
                                 100.0 * sent as f64 / total.max(1) as f64,
                                 sent as f64 / 1048576.0,
                                 total as f64 / 1048576.0
                             ),
                         ),
-                        None => (
-                            0.0,
-                            l.pick("Preparing and compressing…", "Подготовка и сжатие…")
-                                .to_owned(),
-                        ),
+                        None => (0.0, l.text("Preparing and compressing…").to_owned()),
                     }
                 } else {
                     (0.0, String::new())
@@ -237,19 +223,17 @@ impl BuddyApp {
                     ui.colored_label(egui::Color32::LIGHT_RED, diagnostic(l, error));
                 }
                 if snapshot.report_endpoint.is_empty() {
-                    settings = ui
-                        .button(l.pick("Set report server", "Указать сервер отчётов"))
-                        .clicked();
+                    settings = ui.button(l.text("Set report server")).clicked();
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         if pending {
                             ui.spinner();
                             ui.label(if delivery.is_some_and(|r| r.waiting_since_ms.is_some()) {
-                                l.pick("Verifying delivery…", "Проверка доставки…")
+                                l.text("Verifying delivery…")
                             } else if delivery.is_none_or(|r| r.status == ReportStatus::Preparing) {
-                                l.pick("Preparing…", "Подготовка…")
+                                l.text("Preparing…")
                             } else {
-                                l.pick("Sending…", "Отправка…")
+                                l.text("Sending…")
                             });
                         } else {
                             let same_server =
@@ -258,7 +242,7 @@ impl BuddyApp {
                             if !fits {
                                 ui.colored_label(
                                     egui::Color32::LIGHT_RED,
-                                    l.pick("Shorten the comment", "Сократите комментарий"),
+                                    l.text("Shorten the comment"),
                                 );
                             }
                             let enabled = !sending_other
@@ -266,17 +250,14 @@ impl BuddyApp {
                                 && fits
                                 && (!failed || same_server);
                             let label = if failed {
-                                l.pick("Retry upload", "Повторить отправку")
+                                l.text("Retry upload")
                             } else {
-                                l.pick("Send report", "Отправить отчёт")
+                                l.text("Send report")
                             };
                             if ui
                                 .add_enabled(enabled, egui::Button::new(label))
                                 .on_disabled_hover_text(if sending_other {
-                                    l.pick(
-                                        "Another report is being sent",
-                                        "Отправляется другой отчёт",
-                                    )
+                                    l.text("Another report is being sent")
                                 } else {
                                     ""
                                 })
@@ -284,8 +265,7 @@ impl BuddyApp {
                             {
                                 submit = Some(draft.clone());
                             }
-                            if failed && ui.button(l.pick("New report", "Новый отчёт")).clicked()
-                            {
+                            if failed && ui.button(l.text("New report")).clicked() {
                                 draft.report_id = uuid::Uuid::new_v4().to_string();
                             }
                         }

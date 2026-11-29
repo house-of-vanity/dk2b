@@ -48,14 +48,14 @@ pub fn render(
     let Some(v) = state else {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new(tr(ui, "Waiting for a match", "Ожидание матча")).size(17.0));
+            ui.label(RichText::new(tr(ui, "Waiting for a match")).size(17.0));
         });
         let received = health.map_or(0, |h| h.received);
         ui.label(
             RichText::new(if received == 0 {
-                tr(ui, "No GSI packets", "Нет пакетов GSI")
+                tr(ui, "No GSI packets")
             } else {
-                tr(ui, "No match identified", "Матч не определён")
+                tr(ui, "No match identified")
             })
             .color(MUTED)
             .size(12.0),
@@ -63,7 +63,7 @@ pub fn render(
         .on_hover_text(
             health
                 .map(|h| diagnostic(lang(ui), &h.message))
-                .unwrap_or_else(|| tr(ui, "Connecting to agent", "Подключение к агенту").into()),
+                .unwrap_or_else(|| tr(ui, "Connecting to agent").into()),
         );
         return;
     };
@@ -81,7 +81,7 @@ pub fn render(
             knowledge.attach_tooltip(&title, title.rect, "heroes", hero, None);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("{} {}", tr(ui, "LV", "УР"), num(v, "/hero/level")))
+                    RichText::new(format!("{} {}", tr(ui, "LV"), num(v, "/hero/level")))
                         .color(GOLD)
                         .size(11.0),
                 );
@@ -90,11 +90,8 @@ pub fn render(
                     num(v, "/map/radiant_score"),
                     num(v, "/map/dire_score")
                 );
-                ui.label(RichText::new(score).size(12.0)).on_hover_text(tr(
-                    ui,
-                    "Radiant : Dire",
-                    "Силы Света : Силы Тьмы",
-                ));
+                ui.label(RichText::new(score).size(12.0))
+                    .on_hover_text(tr(ui, "Radiant : Dire"));
                 ui.label(
                     RichText::new(game_clock(v))
                         .monospace()
@@ -179,7 +176,7 @@ fn archive_summary(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &
             knowledge.attach_tooltip(&title, title.rect, "heroes", hero, None);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("{} {}", tr(ui, "Lv", "Ур."), num(v, "/hero/level")))
+                    RichText::new(format!("{} {}", tr(ui, "Lv"), num(v, "/hero/level")))
                         .color(GOLD)
                         .size(10.0),
                 );
@@ -191,7 +188,7 @@ fn archive_summary(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &
                     ))
                     .size(10.0),
                 )
-                .on_hover_text(tr(ui, "Radiant : Dire", "Силы Света : Силы Тьмы"));
+                .on_hover_text(tr(ui, "Radiant : Dire"));
             });
         });
         ui.vertical(|ui| bars(ui, v, 1.0, 14.0));
@@ -226,11 +223,16 @@ fn archive_slots(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &Ch
     let abilities = ability_slots(v);
     // Each row has a label and up to eight slots. Size them together so the last
     // slot and its tooltip hit area stay fully inside the review pane.
-    let label_width = if lang(ui) == Language::Russian {
-        63.0
-    } else {
-        38.0
-    };
+    let label_width = ["Abilities", "Items"]
+        .into_iter()
+        .map(|key| {
+            ui.painter()
+                .layout_no_wrap(lang(ui).text(key).into(), FontId::proportional(10.), MUTED)
+                .size()
+                .x
+                + 6.
+        })
+        .fold(38., f32::max);
     let width = ui.available_width();
     let tile_width = ((width - label_width) / 8.0 - ui.spacing().item_spacing.x).clamp(20.0, 39.0);
     let tile_height = tile_width * 0.78;
@@ -254,13 +256,13 @@ fn archive_slots(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &Ch
     };
     if !abilities.is_empty() {
         ui.horizontal(|ui| {
-            label(ui, tr(ui, "Abilities", "Способности"));
+            label(ui, tr(ui, "Abilities"));
             ability_tiles(ui, &mut tiles, &abilities);
         });
     }
     if let Some(items) = v["items"].as_object() {
         ui.horizontal(|ui| {
-            label(ui, tr(ui, "Items", "Предметы"));
+            label(ui, tr(ui, "Items"));
             item_tiles(ui, &mut tiles, items);
         });
     }
@@ -269,7 +271,7 @@ fn archive_slots(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &Ch
 fn combat_stats(v: &Value, language: Language) -> [(&'static str, String, Color32); 4] {
     [
         (
-            language.pick("K / D / A", "У / С / П"),
+            language.text("K / D / A"),
             format!(
                 "{}/{}/{}",
                 num(v, "/player/kills"),
@@ -278,13 +280,9 @@ fn combat_stats(v: &Value, language: Language) -> [(&'static str, String, Color3
             ),
             Color32::WHITE,
         ),
+        (language.text("GOLD"), num(v, "/player/gold"), GOLD),
         (
-            language.pick("GOLD", "ЗОЛОТО"),
-            num(v, "/player/gold"),
-            GOLD,
-        ),
-        (
-            language.pick("LH / DN", "КРИПЫ / ДЕНАИ"),
+            language.text("LH / DN"),
             format!(
                 "{} / {}",
                 num(v, "/player/last_hits"),
@@ -292,11 +290,7 @@ fn combat_stats(v: &Value, language: Language) -> [(&'static str, String, Color3
             ),
             Color32::WHITE,
         ),
-        (
-            language.pick("GPM", "ЗОЛ/МИН"),
-            num(v, "/player/gpm"),
-            GREEN,
-        ),
+        (language.text("GPM"), num(v, "/player/gpm"), GREEN),
     ]
 }
 
@@ -332,13 +326,8 @@ pub(crate) fn portrait(
 
 fn bars(ui: &mut egui::Ui, v: &Value, opacity: f32, height: f32) {
     for (path, max_path, color, label) in [
-        (
-            "/hero/health",
-            "/hero/max_health",
-            GREEN,
-            tr(ui, "HP", "ОЗ"),
-        ),
-        ("/hero/mana", "/hero/max_mana", BLUE, tr(ui, "MP", "ОМ")),
+        ("/hero/health", "/hero/max_health", GREEN, tr(ui, "HP")),
+        ("/hero/mana", "/hero/max_mana", BLUE, tr(ui, "MP")),
     ] {
         let current = v.pointer(path).and_then(Value::as_f64).unwrap_or(0.0);
         let max = v.pointer(max_path).and_then(Value::as_f64).unwrap_or(0.0);
@@ -386,9 +375,9 @@ fn respawn(ui: &mut egui::Ui, v: &Value) {
         ui.label(
             RichText::new(format!(
                 "{}  {}{}",
-                tr(ui, "RESPAWN", "ВОЗРОЖДЕНИЕ"),
+                tr(ui, "RESPAWN"),
                 num(v, "/hero/respawn_seconds"),
-                tr(ui, "s", "с")
+                tr(ui, "s")
             ))
             .color(Color32::LIGHT_RED)
             .strong(),
@@ -398,12 +387,12 @@ fn respawn(ui: &mut egui::Ui, v: &Value) {
 
 fn effects(ui: &mut egui::Ui, v: &Value) {
     for (key, label) in [
-        ("stunned", tr(ui, "STUN", "ОГЛУШЕНИЕ")),
-        ("silenced", tr(ui, "SILENCE", "БЕЗМОЛВИЕ")),
-        ("hexed", tr(ui, "HEX", "ПРЕВРАЩЕНИЕ")),
-        ("smoked", tr(ui, "SMOKE", "СМОК")),
-        ("magicimmune", tr(ui, "IMMUNE", "ИММУНИТЕТ")),
-        ("break", tr(ui, "BREAK", "ИСТОЩЕНИЕ")),
+        ("stunned", tr(ui, "STUN")),
+        ("silenced", tr(ui, "SILENCE")),
+        ("hexed", tr(ui, "HEX")),
+        ("smoked", tr(ui, "SMOKE")),
+        ("magicimmune", tr(ui, "IMMUNE")),
+        ("break", tr(ui, "BREAK")),
     ] {
         if v.get("hero")
             .and_then(|h| h.get(key))
@@ -442,7 +431,7 @@ fn ability_tiles(ui: &mut egui::Ui, tiles: &mut TileContext<'_>, abilities: &[(&
         let name = a["name"].as_str().unwrap_or("");
         let ult = a.get("ultimate").and_then(Value::as_bool) == Some(true);
         let title = if ult {
-            tr(ui, "ULT", "УЛЬТ").into()
+            tr(ui, "ULT").into()
         } else {
             format!(
                 "A{}",
@@ -500,7 +489,7 @@ fn item_tiles(
                 .as_str()
                 .unwrap_or("")
                 .trim_start_matches("item_"),
-            tr(ui, "N", "Н"),
+            tr(ui, "N"),
             neutral,
         );
     }
@@ -511,16 +500,13 @@ fn footer(ui: &mut egui::Ui, v: &Value, health: Option<&Health>) {
         .and_then(|h| h.last_received)
         .map(|t| (now_ms() - t).max(0) / 1000);
     let (label, color) = if health.is_none() {
-        (tr(ui, "ARCHIVE", "АРХИВ").into(), MUTED)
+        (tr(ui, "ARCHIVE").into(), MUTED)
     } else if age.is_some_and(|a| a >= 20) {
-        (
-            format!("GSI {}{}", age.unwrap_or(0), tr(ui, "s", "с")),
-            GOLD,
-        )
+        (format!("GSI {}{}", age.unwrap_or(0), tr(ui, "s")), GOLD)
     } else if health.is_some_and(|h| h.recording) {
-        (tr(ui, "● REC", "● ЗАПИСЬ").into(), GREEN)
+        (tr(ui, "● REC").into(), GREEN)
     } else {
-        (tr(ui, "● PAUSE", "● ПАУЗА").into(), GOLD)
+        (tr(ui, "● PAUSE").into(), GOLD)
     };
     ui.label(RichText::new(label).color(color).size(10.0))
         .on_hover_text(
@@ -529,11 +515,7 @@ fn footer(ui: &mut egui::Ui, v: &Value, health: Option<&Health>) {
                 .unwrap_or_default(),
         );
     if v.pointer("/map/paused").and_then(Value::as_bool) == Some(true) {
-        ui.label(
-            RichText::new(tr(ui, "PAUSED", "ПАУЗА"))
-                .color(GOLD)
-                .size(10.0),
-        );
+        ui.label(RichText::new(tr(ui, "PAUSED")).color(GOLD).size(10.0));
     }
     if let Some(bb) = v
         .pointer("/hero/buyback_cost")
@@ -546,27 +528,19 @@ fn footer(ui: &mut egui::Ui, v: &Value, health: Option<&Health>) {
             .unwrap_or(0);
         ui.label(
             RichText::new(if cd > 0 {
-                format!("{} {cd}{}", tr(ui, "BB", "Выкуп"), tr(ui, "s", "с"))
+                format!("{} {cd}{}", tr(ui, "BB"), tr(ui, "s"))
             } else {
-                format!("{} {bb}{}", tr(ui, "BB", "Выкуп"), tr(ui, "g", "з"))
+                format!("{} {bb}{}", tr(ui, "BB"), tr(ui, "g"))
             })
             .color(MUTED)
             .size(10.0),
         )
-        .on_hover_text(tr(
-            ui,
-            "Buyback cost / remaining cooldown",
-            "Стоимость выкупа или оставшаяся перезарядка",
-        ));
+        .on_hover_text(tr(ui, "Buyback cost / remaining cooldown"));
     }
     ui.label(
-        RichText::new(format!(
-            "{} {}",
-            tr(ui, "XPM", "Опыт/мин"),
-            num(v, "/player/xpm")
-        ))
-        .color(MUTED)
-        .size(10.0),
+        RichText::new(format!("{} {}", tr(ui, "XPM"), num(v, "/player/xpm")))
+            .color(MUTED)
+            .size(10.0),
     );
 }
 
@@ -647,7 +621,7 @@ fn tile(
         State::Cooldown(seconds) => (format!("{:.0}", seconds.ceil()), 160, Color32::WHITE),
         State::Unlearned => (String::new(), 0, MUTED),
         State::NoMana(_) if kind == "abilities" && texture.is_some() => (String::new(), 0, BLUE),
-        State::NoMana(_) => (tr(ui, "MP", "ОМ").into(), 125, BLUE),
+        State::NoMana(_) => (tr(ui, "MP").into(), 125, BLUE),
         State::NoCharges => ("0".into(), 160, GOLD),
         State::Unknown => ("?".into(), 90, MUTED),
         _ => ("×".into(), 160, Color32::LIGHT_RED),

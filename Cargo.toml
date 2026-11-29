@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust/app", "rust/ai-provider", "rust/dota-assets", "rust/report-types", "rust/report-wire", "rust/reports-server", "rust/reports-web"]
+members = ["rust/locales", "rust/app", "rust/ai-provider", "rust/dota-assets", "rust/report-types", "rust/report-wire", "rust/reports-server", "rust/reports-web"]
 default-members = ["rust/app"]
 exclude = ["rust/stats-rs"]
 resolver = "2"

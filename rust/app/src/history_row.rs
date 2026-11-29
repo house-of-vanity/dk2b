@@ -15,7 +15,7 @@ pub fn hero_name(hero: &str, catalog: &ChatText, language: Language) -> String {
         })
         .unwrap_or_else(|| {
             if key.is_empty() || key == "base" {
-                return language.pick("Hero selection", "Выбор героя").into();
+                return language.text("Hero selection").into();
             }
             crate::entities::hero_title(key)
         })
@@ -34,10 +34,10 @@ pub fn clock_label(seconds: f64) -> String {
 fn age(ms: i64, language: Language) -> String {
     let minutes = crate::model::now_ms().saturating_sub(ms).max(0) / 60_000;
     match minutes {
-        0 => language.pick("Just now", "Только что").into(),
-        1..=59 => format!("{minutes}{}", language.pick("m ago", " мин назад")),
-        60..=1439 => format!("{}{}", minutes / 60, language.pick("h ago", " ч назад")),
-        _ => format!("{}{}", minutes / 1440, language.pick("d ago", " дн назад")),
+        0 => language.text("Just now").into(),
+        1..=59 => format!("{minutes}{}", language.text("m ago")),
+        60..=1439 => format!("{}{}", minutes / 60, language.text("h ago")),
+        _ => format!("{}{}", minutes / 1440, language.text("d ago")),
     }
 }
 
@@ -107,19 +107,19 @@ pub fn show(
         Color32::WHITE,
     );
     let mode = match game.mode.as_str() {
-        "Local bots / test" => language.pick("Local bots", "С ботами"),
-        s if s.starts_with("Mode unavailable") => language.pick("Online match", "Сетевой матч"),
-        "All Pick" => language.pick("All Pick", "Свободный выбор"),
-        "Ranked All Pick" => language.pick("Ranked All Pick", "Рейтинговый матч"),
-        "Captains Mode" => language.pick("Captains Mode", "Режим капитанов"),
-        "Random Draft" => language.pick("Random Draft", "Случайный драфт"),
-        "Single Draft" => language.pick("Single Draft", "Одиночный драфт"),
-        "All Random" => language.pick("All Random", "Случайные герои"),
-        "Turbo" => language.pick("Turbo", "Турбо"),
+        "Local bots / test" => language.text("Local bots"),
+        s if s.starts_with("Mode unavailable") => language.text("Online match"),
+        "All Pick" => language.text("All Pick"),
+        "Ranked All Pick" => language.text("Ranked All Pick"),
+        "Captains Mode" => language.text("Captains Mode"),
+        "Random Draft" => language.text("Random Draft"),
+        "Single Draft" => language.text("Single Draft"),
+        "All Random" => language.text("All Random"),
+        "Turbo" => language.text("Turbo"),
         s => s,
     };
     let mode = match mode.strip_prefix("Mode ") {
-        Some(code) => format!("{} {code}", language.pick("Mode", "Режим")),
+        Some(code) => format!("{} {code}", language.text("Mode")),
         None => mode.to_owned(),
     };
     p.text(
@@ -131,13 +131,10 @@ pub fn show(
     );
     let bottom_y = row.bottom() - 13.0;
     let (result, color) = match game.result.as_str() {
-        "Win" => (language.pick("Victory", "Победа"), ACTIVE),
-        "Loss" => (
-            language.pick("Defeat", "Поражение"),
-            Color32::from_rgb(239, 146, 138),
-        ),
-        _ if live => (language.pick("Live", "В игре"), ACTIVE),
-        _ => (language.pick("Partial", "Фрагмент"), SECONDARY),
+        "Win" => (language.text("Victory"), ACTIVE),
+        "Loss" => (language.text("Defeat"), Color32::from_rgb(239, 146, 138)),
+        _ if live => (language.text("Live"), ACTIVE),
+        _ => (language.text("Partial"), SECONDARY),
     };
     let result_box = p.text(
         egui::pos2(right, bottom_y),

@@ -1,0 +1,185 @@
+name: Build and release desktop packages
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 10
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      repository: ${{ steps.meta.outputs.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate tag and main branch ancestry
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          MAIN_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 scripts/release.py validate "$RELEASE_TAG")
+          git fetch origin "refs/heads/$MAIN_BRANCH:refs/remotes/origin/$MAIN_BRANCH"
+          git merge-base --is-ancestor "${GITHUB_SHA}^{commit}" "origin/$MAIN_BRANCH" || {
+            echo '::error::Release tag must point to a commit on the default branch'; exit 1;
+          }
+          [[ "$RELEASE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "repository=$RELEASE_REPOSITORY" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-rc* ]]; then
+            echo 'prerelease=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'prerelease=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Set embedded release version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python scripts/release.py prepare $env:RELEASE_TAG
+      - name: Build Windows x64
+        run: cargo build --release --locked -p dk2b --target x86_64-pc-windows-msvc
+      - name: Package executable and portable archive
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist,portable | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/dk2b.exe portable/dk2b.exe
+          Copy-Item README.md portable/README.md
+          Copy-Item rust/app/assets/phosphor/LICENSE portable/phosphor-LICENSE
+          Copy-Item portable/dk2b.exe "dist/dk2b-windows-x86_64-$env:RELEASE_VERSION.exe"
+          Compress-Archive -Path portable/* -DestinationPath "dist/dk2b-windows-x86_64-$env:RELEASE_VERSION.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: dist/*
+          if-no-files-found: error
+
+  arch:
+    needs: prepare
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm --needed git rust gtk3 libappindicator-gtk3 libxkbcommon libx11 libxcb wayland xdotool
+      - uses: actions/checkout@v4
+      - name: Build Arch x86_64 package as unprivileged user
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_URL: https://github.com/${{ needs.prepare.outputs.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pacman -S --noconfirm --needed python
+          python scripts/release.py prepare "$RELEASE_TAG"
+          mkdir -p /tmp/arch-build/source
+          tar --exclude=.git --exclude=target -cf - . | tar -xf - -C /tmp/arch-build/source
+          cp packaging/arch/PKGBUILD /tmp/arch-build/PKGBUILD
+          # Arch versions cannot contain a hyphen; 0.1.0rc1 sorts before 0.1.0.
+          arch_version=${RELEASE_VERSION/-rc/rc}
+          sed -i "s/^pkgver=.*/pkgver=$arch_version/" /tmp/arch-build/PKGBUILD
+          useradd --create-home builder
+          chown -R builder:builder /tmp/arch-build
+          runuser -u builder -- env RELEASE_URL="$RELEASE_URL" bash -c 'cd /tmp/arch-build && makepkg --noconfirm --cleanbuild'
+          mkdir -p dist
+          cp /tmp/arch-build/*.pkg.tar.zst dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-arch
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, windows, arch]
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.publish.outputs.release_id }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub Release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ needs.prepare.outputs.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          missing=()
+          # Keep published bytes immutable on reruns: later package indexes hash them.
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            mkdir existing
+            asset_count=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')
+            if (( asset_count > 0 )); then gh release download "$RELEASE_TAG" --dir existing; fi
+            for file in *; do
+              [[ -f "$file" ]] || continue
+              if [[ -f "existing/$file" ]]; then cp "existing/$file" "$file"; fi
+            done
+          else
+            flags=()
+            if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease --latest=false); fi
+            gh release create "$RELEASE_TAG" --target "$RELEASE_SHA" --title "dk2b $RELEASE_TAG" --generate-notes --draft "${flags[@]}"
+          fi
+          sha256sum ./*.exe ./*.zip ./*.pkg.tar.zst > SHA256SUMS
+          for file in ./*.exe ./*.zip ./*.pkg.tar.zst; do
+            if [[ ! -f "existing/$(basename "$file")" ]]; then missing+=("$file"); fi
+          done
+          if (( ${#missing[@]} )); then gh release upload "$RELEASE_TAG" "${missing[@]}"; fi
+          gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
+          gh release edit "$RELEASE_TAG" --draft=false
+          release_id=$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq '.id')
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+
+  publication:
+    name: Confirm OpenArtifact publication
+    needs: [prepare, release]
+    if: github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/dk2b'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions: {}
+    steps:
+      - name: Wait for verified Arch and Windows packages
+        uses: house-of-vanity/arch_repo/.github/actions/wait-publication@a317f4ee41b3b216ae7392c852ee615fe2bee2b8
+        with:
+          repository: ${{ needs.prepare.outputs.repository }}
+          tag: ${{ github.ref_name }}
+          release-id: ${{ needs.release.outputs.release_id }}
+          timeout: '1800'

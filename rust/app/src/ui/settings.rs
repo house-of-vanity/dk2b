@@ -1,5 +1,5 @@
 mod discovery;
-use super::{BuddyApp, ClientCommand, GREEN, Language, MUTED, diagnostic, lang, tr};
+use super::{BuddyApp, ClientCommand, GREEN, MUTED, diagnostic, lang, tr};
 use crate::{
     model::{AiProvider, PartyCommand},
     phosphor::glyph,
@@ -72,73 +72,47 @@ impl BuddyApp {
 
     fn ai_card(&mut self, ui: &mut Ui) {
         let l = lang(ui);
-        card(
-            ui,
-            "chat-circle",
-            l.pick("AI connection", "Подключение ИИ"),
-            |ui| {
-                ui.checkbox(
-                    &mut self.config.enabled,
-                    l.pick("Enable AI coach", "Включить ИИ-помощника"),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    for (provider, name) in [
-                        (AiProvider::Openai, "OpenAI API"),
-                        (AiProvider::Claude, "Claude CLI"),
-                        (AiProvider::Codex, "Codex CLI"),
-                    ] {
-                        ui.selectable_value(&mut self.config.provider, provider, name);
-                    }
-                });
-                ui.separator();
-                if self.config.provider == AiProvider::Openai {
-                    self.openai_fields(ui);
-                } else {
-                    let (exe, model, hint) = match self.config.provider {
-                        AiProvider::Claude => (
-                            &mut self.config.claude_path,
-                            &mut self.config.claude_model,
-                            "claude",
-                        ),
-                        _ => (
-                            &mut self.config.codex_path,
-                            &mut self.config.codex_model,
-                            "codex",
-                        ),
-                    };
-                    field(
-                        ui,
-                        l.pick("CLI executable", "Программа CLI"),
-                        exe,
-                        hint,
-                        false,
-                    );
-                    field(
-                        ui,
-                        l.pick("Model", "Модель"),
-                        model,
-                        l.pick("CLI default", "По умолчанию для CLI"),
-                        false,
-                    );
+        card(ui, "chat-circle", l.text("AI connection"), |ui| {
+            ui.checkbox(&mut self.config.enabled, l.text("Enable AI coach"));
+            ui.horizontal_wrapped(|ui| {
+                for (provider, name) in [
+                    (AiProvider::Openai, "OpenAI API"),
+                    (AiProvider::Claude, "Claude CLI"),
+                    (AiProvider::Codex, "Codex CLI"),
+                ] {
+                    ui.selectable_value(&mut self.config.provider, provider, name);
                 }
-                ui.separator();
-                ui.checkbox(
-                    &mut self.config.tools_enabled,
-                    l.pick(
-                        "Match history and game reference",
-                        "История матчей и игровой справочник",
+            });
+            ui.separator();
+            if self.config.provider == AiProvider::Openai {
+                self.openai_fields(ui);
+            } else {
+                let (exe, model, hint) = match self.config.provider {
+                    AiProvider::Claude => (
+                        &mut self.config.claude_path,
+                        &mut self.config.claude_model,
+                        "claude",
                     ),
-                );
-                if ui
-                    .button(l.pick("Save AI settings", "Сохранить настройки ИИ"))
-                    .clicked()
-                {
-                    self.config.base_url = self.config.base_url.trim().to_owned();
-                    self.config.api_key = self.config.api_key.trim().to_owned();
-                    self.send(ClientCommand::SaveAi(self.config.clone()));
-                }
-            },
-        );
+                    _ => (
+                        &mut self.config.codex_path,
+                        &mut self.config.codex_model,
+                        "codex",
+                    ),
+                };
+                field(ui, l.text("CLI executable"), exe, hint, false);
+                field(ui, l.text("Model"), model, l.text("CLI default"), false);
+            }
+            ui.separator();
+            ui.checkbox(
+                &mut self.config.tools_enabled,
+                l.text("Match history and game reference"),
+            );
+            if ui.button(l.text("Save AI settings")).clicked() {
+                self.config.base_url = self.config.base_url.trim().to_owned();
+                self.config.api_key = self.config.api_key.trim().to_owned();
+                self.send(ClientCommand::SaveAi(self.config.clone()));
+            }
+        });
     }
 
     fn openai_fields(&mut self, ui: &mut Ui) {
@@ -146,11 +120,7 @@ impl BuddyApp {
         let models = &mut self.settings_ui.models;
         let cfg = &mut self.config;
         models.sync(&cfg.base_url, &cfg.api_key);
-        ui.label(
-            RichText::new(l.pick("API endpoint", "Адрес API"))
-                .color(MUTED)
-                .small(),
-        );
+        ui.label(RichText::new(l.text("API endpoint")).color(MUTED).small());
         let mut check = false;
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 94.).max(48.);
@@ -165,23 +135,17 @@ impl BuddyApp {
                 check = ui
                     .add_enabled(
                         !cfg.base_url.trim().is_empty(),
-                        egui::Button::new(l.pick("Check", "Проверить")),
+                        egui::Button::new(l.text("Check")),
                     )
-                    .on_hover_text(l.pick(
-                        "Connect and list available models",
-                        "Подключиться и получить модели",
-                    ))
+                    .on_hover_text(l.text("Connect and list available models"))
                     .clicked();
             }
         });
         field(
             ui,
-            l.pick("API key", "Ключ API"),
+            l.text("API key"),
             &mut cfg.api_key,
-            l.pick(
-                "Optional for local servers",
-                "Необязателен для локального сервера",
-            ),
+            l.text("Optional for local servers"),
             true,
         );
         models.sync(&cfg.base_url, &cfg.api_key);
@@ -194,16 +158,12 @@ impl BuddyApp {
             .as_ref()
             .and_then(|v| v.as_ref().ok())
             .filter(|v| !v.is_empty());
-        ui.label(
-            RichText::new(l.pick("Model", "Модель"))
-                .color(MUTED)
-                .small(),
-        );
+        ui.label(RichText::new(l.text("Model")).color(MUTED).small());
         if let Some(list) = list {
             if !models.manual {
                 let width = ui.available_width().min(470.);
                 let title = if cfg.model.is_empty() {
-                    l.pick("Select model…", "Выбрать модель…")
+                    l.text("Select model…")
                 } else {
                     &cfg.model
                 };
@@ -220,7 +180,7 @@ impl BuddyApp {
                         }
                         ui.separator();
                         if ui
-                            .selectable_label(false, l.pick("Enter manually…", "Ввести вручную…"))
+                            .selectable_label(false, l.text("Enter manually…"))
                             .clicked()
                         {
                             models.manual = true;
@@ -235,17 +195,10 @@ impl BuddyApp {
                     format!(
                         "{} {}",
                         glyph("check"),
-                        l.pick(
-                            format!("Models available: {}", list.len()),
-                            format!("Доступно моделей: {}", list.len())
-                        )
+                        l.format("Models available: {0}", &[list.len().to_string()])
                     ),
                 );
-                if models.manual
-                    && ui
-                        .small_button(l.pick("Choose from list", "Выбрать из списка"))
-                        .clicked()
-                {
+                if models.manual && ui.small_button(l.text("Choose from list")).clicked() {
                     models.manual = false;
                 }
             });
@@ -253,7 +206,7 @@ impl BuddyApp {
             ui.add(
                 TextEdit::singleline(&mut cfg.model)
                     .desired_width(ui.available_width())
-                    .hint_text(l.pick("Enter a model ID", "Введите ID модели")),
+                    .hint_text(l.text("Enter a model ID")),
             );
             match &models.result {
                 Some(Err(reason)) => {
@@ -262,84 +215,70 @@ impl BuddyApp {
                 Some(Ok(_)) => {
                     ui.colored_label(
                         MUTED,
-                        l.pick(
-                            "The server lists no models. Enter an ID above.",
-                            "Сервер не перечислил модели. Введите ID выше.",
-                        ),
+                        l.text("The server lists no models. Enter an ID above."),
                     );
                 }
                 _ => {}
             }
         }
-        egui::CollapsingHeader::new(l.pick("Generation options", "Параметры генерации"))
+        egui::CollapsingHeader::new(l.text("Generation options"))
             .id_salt("openai_generation")
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(l.pick("Output token limit", "Лимит токенов ответа"));
+                    ui.label(l.text("Output token limit"));
                     ui.add(
                         egui::DragValue::new(&mut cfg.max_tokens)
                             .range(1024..=32768)
                             .speed(128.),
                     );
                 });
-                ui.checkbox(
-                    &mut cfg.disable_thinking,
-                    l.pick("Disable Qwen thinking", "Отключить рассуждения Qwen"),
-                )
-                .on_hover_text(l.pick("Requires server support.", "Если поддерживается сервером."));
+                ui.checkbox(&mut cfg.disable_thinking, l.text("Disable Qwen thinking"))
+                    .on_hover_text(l.text("Requires server support."));
             });
     }
     fn preferences_cards(&mut self, ui: &mut Ui) {
         let l = lang(ui);
-        card(ui, "gear", l.pick("Interface", "Интерфейс"), |ui| {
+        card(ui, "gear", l.text("Interface"), |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(l.pick("Language", "Язык"));
-                for (choice, name) in [
-                    (Language::English, "English"),
-                    (Language::Russian, "Русский"),
-                ] {
-                    if ui.selectable_label(l == choice, name).clicked() && l != choice {
-                        self.apply_language(ui.ctx(), choice);
-                        self.pending_language = Some(choice);
-                        self.send(ClientCommand::SetLanguage(choice));
-                    }
-                }
+                ui.label(l.text("Language"));
+                egui::ComboBox::from_id_salt("interface_language")
+                    .selected_text(l.locale().name)
+                    .show_ui(ui, |ui| {
+                        for locale in crate::i18n::LOCALES {
+                            let choice = locale.language();
+                            if ui.selectable_label(l == choice, locale.name).clicked()
+                                && l != choice
+                            {
+                                self.apply_language(ui.ctx(), choice);
+                                self.pending_language = Some(choice);
+                                self.send(ClientCommand::SetLanguage(choice));
+                            }
+                        }
+                    });
             });
         });
         let l = lang(ui);
-        card(
-            ui,
-            "users",
-            l.pick("Party profile", "Профиль пати"),
-            |ui| {
-                if let Some(snapshot) = &self.snapshot {
-                    if let Some(command) =
-                        self.party_ui.settings(ui, &snapshot.party, &mut self.icons)
-                    {
-                        if let PartyCommand::SetNickname(name) = &command {
-                            self.settings_ui.pending_name = Some(name.clone());
-                        }
-                        self.send(ClientCommand::Party(command));
+        card(ui, "users", l.text("Party profile"), |ui| {
+            if let Some(snapshot) = &self.snapshot {
+                if let Some(command) = self.party_ui.settings(ui, &snapshot.party, &mut self.icons)
+                {
+                    if let PartyCommand::SetNickname(name) = &command {
+                        self.settings_ui.pending_name = Some(name.clone());
                     }
-                } else {
-                    ui.weak(l.pick("Connecting…", "Подключение…"));
+                    self.send(ClientCommand::Party(command));
                 }
-            },
-        );
-        card(ui, "eye", l.pick("Overlay", "Оверлей"), |ui| {
+            } else {
+                ui.weak(l.text("Connecting…"));
+            }
+        });
+        card(ui, "eye", l.text("Overlay"), |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(
-                    &mut self.overlay,
-                    l.pick("Enable in Dota", "Включить в Dota"),
-                )
-                .on_hover_text("Alt+D");
+                ui.checkbox(&mut self.overlay, l.text("Enable in Dota"))
+                    .on_hover_text("Alt+D");
                 self.overlay_input_control(ui);
             });
             Self::opacity_control(ui, &mut self.prefs.opacity);
-            if ui
-                .small_button(l.pick("Reset position", "Сбросить положение"))
-                .clicked()
-            {
+            if ui.small_button(l.text("Reset position")).clicked() {
                 self.prefs.position = [30., 70.];
                 if let Some(viewport) = self.overlay_viewport {
                     ui.ctx().send_viewport_cmd_to(
@@ -349,97 +288,77 @@ impl BuddyApp {
                 }
             }
         });
-        card(
-            ui,
-            "chat-circle",
-            l.pick("Match reports", "Отчёты о матчах"),
-            |ui| {
-                let Some(snapshot) = self.snapshot.as_ref() else {
-                    ui.spinner();
-                    return;
+        card(ui, "chat-circle", l.text("Match reports"), |ui| {
+            let Some(snapshot) = self.snapshot.as_ref() else {
+                ui.spinner();
+                return;
+            };
+            let saved = &snapshot.report_endpoint;
+            let edit = self
+                .settings_ui
+                .report_endpoint
+                .get_or_insert_with(|| saved.clone());
+            field(ui, l.text("Report server"), edit, "iroh Endpoint ID", false);
+            if ui
+                .add_enabled(edit.trim() != saved, egui::Button::new(l.text("Save")))
+                .clicked()
+            {
+                let result = if edit.trim().is_empty() {
+                    Ok(String::new())
+                } else {
+                    crate::party_transport::canonical_id(edit)
                 };
-                let saved = &snapshot.report_endpoint;
-                let edit = self
-                    .settings_ui
-                    .report_endpoint
-                    .get_or_insert_with(|| saved.clone());
-                field(
-                    ui,
-                    l.pick("Report server", "Сервер отчётов"),
-                    edit,
-                    "iroh Endpoint ID",
-                    false,
-                );
-                if ui
-                    .add_enabled(
-                        edit.trim() != saved,
-                        egui::Button::new(l.pick("Save", "Сохранить")),
-                    )
-                    .clicked()
-                {
-                    let result = if edit.trim().is_empty() {
-                        Ok(String::new())
-                    } else {
-                        crate::party_transport::canonical_id(edit)
-                    };
-                    match result {
-                        Ok(value) => {
-                            edit.clone_from(&value);
-                            self.settings_ui.pending_endpoint = Some(value.clone());
-                            self.send(ClientCommand::SetReportEndpoint(value));
+                match result {
+                    Ok(value) => {
+                        edit.clone_from(&value);
+                        self.settings_ui.pending_endpoint = Some(value.clone());
+                        self.send(ClientCommand::SetReportEndpoint(value));
+                    }
+                    Err(_) => self.toasts.error(l.text("Invalid iroh Endpoint ID").into()),
+                }
+            }
+        });
+        card(ui, "database", l.text("Diagnostics"), |ui| {
+            if let Some(snapshot) = &self.snapshot {
+                let h = &snapshot.health;
+                let mut recording = h.recording;
+                let changed = ui
+                    .checkbox(&mut recording, l.text("Record matches"))
+                    .changed();
+                ui.label(l.format(
+                    "Received {0} · Saved {1} · Ignored {2}",
+                    &[
+                        h.received.to_string(),
+                        h.saved.to_string(),
+                        h.ignored.to_string(),
+                    ],
+                ))
+                .on_hover_text(diagnostic(l, &h.message));
+                if !h.db_path.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(l.text("Local database"));
+                        if ui
+                            .small_button(l.text("Copy path"))
+                            .on_hover_text(&h.db_path)
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(h.db_path.clone());
                         }
-                        Err(_) => self.toasts.error(
-                            l.pick("Invalid iroh Endpoint ID", "Неверный Endpoint ID iroh")
-                                .into(),
-                        ),
-                    }
+                    });
                 }
-            },
-        );
-        card(
-            ui,
-            "database",
-            l.pick("Diagnostics", "Диагностика"),
-            |ui| {
-                if let Some(snapshot) = &self.snapshot {
-                    let h = &snapshot.health;
-                    let mut recording = h.recording;
-                    let changed = ui
-                        .checkbox(&mut recording, l.pick("Record matches", "Записывать матчи"))
-                        .changed();
-                    ui.label(l.pick(
-                        format!(
-                            "Received {} · Saved {} · Ignored {}",
-                            h.received, h.saved, h.ignored
-                        ),
-                        format!(
-                            "Получено {} · Сохранено {} · Пропущено {}",
-                            h.received, h.saved, h.ignored
-                        ),
-                    ))
-                    .on_hover_text(diagnostic(l, &h.message));
-                    if !h.db_path.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(l.pick("Local database", "Локальная база"));
-                            if ui
-                                .small_button(l.pick("Copy path", "Копировать путь"))
-                                .on_hover_text(&h.db_path)
-                                .clicked()
-                            {
-                                ui.ctx().copy_text(h.db_path.clone());
-                            }
-                        });
-                    }
-                    if changed {
-                        self.send(ClientCommand::SetRecording(recording));
-                    }
+                if changed {
+                    self.send(ClientCommand::SetRecording(recording));
                 }
-                if ui.button(tr(ui,"Install / repair GSI","Установить / восстановить GSI"))
-                .on_hover_text(l.pick("Enable -gamestateintegration in Steam and restart Dota after installation.",
-                    "После установки включите -gamestateintegration в Steam и перезапустите Dota.")).clicked() {
+            }
+            if ui
+                .button(tr(ui, "Install / repair GSI"))
+                .on_hover_text(l.text(
+                    "Enable -gamestateintegration in Steam and restart Dota after installation.",
+                ))
+                .clicked()
+            {
                 self.send(ClientCommand::InstallGsi);
             }
-            },
-        );
+        });
     }
 }

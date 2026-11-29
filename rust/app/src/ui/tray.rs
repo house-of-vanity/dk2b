@@ -22,21 +22,15 @@ struct NativeTray {
 
 fn labels(language: Language) -> [&'static str; 4] {
     [
-        language.pick("Open dk2b", "Открыть dk2b"),
-        language.pick(
-            "Toggle in-game overlay (Alt+D)",
-            "Вкл. / выкл. оверлей в Dota (Alt+D)",
-        ),
-        language.pick(
-            "Switch mouse between game and overlay (Alt+I)",
-            "Переключить мышь между игрой и оверлеем (Alt+I)",
-        ),
-        language.pick("Quit agent", "Завершить работу агента"),
+        language.text("Open dk2b"),
+        language.text("Toggle in-game overlay (Alt+D)"),
+        language.text("Switch mouse between game and overlay (Alt+I)"),
+        language.text("Quit agent"),
     ]
 }
 
 fn tooltip(language: Language) -> &'static str {
-    language.pick("dk2b — recording agent", "dk2b — запись матчей")
+    language.text("dk2b — recording agent")
 }
 
 impl NativeTray {

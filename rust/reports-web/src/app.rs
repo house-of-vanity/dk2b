@@ -16,16 +16,7 @@ pub const MINT: Color32 = Color32::from_rgb(116, 223, 190);
 pub const MUTED: Color32 = Color32::from_rgb(156, 177, 191);
 pub const PANEL: Color32 = Color32::from_rgb(25, 36, 48);
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Lang {
-    En,
-    Ru,
-}
-impl Lang {
-    pub fn t(self, en: &'static str, ru: &'static str) -> &'static str {
-        if self == Self::Ru { ru } else { en }
-    }
-}
+pub use dk2b_locales::Language as Lang;
 
 #[derive(Deserialize)]
 pub struct Entry {
@@ -222,6 +213,7 @@ impl Reports {
         ctx.set_visuals(visuals);
         let mut fonts = egui::FontDefinitions::default();
         crate::phosphor::install(&mut fonts);
+        crate::i18n::fonts::append(&mut fonts);
         ctx.set_fonts(fonts);
         ctx.style_mut(|style| {
             style
@@ -276,11 +268,7 @@ impl Reports {
             deleting: false,
             confirm_delete: false,
             delete_notice: None,
-            lang: if preferred.starts_with("ru") {
-                Lang::Ru
-            } else {
-                Lang::En
-            },
+            lang: Lang::from_tag(&preferred),
         };
         app.list(ctx);
         net::get(ctx, &app.inbox, "/api/ai/defaults".into(), Event::Defaults);
@@ -312,12 +300,11 @@ impl Reports {
     }
 
     fn open(&mut self, ctx: &Context, id: String) {
-        let _ = self.surface.set_attribute(
-            "aria-label",
-            self.lang.t("Match reports", "Отчёты о матчах"),
-        );
+        let _ = self
+            .surface
+            .set_attribute("aria-label", self.lang.text("Match reports"));
         if let Some(d) = web_sys::window().and_then(|w| w.document()) {
-            d.set_title(self.lang.t("dk2b · Reports", "dk2b · Отчёты"));
+            d.set_title(self.lang.text("dk2b · Reports"));
         }
         self.selected = id.clone();
         self.detail = None;
@@ -468,16 +455,7 @@ impl eframe::App for Reports {
         self.sync_hash(ctx);
         self.events(ctx);
         let lang = self.lang;
-        ctx.data_mut(|d| {
-            d.insert_temp(
-                egui::Id::new("reference-language"),
-                if lang == Lang::Ru {
-                    crate::i18n::Language::Russian
-                } else {
-                    crate::i18n::Language::English
-                },
-            )
-        });
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("reference-language"), lang));
         self.settings(ctx);
         self.delete_confirmation(ctx);
         let wide = ctx.content_rect().width() >= 780.;
@@ -486,31 +464,37 @@ impl eframe::App for Reports {
                 ui.label(RichText::new("DK2B").size(20.).color(MINT).strong());
                 ui.separator();
                 if !wide && !self.selected.is_empty() {
-                    if ui.button(lang.t("‹ Reports", "‹ Отчёты")).clicked() {
+                    if ui.button(lang.text("‹ Reports")).clicked() {
                         self.navigate(ctx, String::new());
                     }
                 } else {
-                    ui.label(RichText::new(lang.t("Match reports", "Отчёты о матчах")).strong());
+                    ui.label(RichText::new(lang.text("Match reports")).strong());
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button(lang.t("Settings", "Настройки")).clicked() {
+                    if ui.small_button(lang.text("Settings")).clicked() {
                         self.settings_open = !self.settings_open;
                         if self.settings_open {
                             self.ai_edit = self.ai.clone();
                         }
                     }
-                    if ui
-                        .small_button(lang.t("RU", "EN"))
-                        .on_hover_text(lang.t("Русский", "English"))
-                        .clicked()
-                    {
-                        self.lang = if lang == Lang::En { Lang::Ru } else { Lang::En };
-                        if let Some(store) =
-                            web_sys::window().and_then(|w| w.local_storage().ok().flatten())
-                        {
-                            let _ = store.set_item("dk2b-report-language", self.lang.t("en", "ru"));
-                        }
-                    }
+                    egui::ComboBox::from_id_salt("report_language")
+                        .selected_text(lang.locale().name)
+                        .show_ui(ui, |ui| {
+                            for locale in dk2b_locales::LOCALES {
+                                if ui
+                                    .selectable_label(lang == locale.language(), locale.name)
+                                    .clicked()
+                                {
+                                    self.lang = locale.language();
+                                    if let Some(store) = web_sys::window()
+                                        .and_then(|w| w.local_storage().ok().flatten())
+                                    {
+                                        let _ = store
+                                            .set_item("dk2b-report-language", self.lang.code());
+                                    }
+                                }
+                            }
+                        });
                 });
             });
             ui.add_space(3.);
@@ -520,16 +504,12 @@ impl eframe::App for Reports {
         let mut list = |ui: &mut Ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "{}   {}",
-                        lang.t("Reports", "Отчёты"),
-                        self.entries.len()
-                    ))
-                    .strong(),
+                    RichText::new(format!("{}   {}", lang.text("Reports"), self.entries.len()))
+                        .strong(),
                 );
                 if ui
                     .add_enabled(!self.list_loading, egui::Button::new("↻"))
-                    .on_hover_text(lang.t("Refresh reports", "Обновить список"))
+                    .on_hover_text(lang.text("Refresh reports"))
                     .clicked()
                 {
                     reload_list = true
@@ -540,7 +520,7 @@ impl eframe::App for Reports {
                 ui.horizontal_wrapped(|ui| {
                     let mut all =
                         !self.entries.is_empty() && self.checked.len() == self.entries.len();
-                    if ui.checkbox(&mut all, lang.t("All", "Все")).changed() {
+                    if ui.checkbox(&mut all, lang.text("All")).changed() {
                         self.confirm_delete = false;
                         self.checked = if all {
                             self.entries.iter().map(|e| e.id.clone()).collect()
@@ -553,7 +533,7 @@ impl eframe::App for Reports {
                             !self.checked.is_empty(),
                             egui::Button::new(format!(
                                 "{} ({})",
-                                lang.t("Delete", "Удалить"),
+                                lang.text("Delete"),
                                 self.checked.len()
                             )),
                         )
@@ -565,16 +545,16 @@ impl eframe::App for Reports {
             });
             ui.allocate_ui(egui::vec2(ui.available_width(), 18.), |ui| {
                 if self.deleting {
-                    ui.weak(lang.t("Deleting…", "Удаление…"));
+                    ui.weak(lang.text("Deleting…"));
                 }
             });
             if let Some(e) = &self.list_error {
-                ui.colored_label(Color32::LIGHT_RED, e);
+                ui.colored_label(Color32::LIGHT_RED, dk2b_locales::diagnostic(lang, e));
             }
             if self.list_loading && self.entries.is_empty() {
-                view::skeleton(ui, lang.t("Loading reports…", "Загрузка отчётов…"), 4);
+                view::skeleton(ui, lang.text("Loading reports…"), 4);
             } else if self.entries.is_empty() && self.list_error.is_none() {
-                ui.weak(lang.t("No reports yet", "Пока нет отчётов"));
+                ui.weak(lang.text("No reports yet"));
             }
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -634,12 +614,12 @@ impl eframe::App for Reports {
         let mut reopen = false;
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.detail_loading {
-                view::skeleton(ui, lang.t("Loading match…", "Загрузка матча…"), 5);
+                view::skeleton(ui, lang.text("Loading match…"), 5);
                 return;
             }
             if let Some(err) = &self.detail_error {
-                ui.colored_label(Color32::LIGHT_RED, err);
-                if ui.button(lang.t("Retry", "Повторить")).clicked() {
+                ui.colored_label(Color32::LIGHT_RED, dk2b_locales::diagnostic(lang, err));
+                if ui.button(lang.text("Retry")).clicked() {
                     if let Some(r) = self.detail.as_mut() {
                         r.failed_frame = false;
                         self.detail_error = None;
@@ -650,31 +630,21 @@ impl eframe::App for Reports {
             }
             let Some(detail) = self.detail.as_mut() else {
                 if self.selected.is_empty() {
-                    ui.centered_and_justified(|ui| {
-                        ui.weak(lang.t("Select a report", "Выберите отчёт"))
-                    });
+                    ui.centered_and_justified(|ui| ui.weak(lang.text("Select a report")));
                 }
                 return;
             };
             view::header(ui, detail, lang, &mut self.icons, &self.inbox);
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Match, lang.t("Snapshot", "Снимок"));
+                ui.selectable_value(&mut self.tab, Tab::Match, lang.text("Snapshot"));
                 if ui
-                    .selectable_value(
-                        &mut self.tab,
-                        Tab::Analyst,
-                        lang.t("Analyst chat", "Чат аналитика"),
-                    )
+                    .selectable_value(&mut self.tab, Tab::Analyst, lang.text("Analyst chat"))
                     .clicked()
                 {
                     refresh_chat = true;
                 }
                 if detail.report.chat.is_some() {
-                    ui.selectable_value(
-                        &mut self.tab,
-                        Tab::Player,
-                        lang.t("Player chat", "Чат игрока"),
-                    );
+                    ui.selectable_value(&mut self.tab, Tab::Player, lang.text("Player chat"));
                 }
             });
             ui.separator();
@@ -684,10 +654,7 @@ impl eframe::App for Reports {
                 Tab::Analyst => {
                     if let Some(e) = &self.chat_error {
                         ui.colored_label(Color32::LIGHT_RED, e);
-                        if ui
-                            .small_button(lang.t("Refresh conversation", "Обновить переписку"))
-                            .clicked()
-                        {
+                        if ui.small_button(lang.text("Refresh conversation")).clicked() {
                             refresh_chat = true;
                         }
                     }
@@ -730,11 +697,7 @@ impl eframe::App for Reports {
                     doc.set_title(&title);
                 }
                 let description = if r.frame.is_some() {
-                    format!(
-                        "{title} · {} #{}",
-                        lang.t("Packet", "Снимок"),
-                        r.cursor.packet_id
-                    )
+                    format!("{title} · {} #{}", lang.text("Packet"), r.cursor.packet_id)
                 } else {
                     title
                 };
@@ -745,7 +708,7 @@ impl eframe::App for Reports {
             if ask && !self.draft.trim().is_empty() {
                 self.sending = true;
                 let body = json!({"question":self.draft.trim(),"packet_id":r.cursor.packet_id,
-                    "requested_clock":r.clock(),"language":lang.t("en","ru"),"ai":self.ai})
+                    "requested_clock":r.clock(),"language":lang.code(),"ai":self.ai})
                 .to_string();
                 net::ask(ctx, &self.inbox, self.selected.clone(), body);
             }
@@ -773,12 +736,12 @@ impl Reports {
         let lang = self.lang;
         let mut open = self.settings_open;
         let mut saved = false;
-        egui::Window::new(lang.t("Analyst settings", "Настройки аналитика"))
+        egui::Window::new(lang.text("Analyst settings"))
             .id(egui::Id::new("ai_settings")).open(&mut open)
             .default_width(370.).max_width((ctx.content_rect().width() - 32.).max(120.))
             .resizable(false).collapsible(false).show(ctx, |ui| {
                 ui.set_max_width((ctx.content_rect().width() - 64.).clamp(120., 370.));
-                ui.label(lang.t("Provider", "Провайдер"));
+                ui.label(lang.text("Provider"));
                 let previous = self.ai_edit.provider.clone();
                 egui::ComboBox::from_id_salt("ai_provider").width(ui.available_width())
                     .selected_text(provider_label(&self.ai_edit.provider, lang)).show_ui(ui, |ui| {
@@ -794,29 +757,27 @@ impl Reports {
                         ui.weak(format!("{} · {}", provider_label(&defaults.provider, lang), defaults.model));
                     }
                 } else {
-                    ui.label(lang.t("Model (empty = provider default)", "Модель (пусто = по умолчанию)"));
+                    ui.label(lang.text("Model (empty = provider default)"));
                     ui.add(egui::TextEdit::singleline(&mut self.ai_edit.model).desired_width(f32::INFINITY).char_limit(200));
                     if self.ai_edit.provider == "openai" {
-                        ui.label(lang.t("API base URL (empty = receiver setting)", "Адрес API (пусто = настройка приёмника)"));
+                        ui.label(lang.text("API base URL (empty = receiver setting)"));
                         ui.add(egui::TextEdit::singleline(&mut self.ai_edit.base_url).desired_width(f32::INFINITY).char_limit(2048)
                             .hint_text("http://127.0.0.1:1234/v1"));
-                        ui.label(lang.t("API key", "Ключ API"));
+                        ui.label(lang.text("API key"));
                         ui.add(egui::TextEdit::singleline(&mut self.ai_edit.api_key).password(true).desired_width(f32::INFINITY).char_limit(8192));
-                        ui.small(lang.t("The key stays in this tab's memory and is sent only to the receiver for analysis.",
-                            "Ключ хранится в памяти вкладки и передаётся приёмнику только для анализа."));
+                        ui.small(lang.text("The key stays in this tab's memory and is sent only to the receiver for analysis."));
                     } else {
-                        ui.small(lang.t("Runs the same CLI as the desktop agent, on the receiver. Its CLI must be installed and signed in there.",
-                            "Использует тот же CLI, что и агент, на приёмнике. CLI должен быть установлен и авторизован там."));
+                        ui.small(lang.text("Runs the same CLI as the desktop agent, on the receiver. Its CLI must be installed and signed in there."));
                     }
                 }
                 ui.separator();
                 if self.reference_error.is_some() {
-                    ui.weak(lang.t("Reference data unavailable", "Справочник недоступен"));
-                    if ui.button(lang.t("Reload reference", "Загрузить справочник")).clicked() {
+                    ui.weak(lang.text("Reference data unavailable"));
+                    if ui.button(lang.text("Reload reference")).clicked() {
                         net::get(ctx, &self.inbox, "/api/reference".into(), Event::Reference);
                     }
                 }
-                if ui.button(lang.t("Save settings", "Сохранить настройки")).clicked() {
+                if ui.button(lang.text("Save settings")).clicked() {
                     self.ai = self.ai_edit.clone();
                     let mut stored = self.ai.clone(); stored.api_key.clear();
                     if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
@@ -836,7 +797,7 @@ impl Reports {
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.colored_label(MINT, lang.t("Settings saved", "Настройки сохранены"));
+                        ui.colored_label(MINT, lang.text("Settings saved"));
                     });
                 });
             ctx.request_repaint_after(Duration::from_secs(3));
@@ -845,10 +806,10 @@ impl Reports {
 }
 fn provider_label(key: &str, lang: Lang) -> &'static str {
     match key {
-        "openai" => lang.t("OpenAI-compatible API", "OpenAI-совместимый API"),
+        "openai" => lang.text("OpenAI-compatible API"),
         "codex" => "Codex CLI",
         "claude" => "Claude CLI",
-        _ => lang.t("Receiver default", "Настройки приёмника"),
+        _ => lang.text("Receiver default"),
     }
 }
 
@@ -856,7 +817,7 @@ impl Reports {
     fn delete_confirmation(&mut self, ctx: &Context) {
         let lang = self.lang;
         let mut open = self.confirm_delete;
-        egui::Window::new(lang.t("Delete selected reports?", "Удалить выбранные отчёты?"))
+        egui::Window::new(lang.text("Delete selected reports?"))
             .id(egui::Id::new("delete_reports"))
             .open(&mut open)
             .resizable(false)
@@ -865,18 +826,17 @@ impl Reports {
             .show(ctx, |ui| {
                 ui.label(format!(
                     "{}: {}",
-                    lang.t("Selected reports", "Выбрано отчётов"),
+                    lang.text("Selected reports"),
                     self.checked.len()
                 ));
-                ui.label(lang.t(
-                    "The recording and conversations will be deleted from the receiver.",
-                    "Запись и переписка будут удалены с приёмника.",
-                ));
+                ui.label(
+                    lang.text("The recording and conversations will be deleted from the receiver."),
+                );
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(
                             !self.checked.is_empty() && !self.deleting,
-                            egui::Button::new(lang.t("Delete permanently", "Удалить навсегда")),
+                            egui::Button::new(lang.text("Delete permanently")),
                         )
                         .clicked()
                     {
@@ -885,7 +845,7 @@ impl Reports {
                         net::delete(ctx, &self.inbox, self.checked.iter().cloned().collect());
                         self.confirm_delete = false;
                     }
-                    if ui.button(lang.t("Cancel", "Отмена")).clicked() {
+                    if ui.button(lang.text("Cancel")).clicked() {
                         self.confirm_delete = false;
                     }
                 });
@@ -900,7 +860,7 @@ impl Reports {
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.colored_label(MINT, lang.t("Reports deleted", "Отчёты удалены"));
+                        ui.colored_label(MINT, lang.text("Reports deleted"));
                     });
                 });
             ctx.request_repaint_after(Duration::from_secs(3));

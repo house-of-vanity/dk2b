@@ -7,13 +7,11 @@ mod tray;
 use crate::i18n::{self, Language, diagnostic, lang, tr};
 use tray::{Tray, create_tray};
 macro_rules! localized_format {
-    ($ui:expr, $en:literal, $ru:literal $(, $arg:expr)* $(,)?) => {
-        match lang($ui) {
-            Language::English => format!($en $(, $arg)*),
-            Language::Russian => format!($ru $(, $arg)*),
-        }
+    ($ui:expr, $key:literal $(, $arg:expr)* $(,)?) => {
+        lang($ui).format($key, &[$(format!("{}", $arg)),*])
     };
 }
+
 mod archive_overlay;
 mod mini_overlay;
 mod reports;
@@ -32,6 +30,7 @@ struct OverlayPrefs {
     opacity: f32,
     position: [f32; 2],
     compact: bool,
+    scale_percent: [i32; 2],
 }
 impl Default for OverlayPrefs {
     fn default() -> Self {
@@ -39,17 +38,22 @@ impl Default for OverlayPrefs {
             opacity: 0.78,
             position: [30.0, 70.0],
             compact: false,
+            scale_percent: [100, 100],
         }
     }
 }
 
 impl OverlayPrefs {
+    fn scale(&self) -> f32 {
+        self.scale_percent[self.compact as usize].clamp(90, 150) as f32 / 100.
+    }
+
     fn overlay_width(&self) -> f32 {
-        if self.compact { 224.0 } else { 360.0 }
+        if self.compact { 244.0 } else { 304.0 }
     }
 
     fn panel_margin(&self) -> f32 {
-        if self.compact { 5.0 } else { 12.0 }
+        if self.compact { 5.0 } else { 8.0 }
     }
 }
 
@@ -328,11 +332,10 @@ impl BuddyApp {
         if let Some(snapshot) = batch.snapshot {
             self.report_updates(&snapshot, ctx);
             if snapshot.ai_settings_saved {
-                self.toasts
-                    .success("AI settings saved", "Настройки ИИ сохранены");
+                self.toasts.success("AI settings saved");
             }
             if self.settings_ui.name_saved(&snapshot.party.nickname) {
-                self.toasts.success("Nickname saved", "Никнейм сохранён");
+                self.toasts.success("Nickname saved");
             }
             if let (Some(window), Some(run)) = (&mut self.archive_overlay, &snapshot.replay_run) {
                 window.receive(run);
@@ -403,6 +406,14 @@ impl BuddyApp {
             current.farm = update.farm;
             current.overlay_plan = update.plan;
         }
+        if let Some(error) = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.overlay_plan.as_ref())
+            .and_then(|p| p.error.as_ref())
+        {
+            self.toasts.error(error.clone());
+        }
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
@@ -453,7 +464,6 @@ impl BuddyApp {
                 tr(
                     ui,
                     "TEST PREVIEW · synthetic data; demonstration text is not an AI response",
-                    "Тестовый режим · показаны примеры игровых данных и текста",
                 ),
             );
         }
@@ -463,8 +473,7 @@ impl BuddyApp {
                 if ui
                     .button(localized_format!(
                         ui,
-                        "{} Quit agent",
-                        "{} Выйти",
+                        "{0} Quit agent",
                         crate::phosphor::glyph("sign-out")
                     ))
                     .clicked()
@@ -473,9 +482,9 @@ impl BuddyApp {
                 }
                 if ui
                     .button(if self.overlay {
-                        tr(ui, "Disable game overlay", "Выключить оверлей")
+                        tr(ui, "Disable game overlay")
                     } else {
-                        tr(ui, "Enable game overlay", "Включить оверлей")
+                        tr(ui, "Enable game overlay")
                     })
                     .clicked()
                 {
@@ -488,41 +497,27 @@ impl BuddyApp {
             ui.selectable_value(
                 &mut self.tab,
                 Tab::Live,
-                localized_format!(
-                    ui,
-                    "{} Live match",
-                    "{} Текущий матч",
-                    crate::phosphor::glyph("lightning")
-                ),
+                localized_format!(ui, "{0} Live match", crate::phosphor::glyph("lightning")),
             );
             ui.selectable_value(
                 &mut self.tab,
                 Tab::History,
                 localized_format!(
                     ui,
-                    "{} Saved matches",
-                    "{} История матчей",
+                    "{0} Saved matches",
                     crate::phosphor::glyph("clock-counter-clockwise")
                 ),
             );
             ui.selectable_value(
                 &mut self.tab,
                 Tab::Settings,
-                localized_format!(
-                    ui,
-                    "{} Settings",
-                    "{} Настройки",
-                    crate::phosphor::glyph("gear")
-                ),
+                localized_format!(ui, "{0} Settings", crate::phosphor::glyph("gear")),
             );
             if self.tab == Tab::History
                 && let Some(mut recording) = self.snapshot.as_ref().map(|s| s.health.recording)
             {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .checkbox(&mut recording, tr(ui, "Record", "Запись"))
-                        .changed()
-                    {
+                    if ui.checkbox(&mut recording, tr(ui, "Record")).changed() {
                         self.send(ClientCommand::SetRecording(recording));
                     }
                 });
@@ -537,23 +532,19 @@ impl BuddyApp {
                 ui.colored_label(
                     if recording { GREEN } else { Color32::YELLOW },
                     if recording {
-                        tr(ui, "● Recording enabled", "● Запись включена")
+                        tr(ui, "● Recording enabled")
                     } else {
-                        tr(ui, "● Recording paused", "● Запись приостановлена")
+                        tr(ui, "● Recording paused")
                     },
                 );
                 ui.label(localized_format!(
                     ui,
-                    "Received {} · Saved {} · Ignored {}",
-                    "Получено {} · Сохранено {} · Пропущено {}",
+                    "Received {0} · Saved {1} · Ignored {2}",
                     snapshot.health.received,
                     snapshot.health.saved,
                     snapshot.health.ignored
                 ));
-                if ui
-                    .checkbox(&mut recording, tr(ui, "Record", "Запись"))
-                    .changed()
-                {
+                if ui.checkbox(&mut recording, tr(ui, "Record")).changed() {
                     let _ = self.tx.send(ClientCommand::SetRecording(recording));
                 }
             });
@@ -561,20 +552,12 @@ impl BuddyApp {
             if let Some(last) = snapshot.health.last_received {
                 let age = (crate::model::now_ms() - last).max(0) / 1000;
                 ui.label(
-                    RichText::new(localized_format!(
-                        ui,
-                        "Last GSI packet {age}s ago",
-                        "Последний пакет GSI — {age} с назад"
-                    ))
-                    .color(if age >= 20 { Color32::YELLOW } else { MUTED }),
+                    RichText::new(localized_format!(ui, "Last GSI packet {0}s ago", age))
+                        .color(if age >= 20 { Color32::YELLOW } else { MUTED }),
                 );
             }
         } else if self.snapshot.is_none() {
-            ui.label(tr(
-                ui,
-                "Connecting to local agent…",
-                "Подключение к агенту…",
-            ));
+            ui.label(tr(ui, "Connecting to local agent…"));
         }
         ui.separator();
     }
@@ -584,20 +567,17 @@ impl BuddyApp {
         self.dashboard(ui, true);
         if self.snapshot.as_ref().is_some_and(|s| s.live.is_some()) {
             ui.separator();
-            ui.collapsing(
-                tr(ui, "Hero stats and inventory", "Герой и инвентарь"),
-                |ui| {
-                    crate::hud::render(
-                        ui,
-                        self.snapshot.as_ref().and_then(|s| s.live.as_ref()),
-                        self.snapshot.as_ref().map(|s| &s.health),
-                        &mut self.icons,
-                        1.0,
-                        false,
-                        &self.chat_text,
-                    );
-                },
-            );
+            ui.collapsing(tr(ui, "Hero stats and inventory"), |ui| {
+                crate::hud::render(
+                    ui,
+                    self.snapshot.as_ref().and_then(|s| s.live.as_ref()),
+                    self.snapshot.as_ref().map(|s| &s.health),
+                    &mut self.icons,
+                    1.0,
+                    false,
+                    &self.chat_text,
+                );
+            });
         }
     }
 
@@ -686,19 +666,16 @@ impl BuddyApp {
             jobs.drain(..jobs.len() - 1);
         }
         ui.horizontal(|ui| {
-            ui.strong(tr(ui, "AI", "ИИ"));
+            ui.strong(tr(ui, "AI"));
             ui.label(
                 RichText::new(match match_id {
                     Some(id) => match review.and_then(|d| d.clock) {
-                        Some(clock) => localized_format!(
-                            ui,
-                            "Match #{id} · {}",
-                            "Матч №{id} · {}",
-                            clock_label(clock)
-                        ),
-                        None => localized_format!(ui, "Match #{id}", "Матч №{id}"),
+                        Some(clock) => {
+                            localized_format!(ui, "Match #{0} · {1}", id, clock_label(clock))
+                        }
+                        None => localized_format!(ui, "Match #{0}", id),
                     },
-                    None => tr(ui, "No match selected", "Матч не выбран").into(),
+                    None => tr(ui, "No match selected").into(),
                 })
                 .size(11.0)
                 .color(MUTED),
@@ -735,21 +712,13 @@ impl BuddyApp {
             compact,
             |ui| {
                 if jobs.is_empty() && !busy {
-                    ui.label(
-                        RichText::new(tr(ui, "Ask about this match", "Задайте вопрос о матче"))
-                            .color(MUTED),
-                    );
+                    ui.label(RichText::new(tr(ui, "Ask about this match")).color(MUTED));
                 }
                 for job in &jobs {
                     if job.history_end_packet_id.is_some()
                         && let Some(time) = job.anchor_clock
                     {
-                        ui.weak(localized_format!(
-                            ui,
-                            "Snapshot {}",
-                            "Снимок {}",
-                            clock_label(time)
-                        ));
+                        ui.weak(localized_format!(ui, "Snapshot {0}", clock_label(time)));
                     }
                     self.chat_question(ui, &job.id, &job.question);
                     if !job.answer.is_empty() {
@@ -767,7 +736,7 @@ impl BuddyApp {
                                     .color(MUTED),
                             );
                             if (!compact || self.interactive)
-                                && ui.small_button(tr(ui, "Cancel", "Отменить")).clicked()
+                                && ui.small_button(tr(ui, "Cancel")).clicked()
                             {
                                 self.send(ClientCommand::CancelAi {
                                     request_id: job.id.clone(),
@@ -787,8 +756,7 @@ impl BuddyApp {
                                 ai_enabled && !busy && available,
                                 egui::Button::new(localized_format!(
                                     ui,
-                                    "{} Retry",
-                                    "{} Повторить",
+                                    "{0} Retry",
                                     crate::phosphor::glyph("arrow-clockwise")
                                 ))
                                 .small(),
@@ -804,8 +772,7 @@ impl BuddyApp {
                     {
                         egui::CollapsingHeader::new(localized_format!(
                             ui,
-                            "Context and tools: {} steps",
-                            "Контекст и инструменты · шагов: {}",
+                            "Context and tools: {0} steps",
                             trace.len()
                         ))
                         .id_salt(&job.id)
@@ -821,8 +788,7 @@ impl BuddyApp {
                                         if step["name"] == "automatic_context" {
                                             ui.label(localized_format!(
                                                 ui,
-                                                "Provider: {} · Context: {} bytes · Rounds: {}",
-                                                "Провайдер: {} · Контекст: {} байт · Обращений: {}",
+                                                "Provider: {0} · Context: {1} bytes · Rounds: {2}",
                                                 step["provider"],
                                                 step["prompt_bytes"],
                                                 step["rounds"]
@@ -871,16 +837,11 @@ impl BuddyApp {
                 tr(
                     ui,
                     "No acknowledgement from the agent. The question is retained as a draft.",
-                    "Агент пока не подтвердил получение. Вопрос сохранён как черновик.",
                 )
             } else {
-                tr(ui, "Submitting…", "Отправка…")
+                tr(ui, "Submitting…")
             });
-            if delayed
-                && ui
-                    .small_button(tr(ui, "Resubmit", "Отправить ещё раз"))
-                    .clicked()
-            {
+            if delayed && ui.small_button(tr(ui, "Resubmit")).clicked() {
                 self.send(ClientCommand::AskAi {
                     question,
                     match_id,
@@ -903,7 +864,7 @@ impl BuddyApp {
             let response = ui.add_enabled(
                 can_send,
                 egui::TextEdit::singleline(&mut self.question)
-                    .hint_text(tr(ui, "Ask about this match…", "Вопрос об этом матче…"))
+                    .hint_text(tr(ui, "Ask about this match…"))
                     .desired_width((ui.available_width() - 65.0).max(80.0)),
             );
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -936,13 +897,9 @@ impl BuddyApp {
         });
         if !ai_enabled {
             ui.label(
-                RichText::new(tr(
-                    ui,
-                    "AI disabled — configure it in Settings",
-                    "ИИ выключен. Включите его в настройках.",
-                ))
-                .size(11.0)
-                .color(MUTED),
+                RichText::new(tr(ui, "AI disabled — configure it in Settings"))
+                    .size(11.0)
+                    .color(MUTED),
             );
         }
     }
@@ -971,11 +928,7 @@ impl BuddyApp {
             return;
         };
         if snapshot.matches.is_empty() {
-            ui.label(tr(
-                ui,
-                "No recorded matches yet.",
-                "Сохранённых матчей пока нет.",
-            ));
+            ui.label(tr(ui, "No recorded matches yet."));
             return;
         }
         if self.review_target.is_none() && snapshot.selected.is_none() {
@@ -1007,11 +960,7 @@ impl BuddyApp {
                         if self.review_target.is_some() {
                             ui.spinner();
                         } else {
-                            ui.label(tr(
-                                ui,
-                                "Select a recording to review or discuss it.",
-                                "Выберите матч для просмотра и обсуждения.",
-                            ));
+                            ui.label(tr(ui, "Select a recording to review or discuss it."));
                         }
                     });
                 }
@@ -1021,12 +970,12 @@ impl BuddyApp {
 
     fn match_list(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
         ui.horizontal(|ui| {
-            ui.strong(tr(ui, "Saved matches", "История матчей"));
+            ui.strong(tr(ui, "Saved matches"));
             ui.weak(snapshot.matches.len().to_string());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .small_button(crate::phosphor::glyph("arrow-clockwise"))
-                    .on_hover_text(tr(ui, "Refresh", "Обновить"))
+                    .on_hover_text(tr(ui, "Refresh"))
                     .clicked()
                 {
                     self.send(ClientCommand::Refresh);
@@ -1069,31 +1018,17 @@ impl BuddyApp {
     fn review_match(&mut self, ui: &mut egui::Ui, detail: &MatchDetail) {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
-            let recording = ui.strong(localized_format!(
-                ui,
-                "Match #{}",
-                "Матч №{}",
-                detail.summary.id
-            ));
+            let recording = ui.strong(localized_format!(ui, "Match #{0}", detail.summary.id));
             if !detail.summary.dota_match_id.starts_with("local:") {
                 recording.on_hover_text(localized_format!(
                     ui,
-                    "Dota match ID: {}",
-                    "ID матча Dota: {}",
+                    "Dota match ID: {0}",
                     detail.summary.dota_match_id
                 ));
             }
-            ui.weak(localized_format!(
-                ui,
-                "{} packets",
-                "Пакетов: {}",
-                detail.summary.packets
-            ));
+            ui.weak(localized_format!(ui, "{0} packets", detail.summary.packets));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button(tr(ui, "Raw snapshot", "Исходные данные"))
-                    .clicked()
-                {
+                if ui.small_button(tr(ui, "Raw snapshot")).clicked() {
                     self.raw_snapshot_open = true;
                 }
                 let supported = self.selected_cursor_ready(detail)
@@ -1104,7 +1039,7 @@ impl BuddyApp {
                 if ui
                     .add_enabled(
                         supported,
-                        egui::Button::new(tr(ui, "Archive overlay", "Архивный оверлей")).small(),
+                        egui::Button::new(tr(ui, "Archive overlay")).small(),
                     )
                     .clicked()
                 {
@@ -1126,7 +1061,7 @@ impl BuddyApp {
         self.chat_panel(ui, Some(detail.summary.id), false, Some(detail));
 
         if self.raw_snapshot_open {
-            egui::Window::new(tr(ui, "Raw snapshot", "Исходные данные"))
+            egui::Window::new(tr(ui, "Raw snapshot"))
                 .id(egui::Id::new("raw_snapshot_inspector"))
                 .open(&mut self.raw_snapshot_open)
                 .default_size([520.0, 360.0])
@@ -1135,8 +1070,7 @@ impl BuddyApp {
                     ui.label(
                         egui::RichText::new(localized_format!(
                             ui,
-                            "Match #{} · Packet #{}",
-                            "Матч №{} · Пакет №{}",
+                            "Match #{0} · Packet #{1}",
                             detail.summary.id,
                             detail.packet_id
                         ))
@@ -1166,50 +1100,53 @@ impl BuddyApp {
     }
 
     fn opacity_control(ui: &mut egui::Ui, opacity: &mut f32) {
-        let mut transparency = (1.0 - *opacity) * 100.0;
-        if ui
-            .add(
-                egui::Slider::new(
-                    &mut transparency,
-                    0.0..=if cfg!(windows) { 80.0 } else { 100.0 },
+        let mut transparency = ((1.0 - *opacity) * 100.0).round() as i32;
+        ui.horizontal(|ui| {
+            ui.label(crate::phosphor::glyph("drop"))
+                .on_hover_text(tr(ui, "Transparency"));
+            if ui
+                .add(
+                    egui::DragValue::new(&mut transparency)
+                        .range(0..=65)
+                        .speed(1.)
+                        .suffix("%"),
                 )
-                .text(if cfg!(windows) {
-                    tr(ui, "Widget transparency", "Прозрачность виджета")
-                } else {
-                    tr(ui, "Background transparency", "Прозрачность фона")
-                })
-                .suffix("%")
-                .integer(),
-            )
-            .changed()
-        {
-            *opacity = 1.0 - transparency / 100.0;
-        }
+                .changed()
+            {
+                *opacity = 1. - transparency as f32 / 100.;
+            }
+        });
     }
 
     fn overlay_input_control(&mut self, ui: &mut egui::Ui) {
-        let response = ui.checkbox(
-            &mut self.interactive,
-            tr(ui, "Use mouse in overlay", "Управлять оверлеем мышью"),
-        );
+        let response = ui.checkbox(&mut self.interactive, tr(ui, "Use mouse in overlay"));
         if response.changed() {
             self.overlay_controls = false;
         }
         response.on_hover_text(tr(
             ui,
             "Turn off to use the mouse in Dota. Alt+I switches between game and overlay.",
-            "Выключите, чтобы управлять игрой. Alt+I переключает мышь между игрой и оверлеем.",
         ));
     }
 
     fn overlay_controls_popup(&mut self, ui: &mut egui::Ui) {
-        let anchor =
-            ui.small_button("···")
-                .on_hover_text(tr(ui, "Overlay settings", "Настройки оверлея"));
+        let anchor = ui
+            .small_button(crate::phosphor::glyph("gear"))
+            .on_hover_text(tr(ui, "Overlay settings"));
         if anchor.clicked() {
             self.overlay_controls = !self.overlay_controls;
         }
+        let anchor_id = anchor.id.with("fixed_anchor");
+        let global = egui::PopupAnchor::from(&anchor);
+        if anchor.clicked() || !self.overlay_controls {
+            ui.ctx().data_mut(|d| d.insert_temp(anchor_id, global));
+        }
+        let fixed_anchor = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<egui::PopupAnchor>(anchor_id))
+            .unwrap_or(global);
         let popup = egui::Popup::from_response(&anchor)
+            .anchor(fixed_anchor)
             .id(anchor.id.with("overlay_settings"))
             .open_bool(&mut self.overlay_controls)
             .align(egui::emath::RectAlign::BOTTOM_END)
@@ -1217,13 +1154,28 @@ impl BuddyApp {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .gap(2.0)
             .frame(egui::Frame::popup(ui.style()).inner_margin(5))
-            .width(260.0)
+            .width(196.0)
             .show(|ui| {
-                ui.set_width(260.0);
+                ui.set_width(196.0);
                 ui.spacing_mut().slider_width = 78.0;
                 Self::opacity_control(ui, &mut self.prefs.opacity);
+                ui.horizontal(|ui| {
+                    ui.label(crate::phosphor::glyph("arrows-out"))
+                        .on_hover_text(tr(ui, "Overlay scale · drag or type"));
+                    ui.add(
+                        egui::DragValue::new(
+                            &mut self.prefs.scale_percent[self.prefs.compact as usize],
+                        )
+                        .range(90..=150)
+                        .speed(1.)
+                        .suffix("%"),
+                    );
+                    if ui.small_button("100%").clicked() {
+                        self.prefs.scale_percent[self.prefs.compact as usize] = 100;
+                    }
+                });
                 ui.add(
-                    egui::Button::new(tr(ui, "Return mouse to game", "Вернуть мышь в игру"))
+                    egui::Button::new(tr(ui, "Return mouse to game"))
                         .shortcut_text("Alt+I")
                         .min_size(egui::vec2(ui.available_width(), 19.0)),
                 )
@@ -1257,8 +1209,21 @@ impl BuddyApp {
     fn overlay_panel(&mut self, ctx: &egui::Context) -> f32 {
         let opacity = crate::native_overlay::paint_opacity(self.prefs.opacity);
         let content_width = self.prefs.overlay_width() - 2.0 * self.prefs.panel_margin() - 1.4;
-        let panel = egui::CentralPanel::default()
-            .frame(
+        let scale = self.prefs.scale();
+        let id = egui::Id::new("overlay_canvas");
+        ctx.set_transform_layer(
+            egui::LayerId::new(egui::Order::Middle, id),
+            egui::emath::TSTransform::from_scaling(scale),
+        );
+        let panel = egui::Area::new(id)
+            .fixed_pos(egui::Pos2::ZERO)
+            .movable(false)
+            .sense(egui::Sense::hover())
+            .constrain(false)
+            .show(ctx, |ui| {
+                ui.set_clip_rect(
+                    egui::emath::TSTransform::from_scaling(1. / scale) * ctx.content_rect(),
+                );
                 egui::Frame::new()
                     .fill(crate::hud::tint([12, 19, 28], opacity))
                     .stroke(egui::Stroke::new(
@@ -1266,25 +1231,19 @@ impl BuddyApp {
                         crate::hud::tint([82, 112, 137], opacity),
                     ))
                     .corner_radius(crate::native_overlay::CORNER_RADIUS)
-                    .inner_margin(self.prefs.panel_margin()),
-            )
-            .show(ctx, |ui| {
-                ui.style_mut().interaction.selectable_labels = false;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(content_width, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
+                    .inner_margin(self.prefs.panel_margin())
+                    .show(ui, |ui| {
                         ui.set_width(content_width);
+                        ui.style_mut().interaction.selectable_labels = false;
+                        let top = ui.cursor().top();
                         if self.prefs.compact {
                             self.compact_overlay(ui);
                         } else {
                             self.overlay_content(ui);
                         }
-                    },
-                )
-                .response
-                .rect
-                .height()
+                        ui.min_rect().bottom() - top
+                    })
+                    .inner
             });
         if self.interactive
             && !self.overlay_controls
@@ -1293,7 +1252,7 @@ impl BuddyApp {
                     .then(|| i.pointer.press_origin())
                     .flatten()
             })
-            && panel.response.rect.contains(pos)
+            && (egui::emath::TSTransform::from_scaling(scale) * panel.response.rect).contains(pos)
             && ctx.layer_id_at(pos) == Some(panel.response.layer_id)
             && !ctx.is_using_pointer()
         {
@@ -1316,26 +1275,14 @@ impl BuddyApp {
         if !self.interactive {
             self.overlay_controls = false;
         }
-        let title_text = self
-            .snapshot
-            .as_ref()
-            .and_then(|s| s.live.as_ref())
-            .and_then(|live| {
-                let hero = live
-                    .pointer("/hero/name")?
-                    .as_str()?
-                    .strip_prefix("npc_dota_hero_")?;
-                let name = hero_name(hero, &self.chat_text, lang(ui));
-                Some(format!("{name}   {}", crate::hud::game_clock(live)))
-            })
-            .unwrap_or_else(|| "DK2B".to_owned());
+        let title_text = "dk2b";
         ui.horizontal(|ui| {
             ui.label(RichText::new(title_text).size(12.0).color(GREEN).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.interactive {
                     if ui
                         .small_button("×")
-                        .on_hover_text(tr(ui, "Hide · Alt+D", "Скрыть · Alt+D"))
+                        .on_hover_text(tr(ui, "Hide · Alt+D"))
                         .clicked()
                     {
                         self.overlay = false;
@@ -1344,14 +1291,14 @@ impl BuddyApp {
                     self.overlay_size_button(ui);
                     if ui
                         .small_button(if self.overlay_chat {
-                            tr(ui, "Dashboard", "Обзор")
+                            tr(ui, "Dashboard")
                         } else {
                             crate::phosphor::glyph("chat-circle")
                         })
                         .on_hover_text(if self.overlay_chat {
-                            tr(ui, "Return to match dashboard", "К обзору матча")
+                            tr(ui, "Return to match dashboard")
                         } else {
-                            tr(ui, "Open match chat", "Открыть чат матча")
+                            tr(ui, "Open match chat")
                         })
                         .clicked()
                     {
@@ -1359,7 +1306,7 @@ impl BuddyApp {
                     }
                 } else {
                     ui.label(
-                        RichText::new(tr(ui, "Alt+I · Use overlay", "Alt+I · Управлять оверлеем"))
+                        RichText::new(tr(ui, "Alt+I · Use overlay"))
                             .size(10.0)
                             .color(MUTED),
                     );
@@ -1370,7 +1317,16 @@ impl BuddyApp {
         if self.overlay_chat {
             self.chat_panel(ui, self.live_chat_match, true, None);
         } else {
-            self.dashboard(ui, self.interactive);
+            if let Some(command) = crate::overlay_dashboard::show_widget(
+                ui,
+                self.snapshot.as_deref(),
+                &mut self.icons,
+                &self.chat_text,
+                self.interactive,
+                self.prefs.compact,
+            ) {
+                self.send(command);
+            }
         }
     }
 }
@@ -1403,15 +1359,8 @@ impl eframe::App for BuddyApp {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             if self.visual_proof {
                 ui.horizontal(|ui| {
-                    ui.heading(tr(
-                        ui,
-                        "dk2b · native transparency proof",
-                        "dk2b · проверка прозрачности",
-                    ));
-                    if ui
-                        .button(tr(ui, "Quit preview", "Закрыть просмотр"))
-                        .clicked()
-                    {
+                    ui.heading(tr(ui, "dk2b · native transparency proof"));
+                    if ui.button(tr(ui, "Quit preview")).clicked() {
                         self.quit(ui.ctx());
                     }
                 });
@@ -1447,7 +1396,6 @@ impl eframe::App for BuddyApp {
                     RichText::new(tr(
                         ui,
                         "TRANSPARENCY PROOF: checkerboard must remain visible behind the HUD",
-                        "Проверка прозрачности: за оверлеем видна клетчатая подложка",
                     ))
                     .color(Color32::WHITE)
                     .strong(),
@@ -1514,7 +1462,7 @@ impl eframe::App for BuddyApp {
                     if let Err(e) = self.native_opacity.confine_to_game() {
                         self.toasts.error(format!(
                             "{}: {e}",
-                            i18n::current(ctx).pick("Overlay position", "Положение оверлея")
+                            i18n::current(ctx).text("Overlay position")
                         ));
                     }
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1530,13 +1478,20 @@ impl eframe::App for BuddyApp {
                     let height = (content_height + 2.0 * self.prefs.panel_margin() + 1.4)
                         .ceil()
                         .clamp(min_height, 850.0);
-                    let target = egui::vec2(self.prefs.overlay_width(), height);
+                    let mut target =
+                        egui::vec2(self.prefs.overlay_width(), height) * self.prefs.scale();
+                    // A shrinking native window must not push the active popup under the cursor.
+                    // Rendering follows the drag immediately; shrink the surface on release.
+                    if ctx.input(|i| i.pointer.any_down()) {
+                        target = target.max(self.overlay_size);
+                    }
                     if (target - self.overlay_size).abs().max_elem() >= 1.0 {
                         self.overlay_size = target;
                         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
                     }
                 }
                 self.chat_text.show_active_card(ctx, &mut self.icons);
+                self.toasts.show(ctx);
                 if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
                     self.prefs.position = [rect.min.x, rect.min.y];
                 }
@@ -1550,7 +1505,9 @@ impl eframe::App for BuddyApp {
             self.overlay_controls = false;
             self.native_opacity = Default::default();
         }
-        if self.prefs_checked.elapsed() > Duration::from_millis(600) {
+        if self.prefs_checked.elapsed() > Duration::from_millis(600)
+            && !ctx.input(|i| i.pointer.any_down())
+        {
             self.persist_prefs();
             self.prefs_checked = Instant::now();
         }
@@ -1572,36 +1529,26 @@ impl eframe::App for BuddyApp {
 
 fn timeline(ui: &mut egui::Ui, detail: &MatchDetail, target: &mut Option<f64>) -> bool {
     let Some([first, last]) = detail.clock_bounds else {
-        ui.weak(tr(
-            ui,
-            "Game clock unavailable in this recording",
-            "В записи нет игрового времени",
-        ));
+        ui.weak(tr(ui, "Game clock unavailable in this recording"));
         return false;
     };
     let mut position = target.or(detail.clock).unwrap_or(last).clamp(first, last);
     let label = ui
         .horizontal_wrapped(|ui| {
-            let label = ui.strong(tr(ui, "Game clock", "Время матча")).id;
+            let label = ui.strong(tr(ui, "Game clock")).id;
             ui.monospace(clock_label(position));
             if let Some(observed) = detail.clock {
                 if Some(position) != detail.clock {
                     ui.weak(localized_format!(
                         ui,
-                        "Showing snapshot {}",
-                        "Показан снимок {}",
+                        "Showing snapshot {0}",
                         clock_label(observed)
                     ));
                 }
             } else {
-                ui.weak(tr(
-                    ui,
-                    "Shown snapshot has no clock",
-                    "В этом снимке нет игрового времени",
-                ));
+                ui.weak(tr(ui, "Shown snapshot has no clock"));
             }
-            if target.is_some() && ui.small_button(tr(ui, "Latest", "К последнему")).clicked()
-            {
+            if target.is_some() && ui.small_button(tr(ui, "Latest")).clicked() {
                 *target = None;
                 position = detail.clock.unwrap_or(last).clamp(first, last);
             }
@@ -1690,6 +1637,7 @@ pub(crate) fn install_font(ctx: &egui::Context) {
         }
         break;
     }
+    i18n::fonts::append(&mut fonts);
     ctx.set_fonts(fonts);
 }
 

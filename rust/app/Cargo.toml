@@ -1,9 +1,10 @@
 [package]
 name = "dk2b"
-version = "0.1.0"
+version = "0.1.0-rc1"
 edition = "2024"
 
 [dependencies]
+dk2b-locales = { path = "../locales" }
 dk2b-ai-provider = { path = "../ai-provider" }
 dk2b-dota-assets = { path = "../dota-assets" }
 dk2b-report-wire = { path = "../report-wire" }

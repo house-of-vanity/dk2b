@@ -3,6 +3,10 @@
 Native Rust Dota 2 recorder, desktop manager and external overlay. No Electron,
 Node runtime, injected DLLs, render hooks, game-memory access or automated game inputs.
 
+Tagged releases provide Windows and Arch packages through OpenArtifact.
+See the [release and publishing guide](docs/releasing.md) for installation,
+CI setup, and connecting other projects to the shared publisher.
+
 Players can send a saved match and a timestamped comment to a private iroh
 collector from **Saved matches → Report**. The separate PostgreSQL-backed
 `dk2b-reports` service opens that exact snapshot in a browser for review.

@@ -48,6 +48,10 @@ pub fn initialize(db: &Connection) -> Result<()> {
             "ALTER TABLE overlay_plans ADD COLUMN base_purchases TEXT NOT NULL DEFAULT '{}'",
         ),
         (
+            "committed_items",
+            "ALTER TABLE overlay_plans ADD COLUMN committed_items TEXT NOT NULL DEFAULT '[]'",
+        ),
+        (
             "roster_reviews",
             "ALTER TABLE overlay_plans ADD COLUMN roster_reviews TEXT NOT NULL DEFAULT '{}'",
         ),
@@ -79,6 +83,9 @@ pub struct Coach {
     reviews: RosterReviews,
     teammates: Vec<crate::team_state::TeamMember>,
     metrics: crate::overlay_metrics::PlayerMetrics,
+    catalog: crate::entities::Catalog,
+    knowledge_dir: Option<std::path::PathBuf>,
+    committed_items: BTreeSet<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -337,7 +344,7 @@ impl Coach {
         self.metrics = metrics;
     }
     pub fn set_teammates(&mut self, members: Vec<crate::team_state::TeamMember>) {
-        self.teammates = members;
+        self.teammates = members.into_iter().filter(|m| !m.stale).collect();
     }
     pub fn new(knowledge_dir: &Path) -> Self {
         let path = knowledge_dir.join("items.json");
@@ -350,6 +357,8 @@ impl Coach {
             .unwrap_or_default();
         Self {
             hero_attacks: attack::HeroAttacks::load(knowledge_dir),
+            catalog: crate::entities::Catalog::load(knowledge_dir),
+            knowledge_dir: Some(knowledge_dir.to_owned()),
             prices,
             ..Self::default()
         }
@@ -369,6 +378,7 @@ impl Coach {
         self.matchup_signature.clear();
         self.base_purchases.clear();
         self.reviews = RosterReviews::default();
+        self.committed_items.clear();
     }
 
     pub fn select(&mut self, db: &Connection, match_id: i64, id: &str) -> Result<()> {
@@ -510,7 +520,49 @@ impl Coach {
                 generating: false,
                 error,
             });
+            self.committed_items = db
+                .query_row(
+                    "SELECT committed_items FROM overlay_plans WHERE match_id=? AND hero=?",
+                    params![match_id, hero],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .map(|s| serde_json::from_str(&s))
+                .transpose()?
+                .unwrap_or_default();
             self.match_id = Some(match_id);
+        }
+        let mut purchase_event = false;
+        if !replay {
+            if let Some(plan) = &self.plan {
+                for p in &plan.purchases {
+                    let progress =
+                        crate::purchase_progress::calculate(packet, &p.item, &self.catalog);
+                    let committed = crate::purchase_progress::owned_items(packet)
+                        .any(|id| id == p.item)
+                        || progress.assembly.is_some_and(|a| a.past_half());
+                    if committed {
+                        purchase_event |= self.committed_items.insert(p.item.clone());
+                    }
+                }
+            }
+            if purchase_event {
+                self.cancel.cancel();
+                let plan = self.plan.as_mut().context("Missing overlay plan")?;
+                plan.generating = false;
+                plan.error = None;
+                plan.purchases
+                    .retain(|p| !self.committed_items.contains(&p.item));
+                for branch in &mut plan.intents {
+                    branch
+                        .purchases
+                        .retain(|p| !self.committed_items.contains(&p.item));
+                }
+                for picks in self.base_purchases.values_mut() {
+                    picks.retain(|p| !self.committed_items.contains(&p.item));
+                }
+                db.execute("UPDATE overlay_plans SET committed_items=?,purchases=?,intents=?,base_purchases=?,error=NULL WHERE match_id=? AND hero=?", params![serde_json::to_string(&self.committed_items)?,serde_json::to_string(&plan.purchases)?,serde_json::to_string(&plan.intents)?,serde_json::to_string(&self.base_purchases)?,match_id,hero])?;
+            }
         }
         let eligibility = Eligibility::for_packet(&self.hero_attacks, hero, packet);
         let mut opponents = crate::observed_enemies::evidence(db, match_id)?;
@@ -581,7 +633,8 @@ impl Coach {
             cleaned.error = None;
             *plan = cleaned;
         }
-        let current_directions = !needs_fresh_catalog && ready_directions(plan);
+        let current_directions = !needs_fresh_catalog
+            && (ready_directions(plan) || (self.combo_selected && plan.intents.len() >= 3));
         if !config.enabled {
             self.cancel.cancel();
             plan.generating = false;
@@ -618,7 +671,7 @@ impl Coach {
         if !manual && self.combo_selected && current_directions {
             let acquired = crate::purchase_progress::owned_items(packet)
                 .any(|id| plan.purchases.iter().any(|p| p.item == id));
-            if !acquired && !roster_review {
+            if !acquired && !roster_review && !purchase_event {
                 return Ok(None);
             }
         }
@@ -646,7 +699,10 @@ impl Coach {
                     && p.id == plan.selected_intent
             })
             .cloned();
-        let inventory = inventory(packet);
+        let mut inventory = inventory(packet);
+        if !replay {
+            inventory.extend(self.committed_items.iter().cloned());
+        }
         let keep: Vec<_> = plan
             .purchases
             .iter()
@@ -671,6 +727,7 @@ impl Coach {
             "max_health":packet.pointer("/hero/max_health"),"max_mana":packet.pointer("/hero/max_mana"),
             "visible_enemies":visible,"observed_roster":opponents,"reported_quickbuy":queued,
             "teammates":ai_tools::teammate_facts(&self.teammates,packet.pointer("/map/clock_time").and_then(Value::as_f64)),
+            "expected_completed_items":self.committed_items,
             "current_recommendations":plan.purchases.iter().map(|p| &p.item).collect::<Vec<_>>()});
         self.metrics.add_to_context(&mut context);
         let opponents: BTreeSet<_> = opponents.enemies.into_keys().collect();
@@ -742,8 +799,14 @@ impl Coach {
             Ok(outcome) => {
                 if !outcome.prices.is_empty() {
                     self.prices = outcome.prices;
+                    if let Some(dir) = &self.knowledge_dir {
+                        self.catalog = crate::entities::Catalog::load(dir);
+                    }
                 }
-                let owned = inventory(packet);
+                let mut owned = inventory(packet);
+                if !work.replay {
+                    owned.extend(self.committed_items.iter().cloned());
+                }
                 let shop = priority_shop(&self.prices, &current, &owned);
                 let queued = queued_items(packet);
                 next.error = outcome.error;
@@ -914,27 +977,29 @@ impl Work {
             "matchup":self.matchup,"enemy_reference":enemy_reference,
             "allowed_purposes":BuildPurpose::ALL,
             "eligible_purchases":shop,"selected_intent":direction,
+            "requested_locales":dk2b_locales::LOCALES.iter().map(|l|json!({"code":l.code,"language":l.ai_name})).collect::<Vec<_>>(),
             "retained_quickbuy":self.keep.iter().map(|p| &p.item).collect::<Vec<_>>()
         });
         let instruction = if self.roster_review {
-            r#"A newly identified opponent has not yet been considered for selected_intent. Reassess current_recommendations for that same purpose using the confirmed roster and enemy_reference. Keep good choices. Change an item only for a meaningful benefit. Return {"purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски"}]}."#
+            r#"A newly identified opponent has not yet been considered for selected_intent. Reassess current_recommendations for that same purpose using the confirmed roster and enemy_reference. Keep good choices. Change an item only for a meaningful benefit. Return {"purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}."#
         } else if self.replay && self.intent.is_some() {
-            r#"Recommend the best purchases for the selected build direction at this recorded moment. Return {"purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски"}]}."#
+            r#"Recommend the best purchases for the selected build direction at this recorded moment. Return {"purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}."#
         } else if self.intent.is_some() {
-            r#"Find alternative purchases for the player's selected_intent. The player explicitly chose this style. Retained quickbuy items are already included. Return {"purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски"}]}."#
+            r#"Find alternative purchases for the player's selected_intent. The player explicitly chose this style. Retained quickbuy items are already included. Return {"purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}."#
         } else {
-            r#"Choose 3 or 4 distinct purposes from allowed_purposes for this hero and match, most useful first. Use each key once. Farm means clearing waves and camps; attack_damage means fighting heroes with regular attacks. Give each purpose 2 or 3 realistic item alternatives that support it. Return {"intents":[{"purpose":"pickoff","purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски"}]}]}. Produce all branches now."#
+            r#"Choose 3 or 4 distinct purposes from allowed_purposes for this hero and match, most useful first. Use each key once. Farm means clearing waves and camps; attack_damage means fighting heroes with regular attacks. Give each purpose exactly 3 realistic current item alternatives that support it. Return {"intents":[{"purpose":"pickoff","purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}]}. Produce all branches now."#
         };
         let messages = [
             json!({"role":"system","content":format!("dk2b_overlay_plan. {instruction} \
                 Choose only IDs from eligible_purchases. For each purpose consider observed opponents, allied coverage, attack type, abilities and inventory. \
+                Items in observed.expected_completed_items are already more than half assembled: treat them as completed for planning the next current purchase, never recommend them again. Choose one primary current purchase and two alternatives, not sequential future purchases. \
                 Use observed.teammates to account for allied equipment, saves and spell availability. Missing or stale observations leave current availability unknown. \
                 Consult matchup and enemy_reference. Evasion matters for a right-click build; magic, saves and protecting channels have different needs. \
                 A known losing opponent normally calls for an optional counter. Explain an exception concretely. Missing scores are unknown. \
                 Hero reference describes possible abilities. The roster does not prove a level, cast, item or current position. \
                 Use match_economy: convert a power spike into safe damage, survival or tower pressure; consider cheaper components when behind. \
                 Weigh the timing and payoff of farming items. Battle Fury cleave requires melee attacks. \
-                Explain each item's specific mechanic for this player in plain English and natural Russian, at most ten words each. \
+                Explain each item's specific mechanic in English (reason), Russian (reason_ru), and all requested_locales in the reasons object keyed by locale code. Use concise natural text, at most 60 Japanese characters. \
                 Keep Dota proper names in English. Use listed prices. Current gold need not cover a full item. Reported quickbuy targets are allowed. \
                 If choose_combo=true add combo with 1–4 unique IDs from abilities, in cast order for this hero's main proactive fight. \
                 Include only deliberate setup, control, damage or enabling casts needed together. A single core spell is sufficient. \
@@ -1043,6 +1108,22 @@ impl Work {
                 cost,
                 reason,
                 reason_ru,
+                reasons: choice["reasons"]
+                    .as_object()
+                    .map(|reasons| {
+                        reasons
+                            .iter()
+                            .filter(|(code, _)| dk2b_locales::Language::from_code(code).is_some())
+                            .filter_map(|(code, value)| {
+                                value
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| (code.clone(), s.chars().take(160).collect()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             });
             if valid.len() == 3 {
                 break;
@@ -1189,6 +1270,7 @@ mod tests {
             item: item.into(),
             reason: "Example".into(),
             reason_ru: "Пример".into(),
+            reasons: Default::default(),
             cost: 1,
         });
         let intents = [
@@ -1222,7 +1304,8 @@ mod tests {
         assert!(coach.prepare(&db, 1, &current, &config, false)?.is_none());
         let retained = coach.plan.as_ref().unwrap();
         assert_eq!(retained.combo, combo);
-        assert_eq!(retained.purchases.len(), 2);
+        assert_eq!(retained.purchases.len(), 1);
+        assert!(retained.purchases.iter().all(|p| p.item != "blink"));
         let late = coach.prepare(&db, 1, &current, &config, true)?.unwrap();
         assert!(coach.select(&db, 1, "unknown").is_err());
         assert!(!late.cancel.is_cancelled());
@@ -1310,6 +1393,95 @@ mod tests {
         assert_eq!(
             store.detail_at(id, Some(82.))?.replay.recorded,
             Some(legacy)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn component_threshold_excludes_expected_item_once_and_survives_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("items.json"), json!({
+            "black_king_bar":{"dname":"Black King Bar","cost":1000,"components":["ogre_axe","mithril_hammer"]},
+            "ogre_axe":{"dname":"Ogre Axe","cost":500},"mithril_hammer":{"dname":"Mithril Hammer","cost":501},
+            "blink":{"cost":2250},"refresher":{"cost":5000}
+        }).to_string())?;
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE matches(id INTEGER PRIMARY KEY); INSERT INTO matches VALUES(1)",
+        )?;
+        initialize(&db)?;
+        crate::observed_enemies::initialize(&db)?;
+        let picks: Vec<_> = ["black_king_bar", "blink", "refresher"]
+            .into_iter()
+            .map(|item| PurchaseOption {
+                item: item.into(),
+                cost: 1000,
+                reason: "Test".into(),
+                reason_ru: "Тест".into(),
+                reasons: Default::default(),
+            })
+            .collect();
+        let intents: Vec<_> = [
+            BuildPurpose::Initiate,
+            BuildPurpose::Control,
+            BuildPurpose::Survive,
+        ]
+        .into_iter()
+        .map(|purpose| BuildIntent {
+            id: purpose.key().into(),
+            purpose: Some(purpose),
+            purchases: picks.clone(),
+            ..Default::default()
+        })
+        .collect();
+        db.execute("INSERT INTO overlay_plans(match_id,hero,combo,purchases,intents,selected_intent) VALUES(1,'enigma','[\"enigma_black_hole\"]',?,?,'initiate')",params![serde_json::to_string(&picks)?,serde_json::to_string(&intents)?])?;
+        let mut raw = json!({"hero":{"name":"npc_dota_hero_enigma","alive":true},"abilities":{"ability0":{"name":"enigma_black_hole","level":1}},"items":{"slot0":{"name":"item_ogre_axe"}}});
+        let config = AiConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut coach = Coach::new(dir.path());
+        assert!(
+            coach.prepare(&db, 1, &raw, &config, false)?.is_none(),
+            "Exactly half must stay visible"
+        );
+        raw["items"]["slot0"]["name"] = json!("item_mithril_hammer");
+        let work = coach
+            .prepare(&db, 1, &raw, &config, false)?
+            .expect("Crossing half requests a new recommendation");
+        assert!(work.inventory.contains("black_king_bar"));
+        assert!(
+            work.context["expected_completed_items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == "black_king_bar")
+        );
+        assert!(
+            coach
+                .plan
+                .as_ref()
+                .unwrap()
+                .purchases
+                .iter()
+                .all(|p| p.item != "black_king_bar")
+        );
+        assert!(
+            coach.prepare(&db, 1, &raw, &config, false)?.is_none(),
+            "Repeated packet must not duplicate generation"
+        );
+        coach.complete(&db, &work, &raw, Err(anyhow::anyhow!("Offline")))?;
+        let mut restarted = Coach::new(dir.path());
+        assert!(restarted.prepare(&db, 1, &raw, &config, false)?.is_none());
+        assert!(restarted.committed_items.contains("black_king_bar"));
+        assert!(
+            restarted
+                .plan
+                .as_ref()
+                .unwrap()
+                .purchases
+                .iter()
+                .all(|p| p.item != "black_king_bar")
         );
         Ok(())
     }

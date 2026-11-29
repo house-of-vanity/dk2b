@@ -105,7 +105,7 @@ pub(super) fn rail(
     if let Some(interval) = dead_hint {
         slider.clone().on_hover_text(format!(
             "{}  {} – {}",
-            tr(ui, "In the tavern", "В таверне"),
+            tr(ui, "In the tavern"),
             clock_label(interval.start),
             clock_label(interval.end)
         ));
@@ -172,16 +172,14 @@ fn symbol(kind: &LocalCombatKind) -> (&'static str, Color32) {
 
 fn description(event: &LocalCombatEvent, language: Language) -> String {
     let text = match (&event.kind, event.other_slot) {
-        (LocalCombatKind::Kill, Some(slot)) => format!(
-            "{} {slot}",
-            language.pick("Killed player in slot", "Убийство игрока в слоте")
-        ),
-        (LocalCombatKind::Death, Some(slot)) => format!(
-            "{} {slot}",
-            language.pick("Killed by player in slot", "Убит игроком из слота")
-        ),
-        (LocalCombatKind::Kill, None) => language.pick("Kill", "Убийство").into(),
-        (LocalCombatKind::Death, None) => language.pick("Death", "Смерть").into(),
+        (LocalCombatKind::Kill, Some(slot)) => {
+            format!("{} {slot}", language.text("Killed player in slot"))
+        }
+        (LocalCombatKind::Death, Some(slot)) => {
+            format!("{} {slot}", language.text("Killed by player in slot"))
+        }
+        (LocalCombatKind::Kill, None) => language.text("Kill").into(),
+        (LocalCombatKind::Death, None) => language.text("Death").into(),
     };
     format!("{}  {text}", clock_label(event.clock))
 }
@@ -192,11 +190,7 @@ fn marker(ui: &mut Ui, rect: Rect, events: &[LocalCombatEvent], index: usize) ->
     let title = if events.len() == 1 {
         description(&events[0], language)
     } else {
-        format!(
-            "{} ({})",
-            language.pick("Combat events", "Боевые события"),
-            events.len()
-        )
+        format!("{} ({})", language.text("Combat events"), events.len())
     };
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &title)
@@ -264,10 +258,7 @@ fn marker(ui: &mut Ui, rect: Rect, events: &[LocalCombatEvent], index: usize) ->
                 }
             });
     });
-    response.on_hover_text(format!(
-        "{title} · {}",
-        language.pick("Choose a moment", "Выбрать момент")
-    ));
+    response.on_hover_text(format!("{title} · {}", language.text("Choose a moment")));
     seek
 }
 

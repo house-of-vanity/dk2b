@@ -77,6 +77,11 @@ pub struct Assembly {
 }
 
 impl Assembly {
+    pub fn past_half(&self) -> bool {
+        u128::from(self.owned) * 2 > u128::from(self.total)
+    }
+
+    #[cfg(test)]
     pub fn percent(&self) -> u64 {
         ((u128::from(self.owned) * 100 + u128::from(self.total) / 2) / u128::from(self.total))
             as u64

@@ -1,0 +1,4 @@
+Source: https://github.com/notofonts/noto-cjk/tree/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/SubsetOTF/JP
+Font: NotoSansJP-Regular.otf (unmodified, static weight 400)
+License: SIL Open Font License 1.1 (OFL.txt)
+SHA256: dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073

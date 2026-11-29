@@ -26,7 +26,7 @@ pub fn prices(
         .collect();
     let mut result = String::new();
     let mut corrections = Vec::new();
-    for clause in answer.split_inclusive(['.', '!', '?', '\n']) {
+    for clause in answer.split_inclusive(['.', '!', '?', '\n', '。', '！', '？']) {
         let lower = clause.to_lowercase();
         if [
             "продаж",
@@ -36,6 +36,10 @@ pub fn prices(
             "sell",
             "refund",
             "recipe",
+            "売却",
+            "買い戻し",
+            "部品",
+            "レシピ",
         ]
         .iter()
         .any(|s| lower.contains(s))
@@ -80,7 +84,10 @@ pub fn prices(
             let digits = clause[start..end].trim_end();
             let end = start + digits.len();
             let suffix = clause[end..].trim_start().to_lowercase();
-            if !suffix.starts_with("золот") && !suffix.starts_with("gold") {
+            if !suffix.starts_with("золот")
+                && !suffix.starts_with("gold")
+                && !suffix.starts_with("ゴールド")
+            {
                 continue;
             }
             let prefix = clause[..start].to_lowercase();
@@ -88,6 +95,9 @@ pub fn prices(
                 || prefix.contains("цена")
                 || prefix.contains("cost")
                 || prefix.contains("price")
+                || ["価格", "費用", "値段", "コスト"]
+                    .iter()
+                    .any(|word| prefix.contains(word))
                 || prefix.trim_end().ends_with("стоит")
                 || items
                     .last()
@@ -115,6 +125,23 @@ pub fn prices(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn japanese_price_claims_keep_wallet_and_component_amounts() {
+        let facts =
+            json!({"entities":[{"kind":"items","id":"desolator","definition":{"cost":3500}}]});
+        let targets = json!(["desolator"]);
+        let (answer, changes) = prices(
+            "Desolatorの価格は4975ゴールド。所持金は1456ゴールド。部品の価格は250ゴールド。",
+            &facts,
+            &targets,
+            Catalog::builtin(),
+        );
+        assert_eq!(
+            answer,
+            "Desolatorの価格は3500ゴールド。所持金は1456ゴールド。部品の価格は250ゴールド。"
+        );
+        assert_eq!(changes.len(), 1);
+    }
     #[test]
     fn correct_only_explicit_unambiguous_prices_not_player_gold() {
         let f = json!({"entities":[{"kind":"items","id":"desolator","definition":{"cost":3500}}]});

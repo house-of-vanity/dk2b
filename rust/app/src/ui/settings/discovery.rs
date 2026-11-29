@@ -18,36 +18,18 @@ pub(super) enum Failure {
 impl Failure {
     pub(super) fn label(&self, lang: Language) -> String {
         match self {
-            Self::Address => lang.pick(
-                "Enter a valid HTTP or HTTPS API address.",
-                "Введите адрес API с http или https.",
-            ),
-            Self::Connection => lang.pick(
-                "Could not connect to the model server.",
-                "Не удалось подключиться к серверу моделей.",
-            ),
-            Self::Timeout => lang.pick(
-                "The model server timed out.",
-                "Сервер моделей не ответил вовремя.",
-            ),
-            Self::InvalidList => lang.pick(
-                "The server returned an invalid model list.",
-                "Сервер вернул некорректный список моделей.",
-            ),
-            Self::TooLarge => lang.pick(
-                "The model list exceeds 1 MB.",
-                "Список моделей превышает 1 МБ.",
-            ),
+            Self::Address => lang.text("Enter a valid HTTP or HTTPS API address."),
+            Self::Connection => lang.text("Could not connect to the model server."),
+            Self::Timeout => lang.text("The model server timed out."),
+            Self::InvalidList => lang.text("The server returned an invalid model list."),
+            Self::TooLarge => lang.text("The model list exceeds 1 MB."),
             Self::Status(code) => {
                 return match *code {
-                    401 | 403 => lang.pick(
-                        format!("Access denied (HTTP {code}). Check the API key."),
-                        format!("Доступ запрещён (HTTP {code}). Проверьте ключ API."),
+                    401 | 403 => lang.format(
+                        "Access denied (HTTP {0}). Check the API key.",
+                        &[code.to_string()],
                     ),
-                    _ => lang.pick(
-                        format!("The server returned HTTP {code}."),
-                        format!("Сервер вернул HTTP {code}."),
-                    ),
+                    _ => lang.format("The server returned HTTP {0}.", &[code.to_string()]),
                 };
             }
         }

@@ -94,31 +94,28 @@ pub enum State {
 impl State {
     pub fn text(&self, language: Language) -> String {
         match self {
-            Self::Unlearned => language.pick("Not learned", "Не изучено"),
-            Self::Passive => language.pick("Passive", "Пассивная"),
-            Self::Ready => language.pick("Ready", "Готово"),
+            Self::Unlearned => language.text("Not learned"),
+            Self::Passive => language.text("Passive"),
+            Self::Ready => language.text("Ready"),
             Self::Cooldown(s) => {
                 return format!(
                     "{}: {} {}",
-                    language.pick("Cooldown", "Перезарядка"),
+                    language.text("Cooldown"),
                     s.ceil(),
-                    language.pick("s", "с")
+                    language.text("s")
                 );
             }
             Self::NoMana(Some(cost)) => {
-                return format!(
-                    "{} ({cost})",
-                    language.pick("Not enough mana", "Недостаточно маны")
-                );
+                return format!("{} ({cost})", language.text("Not enough mana"));
             }
-            Self::NoMana(None) => language.pick("Not enough mana", "Недостаточно маны"),
-            Self::NoCharges => language.pick("No charges", "Нет зарядов"),
-            Self::Disabled => language.pick("Unavailable", "Недоступно"),
-            Self::Dead => language.pick("Hero is dead", "Герой мёртв"),
-            Self::Silenced => language.pick("Silenced", "Безмолвие"),
-            Self::Stunned => language.pick("Stunned / disabled", "Оглушение или контроль"),
-            Self::Disarmed => language.pick("Disarmed", "Бессилие"),
-            Self::Unknown => language.pick("Availability unknown", "Доступность неизвестна"),
+            Self::NoMana(None) => language.text("Not enough mana"),
+            Self::NoCharges => language.text("No charges"),
+            Self::Disabled => language.text("Unavailable"),
+            Self::Dead => language.text("Hero is dead"),
+            Self::Silenced => language.text("Silenced"),
+            Self::Stunned => language.text("Stunned / disabled"),
+            Self::Disarmed => language.text("Disarmed"),
+            Self::Unknown => language.text("Availability unknown"),
         }
         .into()
     }

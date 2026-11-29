@@ -1,7 +1,7 @@
-mod compact_shop;
 mod group;
-pub(crate) use compact_shop::compact_purchases;
-pub(crate) use group::show_compact as show_compact_readiness;
+mod layout;
+mod widget;
+pub(crate) use widget::show as show_widget;
 
 use crate::{
     chat_text::ChatText,
@@ -51,18 +51,14 @@ fn render(
 ) -> Option<ClientCommand> {
     ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
     let Some(snapshot) = snapshot else {
-        ui.label(tr(
-            ui,
-            "Connecting to the recorder…",
-            "Подключение к агенту…",
-        ));
+        ui.label(tr(ui, "Connecting to the recorder…"));
         return None;
     };
     let Some((raw, match_id)) = snapshot.live.as_ref().zip(snapshot.live_match_id) else {
         ui.label(if snapshot.health.recording {
-            tr(ui, "Waiting for a match", "Ожидание матча")
+            tr(ui, "Waiting for a match")
         } else {
-            tr(ui, "Recording paused", "Запись приостановлена")
+            tr(ui, "Recording paused")
         });
         return None;
     };
@@ -82,30 +78,15 @@ fn render(
     }
     ui.separator();
     if snapshot.protocol_version < 4 {
-        ui.label(tr(
-            ui,
-            "Restart the recorder to enable recommendations.",
-            "Перезапустите агент для получения рекомендаций.",
-        ));
+        ui.label(tr(ui, "Restart the recorder to enable recommendations."));
         return None;
     }
     if !replay && !snapshot.overlay_ai_enabled && plan.is_none_or(|p| p.purchases.is_empty()) {
-        ui.label(
-            RichText::new(tr(
-                ui,
-                "Enable AI in Settings for item suggestions.",
-                "Включите ИИ в настройках для подбора предметов.",
-            ))
-            .color(MUTED),
-        );
+        ui.label(RichText::new(tr(ui, "Enable AI in Settings for item suggestions.")).color(MUTED));
         return None;
     }
     if hero.is_empty() {
-        ui.label(tr(
-            ui,
-            "Waiting for hero selection…",
-            "Ожидание выбора героя…",
-        ));
+        ui.label(tr(ui, "Waiting for hero selection…"));
         return None;
     }
 
@@ -114,7 +95,7 @@ fn render(
     let picks = plan.map_or(&[][..], |p| p.purchases.as_slice());
     let mut action = None;
     ui.horizontal(|ui| {
-        section(ui, tr(ui, "Next purchase", "Следующая покупка"));
+        section(ui, tr(ui, "Next purchase"));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             if busy {
                 ui.add(egui::Spinner::new().size(13.0));
@@ -123,19 +104,15 @@ fn render(
                 && (error.is_some() || !picks.is_empty())
             {
                 let label = if error.is_some() {
-                    tr(ui, "Retry", "Повторить")
+                    tr(ui, "Retry")
                 } else {
-                    tr(ui, "Other picks", "Другие варианты")
+                    tr(ui, "Other picks")
                 };
                 let button =
                     egui::Button::new(format!("{} {label}", glyph("arrow-clockwise"))).small();
                 if ui
                     .add_enabled(interactive, button)
-                    .on_hover_text(tr(
-                        ui,
-                        "Choose alternative items for this playstyle",
-                        "Подобрать другие предметы для выбранного стиля",
-                    ))
+                    .on_hover_text(tr(ui, "Choose alternative items for this playstyle"))
                     .clicked()
                 {
                     action = Some(ClientCommand::RefreshOverlayPlan { match_id });
@@ -168,9 +145,9 @@ fn render(
         .on_hover_text(error);
     } else if !replay && picks.is_empty() {
         let status = if busy {
-            tr(ui, "Choosing items…", "Подбираем предметы…")
+            tr(ui, "Choosing items…")
         } else {
-            tr(ui, "Waiting for match context…", "Ожидание данных матча…")
+            tr(ui, "Waiting for match context…")
         };
         ui.label(RichText::new(status).color(MUTED).size(12.0));
     }
@@ -192,7 +169,7 @@ pub fn teammates(
         return;
     }
     ui.separator();
-    section(ui, tr(ui, "Teammates", "Напарники"));
+    section(ui, tr(ui, "Teammates"));
     for member in members {
         ui.push_id(&member.endpoint_id, |ui| {
             group::show_recorded_peer(ui, member, clock, icons, knowledge);
@@ -244,11 +221,7 @@ fn build_goals(
         fit.min(2)
     }
     .max(1);
-    ui.label(
-        RichText::new(tr(ui, "Purchase goal", "Цель закупки"))
-            .strong()
-            .size(12.0),
-    );
+    ui.label(RichText::new(tr(ui, "Purchase goal")).strong().size(12.0));
     let mut choice = None;
     for row in goals.chunks(columns) {
         ui.horizontal(|ui| {
@@ -291,45 +264,35 @@ fn goal_text(
     // A saved plan from an older recorder has items but no verified goal.
     let pick = intent.purchases.first();
     let label = pick.map_or_else(
-        || format!("{} {}", language.pick("Build", "Сборка"), index + 1),
+        || format!("{} {}", language.text("Build"), index + 1),
         |pick| display_name(knowledge, "items", &pick.item, &pick.item),
     );
     let detail = pick
-        .map(|p| language.pick(p.reason.as_str(), p.reason_ru.as_str()))
+        .map(|p| p.reason_for(language))
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            language.pick(
-                "Saved item picks for this match.",
-                "Сохранённый вариант покупок для этого матча.",
-            )
-        });
+        .unwrap_or_else(|| language.text("Saved item picks for this match."));
     ("book-open", label, detail.into())
 }
 
 fn farm(ui: &mut Ui, pace: &FarmPace) {
-    section(ui, tr(ui, "Farm pace", "Темп фарма"));
+    section(ui, tr(ui, "Farm pace"));
     let window = format!("{}:{:02}", pace.window_secs / 60, pace.window_secs % 60);
     ui.columns(2, |columns| {
         let left = &mut columns[0];
         left.horizontal(|ui| {
             let value = pace.gpm.map_or_else(|| "—".into(), |v| format!("{v:.0}"));
             ui.label(RichText::new(value).size(21.0).color(MINT).strong());
-            ui.label(
-                RichText::new(tr(ui, "GPM", "зол./мин"))
-                    .size(11.0)
-                    .color(MUTED),
-            );
+            ui.label(RichText::new(tr(ui, "GPM")).size(11.0).color(MUTED));
         });
         if let Some(change) = pace.gpm_change {
             left.label(
-                RichText::new(format!("{change:+.0} {} {window}", tr(left, "over", "за")))
+                RichText::new(format!("{change:+.0} {} {window}", tr(left, "over")))
                     .size(11.0)
                     .color(MUTED),
             )
             .on_hover_text(tr(
                 left,
                 "Change in the GPM reported by Dota over this interval",
-                "Изменение показателя золота в минуту, переданного Dota за этот интервал",
             ));
         }
         let right = &mut columns[1];
@@ -338,16 +301,12 @@ fn farm(ui: &mut Ui, pace: &FarmPace) {
                 .cs_per_min
                 .map_or_else(|| "—".into(), |v| format!("{v:.1}"));
             ui.label(RichText::new(value).size(21.0).strong());
-            ui.label(
-                RichText::new(tr(ui, "LH/min", "доб./мин"))
-                    .size(11.0)
-                    .color(MUTED),
-            );
+            ui.label(RichText::new(tr(ui, "LH/min")).size(11.0).color(MUTED));
         });
         let interval = if pace.cs_per_min.is_some() {
-            format!("{} {window}", tr(right, "Last", "За"))
+            format!("{} {window}", tr(right, "Last"))
         } else {
-            tr(right, "Collecting samples…", "Сбор данных…").into()
+            tr(right, "Collecting samples…").into()
         };
         right.label(RichText::new(interval).size(11.0).color(MUTED));
     });
@@ -388,10 +347,7 @@ fn purchase(
         ui.painter().galley(price_pos, price, GOLD);
         let mut badge = Vec::new();
         if progress.queued {
-            badge.push(tr(ui, "Quickbuy", "В закупке").to_owned());
-        }
-        if let Some(assembly) = &progress.assembly {
-            badge.push(format!("{}%", assembly.percent()));
+            badge.push(tr(ui, "Quickbuy").to_owned());
         }
         let badge =
             ui.painter()
@@ -420,12 +376,12 @@ fn purchase(
                 ui.interact(rect, ui.id().with("assembly"), Sense::hover())
                     .on_hover_ui(|ui| {
                         if progress.queued {
-                            ui.label(tr(ui, "Listed in quickbuy", "Добавлен в быструю покупку"));
+                            ui.label(tr(ui, "Listed in quickbuy"));
                         }
                         if let Some(a) = &progress.assembly {
                             ui.strong(format!(
                                 "{}  {} / {} {}",
-                                tr(ui, "Owned components", "Купленные компоненты"),
+                                tr(ui, "Owned components"),
                                 a.owned,
                                 a.total,
                                 glyph("coins")
@@ -440,7 +396,7 @@ fn purchase(
         if interactive {
             knowledge.attach_tooltip(&response, art.union(text), "items", &pick.item, None);
         }
-        let reason = tr(ui, &pick.reason, &pick.reason_ru);
+        let reason = pick.reason_for(lang(ui));
         if !reason.trim().is_empty() {
             ui.horizontal_top(|ui| {
                 ui.add_space(32.0);
@@ -675,6 +631,7 @@ mod tests {
                     cost: 2250,
                     reason: "Get into position before the enemy can react.".into(),
                     reason_ru: "Займите позицию для начала боя.".into(),
+                    reasons: Default::default(),
                 })
                 .collect(),
             ..Default::default()
@@ -749,8 +706,7 @@ mod tests {
             "Farm pace",
             "Black King Bar",
             "0",
-            "Quickbuy · 0%",
-            "25%",
+            "Quickbuy",
             "Purchase goal",
             BuildPurpose::Pickoff.description(Language::English),
         ] {
@@ -796,8 +752,7 @@ mod tests {
         for text in [
             "Темп фарма",
             "0",
-            "В закупке · 0%",
-            "25%",
+            "В закупке",
             "Black King Bar",
             "Займите позицию для начала боя.",
             "Цель закупки",
@@ -858,6 +813,7 @@ mod tests {
             item: "blink".into(),
             reason: "Jump first.".into(),
             reason_ru: "Первым начните драку.".into(),
+            reasons: Default::default(),
             cost: 2250,
         }];
         let (_, legacy) = frame(vec![egui::Event::PointerGone], &snapshot, false);

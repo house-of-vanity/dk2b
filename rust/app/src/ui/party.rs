@@ -138,18 +138,14 @@ impl PartyUi {
                 ui.spacing_mut().item_spacing = egui::vec2(5., 2.);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!(
-                            "{}  {}",
-                            glyph("users"),
-                            language.pick("Party", "Пати")
-                        ))
-                        .strong(),
+                        RichText::new(format!("{}  {}", glyph("users"), language.text("Party")))
+                            .strong(),
                     );
                     ui.weak(format!("{count}/5"));
                     let width =
                         ((ui.available_width() - 175.) / count as f32 - 6.).clamp(32., 105.);
                     let local_name = if party.nickname.is_empty() {
-                        language.pick("You", "Вы")
+                        language.text("You")
                     } else {
                         &party.nickname
                     };
@@ -159,14 +155,14 @@ impl PartyUi {
                         width,
                         local_name,
                         party.avatar_hash.as_deref(),
-                        language.pick("You", "Вы"),
+                        language.text("You"),
                         !party.endpoint_id.is_empty(),
                     );
                     for peer in &party.members {
                         let status = if peer.online {
-                            language.pick("Connected", "На связи")
+                            language.text("Connected")
                         } else {
-                            language.pick("Reconnecting", "Переподключение")
+                            language.text("Reconnecting")
                         };
                         member_chip(
                             ui,
@@ -195,9 +191,9 @@ impl PartyUi {
                     let open = ui
                         .add(Button::new(add).min_size(egui::vec2(25., 20.)))
                         .on_hover_text(if party.incoming.is_empty() {
-                            language.pick("Contacts and invitations", "Контакты и приглашения")
+                            language.text("Contacts and invitations")
                         } else {
-                            language.pick("Incoming invitation", "Входящее приглашение")
+                            language.text("Incoming invitation")
                         });
                     egui::Popup::from_toggle_button_response(&open)
                         .id(egui::Id::new("party_contacts_popup"))
@@ -211,7 +207,7 @@ impl PartyUi {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .small_button(glyph("sign-out"))
-                                .on_hover_text(language.pick("Leave party", "Выйти из пати"))
+                                .on_hover_text(language.text("Leave party"))
                                 .clicked()
                             {
                                 command = Some(PartyCommand::Leave);
@@ -234,7 +230,7 @@ impl PartyUi {
         ui.set_width(355.);
         ui.spacing_mut().item_spacing.y = 5.;
         ui.horizontal(|ui| {
-            ui.strong(language.pick("Party contacts", "Напарники"));
+            ui.strong(language.text("Party contacts"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.copy_id(ui, party)
             });
@@ -242,17 +238,14 @@ impl PartyUi {
         if let Some(error) = party.error.as_ref() {
             ui.colored_label(AMBER, diagnostic(language, error));
         } else if party.endpoint_id.is_empty() {
-            ui.weak(language.pick(
-                "Connecting to the party network…",
-                "Подключение к сети пати…",
-            ));
+            ui.weak(language.text("Connecting to the party network…"));
         }
         let network_ready = !party.endpoint_id.is_empty();
         let can_invite = network_ready && party.members.len() + party.outgoing.len() < 4;
         ui.horizontal(|ui| {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.endpoint_input)
-                    .hint_text(language.pick("Partner’s Endpoint ID", "Endpoint ID напарника"))
+                    .hint_text(language.text("Partner’s Endpoint ID"))
                     .char_limit(128)
                     .desired_width(175.),
             );
@@ -267,10 +260,7 @@ impl PartyUi {
                     .chain(&party.members)
                     .any(|p| p.endpoint_id == id);
             if ui
-                .add_enabled(
-                    invite_available,
-                    Button::new(language.pick("Invite", "Пригласить")),
-                )
+                .add_enabled(invite_available, Button::new(language.text("Invite")))
                 .clicked()
                 || (invite_available && entered)
             {
@@ -280,14 +270,14 @@ impl PartyUi {
                 && network_ready
                 && !party.contacts.iter().any(|peer| peer.endpoint_id == id);
             if ui
-                .add_enabled(save, Button::new(language.pick("Save", "Сохранить")))
+                .add_enabled(save, Button::new(language.text("Save")))
                 .clicked()
             {
                 *command = Some(PartyCommand::AddContact(id.into()));
             }
         });
         if party.contacts.is_empty() && party.incoming.is_empty() && party.outgoing.is_empty() {
-            ui.weak(language.pick("No saved partners yet", "Сохранённых напарников пока нет"));
+            ui.weak(language.text("No saved partners yet"));
             return;
         }
         ui.separator();
@@ -297,23 +287,17 @@ impl PartyUi {
             .show(ui, |ui| {
                 for peer in &party.incoming {
                     peer_row(ui, icons, peer, |ui| {
-                        if ui
-                            .small_button(language.pick("Decline", "Отклонить"))
-                            .clicked()
-                        {
+                        if ui.small_button(language.text("Decline")).clicked() {
                             *command = Some(PartyCommand::Decline(peer.endpoint_id.clone()));
                         }
-                        if ui
-                            .small_button(language.pick("Accept", "Принять"))
-                            .clicked()
-                        {
+                        if ui.small_button(language.text("Accept")).clicked() {
                             *command = Some(PartyCommand::Accept(peer.endpoint_id.clone()));
                         }
                     });
                 }
                 for peer in &party.outgoing {
                     peer_row(ui, icons, peer, |ui| {
-                        ui.colored_label(AMBER, language.pick("Invited", "Приглашён"));
+                        ui.colored_label(AMBER, language.text("Invited"));
                     });
                 }
                 for peer in &party.contacts {
@@ -331,13 +315,11 @@ impl PartyUi {
                         .any(|p| p.endpoint_id == peer.endpoint_id);
                     peer_row(ui, icons, peer, |ui| {
                         if member {
-                            ui.weak(language.pick("In party", "В пати"));
+                            ui.weak(language.text("In party"));
                         } else {
                             if ui
                                 .small_button(glyph("x"))
-                                .on_hover_text(
-                                    language.pick("Forget contact", "Удалить из контактов"),
-                                )
+                                .on_hover_text(language.text("Forget contact"))
                                 .clicked()
                             {
                                 *command =
@@ -346,7 +328,7 @@ impl PartyUi {
                             if ui
                                 .add_enabled(
                                     can_invite,
-                                    Button::new(language.pick("Invite", "Пригласить")).small(),
+                                    Button::new(language.text("Invite")).small(),
                                 )
                                 .clicked()
                             {
@@ -366,9 +348,9 @@ impl PartyUi {
             .copied_at
             .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
         let label = if copied {
-            tr(ui, "Copied", "Скопировано")
+            tr(ui, "Copied")
         } else {
-            tr(ui, "Copy my ID", "Скопировать мой ID")
+            tr(ui, "Copy my ID")
         };
         if ui
             .add_enabled(!party.endpoint_id.is_empty(), Button::new(label).small())
@@ -406,7 +388,7 @@ impl PartyUi {
             let width = (ui.available_width() - 92.).clamp(52., 240.);
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut name)
-                    .hint_text(language.pick("Nickname", "Никнейм"))
+                    .hint_text(language.text("Nickname"))
                     .desired_width(width)
                     .char_limit(48),
             );
@@ -416,10 +398,7 @@ impl PartyUi {
             }
             let changed = !name.trim().is_empty() && name.trim() != party.nickname;
             if ui
-                .add_enabled(
-                    changed,
-                    Button::new(language.pick("Save name", "Сохранить ник")),
-                )
+                .add_enabled(changed, Button::new(language.text("Save name")))
                 .clicked()
                 || (changed && entered)
             {
@@ -441,7 +420,7 @@ impl PartyUi {
             if ui
                 .add_enabled(
                     !party.endpoint_id.is_empty(),
-                    Button::new(language.pick("New ID…", "Новый ID…")).small(),
+                    Button::new(language.text("New ID…")).small(),
                 )
                 .clicked()
             {
@@ -451,20 +430,14 @@ impl PartyUi {
         if self.confirm_rotate {
             ui.colored_label(
                 AMBER,
-                language.pick(
-                    "Changing ID leaves the party. Share the new ID with your partners.",
-                    "При смене ID вы выйдете из пати. Поделитесь новым ID с напарниками.",
-                ),
+                language.text("Changing ID leaves the party. Share the new ID with your partners."),
             );
             ui.horizontal(|ui| {
-                if ui
-                    .button(language.pick("Generate new ID", "Создать новый ID"))
-                    .clicked()
-                {
+                if ui.button(language.text("Generate new ID")).clicked() {
                     command = Some(PartyCommand::RotateIdentity);
                     self.confirm_rotate = false;
                 }
-                if ui.button(language.pick("Cancel", "Отмена")).clicked() {
+                if ui.button(language.text("Cancel")).clicked() {
                     self.confirm_rotate = false;
                 }
             });
@@ -476,9 +449,7 @@ impl PartyUi {
 fn ping_button(ui: &mut Ui, peer: &PartyPeer) -> bool {
     let mut button = Button::new(glyph("target")).small();
     let language = lang(ui);
-    let mut hint = language
-        .pick("Ping this agent", "Проверить связь с агентом")
-        .to_owned();
+    let mut hint = language.text("Ping this agent").to_owned();
     let mut pending = false;
     if let Some(probe) = &peer.probe {
         match (
@@ -491,15 +462,15 @@ fn ping_button(ui: &mut Ui, peer: &PartyPeer) -> bool {
                 button = Button::new(RichText::new("!").color(AMBER)).small();
                 hint = format!(
                     "{} · {}",
-                    language.pick("No reply", "Нет ответа"),
+                    language.text("No reply"),
                     diagnostic(language, error)
                 );
             }
             (None, Some(at), Some(version), Some(rtt)) => {
                 hint = format!(
                     "{} · dk2b {version} · {rtt} {}",
-                    language.pick("Last reply", "Последний ответ"),
-                    language.pick("ms", "мс")
+                    language.text("Last reply"),
+                    language.text("ms")
                 );
                 let elapsed = now_ms().saturating_sub(at);
                 if (0..2500).contains(&elapsed) {
@@ -513,9 +484,7 @@ fn ping_button(ui: &mut Ui, peer: &PartyPeer) -> bool {
             (None, None, _, _) => {
                 pending = true;
                 button = Button::new(glyph("hourglass")).small();
-                hint = language
-                    .pick("Waiting for reply…", "Ожидание ответа…")
-                    .into();
+                hint = language.text("Waiting for reply…").into();
             }
             _ => {}
         }
@@ -525,7 +494,7 @@ fn ping_button(ui: &mut Ui, peer: &PartyPeer) -> bool {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
             !pending,
-            format!("{} {}", language.pick("Ping", "Пинг"), peer_name(peer)),
+            format!("{} {}", language.text("Ping"), peer_name(peer)),
         )
     });
     if peer.probe.is_some() && response.contains_pointer() {
@@ -554,9 +523,9 @@ fn peer_row(ui: &mut Ui, icons: &mut Icons, peer: &PartyPeer, actions: impl FnOn
                 peer.online,
             );
             let status = if peer.online {
-                language.pick("Connected", "На связи")
+                language.text("Connected")
             } else {
-                language.pick("Offline", "Не в сети")
+                language.text("Offline")
             };
             response.on_hover_text(status);
             let width = (ui.available_width() - 163.).max(30.);

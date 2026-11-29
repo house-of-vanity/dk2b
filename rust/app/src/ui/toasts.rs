@@ -20,7 +20,7 @@ enum Kind {
 #[derive(PartialEq, Hash)]
 enum Message {
     Diagnostic(String),
-    Localized(&'static str, &'static str),
+    Localized(&'static str),
 }
 
 struct Toast {
@@ -43,8 +43,8 @@ impl Toasts {
     pub(super) fn error(&mut self, text: String) {
         self.add(Kind::Error, Message::Diagnostic(text), Instant::now());
     }
-    pub(super) fn success(&mut self, en: &'static str, ru: &'static str) {
-        self.add(Kind::Success, Message::Localized(en, ru), Instant::now());
+    pub(super) fn success(&mut self, en: &'static str) {
+        self.add(Kind::Success, Message::Localized(en), Instant::now());
     }
     fn expire(&mut self, now: Instant) {
         self.active
@@ -95,7 +95,7 @@ impl Toasts {
         let language = i18n::current(ctx);
         let width = (ctx.content_rect().width() - 32.).clamp(80., 326.);
         let mut dismiss = None;
-        egui::Area::new(egui::Id::new("desktop_notifications"))
+        egui::Area::new(egui::Id::new(("desktop_notifications", ctx.viewport_id())))
             .order(egui::Order::Foreground)
             .movable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, [-12., -54.])
@@ -109,7 +109,7 @@ impl Toasts {
                     };
                     let text = match &toast.message {
                         Message::Diagnostic(msg) => diagnostic(language, msg),
-                        Message::Localized(en, ru) => language.pick(*en, *ru).to_owned(),
+                        Message::Localized(en) => language.text(*en).to_owned(),
                     };
                     egui::Frame::popup(ui.style())
                         .inner_margin(8)
@@ -122,7 +122,7 @@ impl Toasts {
                                     |ui| {
                                         if ui
                                             .small_button(glyph("x"))
-                                            .on_hover_text(language.pick("Dismiss", "Закрыть"))
+                                            .on_hover_text(language.text("Dismiss"))
                                             .clicked()
                                         {
                                             dismiss = Some(i);

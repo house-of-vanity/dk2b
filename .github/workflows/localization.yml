@@ -1,0 +1,22 @@
+name: Check localization
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  catalogs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check catalog completeness and template parameters
+        run: cargo test --locked -p dk2b-locales
+      - name: Check registered UI strings
+        run: node scripts/check-localization.mjs

@@ -309,6 +309,7 @@ impl Matchup {
             } else {
                 let mut optional = picks.remove(i);
                 (optional.reason, optional.reason_ru) = source.reason(&optional.item, true);
+                optional.reasons = source.reasons(&optional.item, true);
                 picks.push(optional);
             }
         }
@@ -354,6 +355,7 @@ impl Matchup {
                 cost,
                 reason,
                 reason_ru,
+                reasons: threat.reasons(id, false),
             },
         );
         // If the model itself also listed multiple counter-items, leave room
@@ -390,69 +392,55 @@ fn counter_candidates(kind: Mechanic, purpose: BuildPurpose) -> &'static [&'stat
 }
 
 impl Threat {
+    fn reasons(&self, counter: &str, optional: bool) -> std::collections::BTreeMap<String, String> {
+        dk2b_locales::LOCALES
+            .iter()
+            .map(|locale| {
+                (
+                    locale.code.into(),
+                    self.reason_for(locale.language(), counter, optional),
+                )
+            })
+            .collect()
+    }
     fn reason(&self, counter: &str, optional: bool) -> (String, String) {
+        (
+            self.reason_for(crate::i18n::Language::English, counter, optional),
+            self.reason_for(crate::i18n::Language::Russian, counter, optional),
+        )
+    }
+    fn reason_for(&self, language: crate::i18n::Language, counter: &str, optional: bool) -> String {
         let hero = hero_name(&self.hero);
-        let (mechanic, ru) = match self.mechanic {
-            Mechanic::Evasion => ("evasion", "уклонения"),
-            Mechanic::Invisibility => ("invisibility", "невидимости"),
-            Mechanic::Ethereal => ("ethereal protection", "защиты от атак"),
-            Mechanic::Mobility => ("escape", "побега"),
-        };
         if optional && let Some((k, d)) = self.observed_kd {
-            return (
-                format!("Situational against {hero}’s {mechanic} at their observed {k}/{d} K/D."),
-                format!("По ситуации против {ru} {hero}. У героя {k}/{d} по убийствам и смертям."),
+            let mechanic = language.text(match self.mechanic {
+                Mechanic::Evasion => "mechanic.evasion",
+                Mechanic::Invisibility => "mechanic.invisibility",
+                Mechanic::Ethereal => "mechanic.ethereal",
+                Mechanic::Mobility => "mechanic.escape",
+            });
+            return language.format(
+                "Situational against {0}’s {1} at their observed {2}/{3} K/D.",
+                &[hero, mechanic.into(), k.to_string(), d.to_string()],
             );
         }
-        let src = self.source;
-        if self.observed_item {
-            return match counter {
-                MKB => (
-                    format!("{hero} was seen with {src}. Pierce can bypass its evasion."),
-                    format!("У {hero} замечен {src}. Атаки смогут игнорировать уклонение."),
-                ),
-                NULLIFIER => (
-                    format!("{hero} was seen with {src}. Dispel its ethereal protection."),
-                    format!("У {hero} замечен {src}. Развеивает его защиту от атак."),
-                ),
-                HEX => (
-                    format!("{src} was seen on {hero}. Hex them before they use it."),
-                    format!("У {hero} замечен {src}. Примените хекс до прыжка."),
-                ),
-                SENTRY => (
-                    format!("{src} was seen on {hero}. Set detection where you will fight."),
-                    format!("У {hero} замечен {src}. Поставьте вард там, где ждёте драку."),
-                ),
-                _ => (
-                    format!("{src} was seen on {hero}. Reveal them nearby if they turn invisible."),
-                    format!(
-                        "У {hero} замечен {src}. Раскроет героя рядом, если он уйдёт в невидимость."
-                    ),
-                ),
-            };
-        }
-        match counter {
-            MKB => (
-                format!("{hero} can evade attacks with {src}. Pierce helps your attacks connect."),
-                format!("{src} даёт {hero} уклонение. Атаки получат шанс его игнорировать."),
-            ),
-            NULLIFIER => (
-                format!("Dispel {hero}’s {src} to make them vulnerable to attacks."),
-                format!("Развеивает {src}, чтобы по {hero} снова проходили атаки."),
-            ),
-            HEX => (
-                format!("Hex {hero} before they can escape with {src}."),
-                format!("Примените хекс к {hero}, пока герой не ушёл с помощью {src}."),
-            ),
-            SENTRY => (
-                format!("{hero} can go invisible. Set detection where your team will fight."),
-                format!("{hero} может уйти в невидимость. Поставьте вард в зоне драки."),
-            ),
-            _ => (
-                format!("{hero} can turn invisible with {src}. Reveal them nearby."),
-                format!("{hero} может уйти в невидимость с {src}. Раскроет героя рядом."),
-            ),
-        }
+        let key = if self.observed_item {
+            match counter {
+                MKB => "{0} was seen with {1}. Pierce can bypass its evasion.",
+                NULLIFIER => "{0} was seen with {1}. Dispel its ethereal protection.",
+                HEX => "{1} was seen on {0}. Hex them before they use it.",
+                SENTRY => "{1} was seen on {0}. Set detection where you will fight.",
+                _ => "{1} was seen on {0}. Reveal them nearby if they turn invisible.",
+            }
+        } else {
+            match counter {
+                MKB => "{0} can evade attacks with {1}. Pierce helps your attacks connect.",
+                NULLIFIER => "Dispel {0}’s {1} to make them vulnerable to attacks.",
+                HEX => "Hex {0} before they can escape with {1}.",
+                SENTRY => "{0} can go invisible. Set detection where your team will fight.",
+                _ => "{0} can turn invisible with {1}. Reveal them nearby.",
+            }
+        };
+        language.format(key, &[hero, self.source.into()])
     }
 }
 
@@ -559,6 +547,7 @@ mod tests {
                 item: id.to_string(),
                 reason: "More damage.".into(),
                 reason_ru: "Больше урона.".into(),
+                reasons: Default::default(),
                 cost: 100,
             })
             .collect()

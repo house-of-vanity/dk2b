@@ -105,14 +105,14 @@ pub fn header(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, i
         );
         if ui
             .small_button("◀")
-            .on_hover_text(lang.t("Previous packet", "Предыдущий снимок"))
+            .on_hover_text(lang.text("Previous packet"))
             .clicked()
         {
             review.step(-1);
         }
         if ui
             .small_button("▶")
-            .on_hover_text(lang.t("Next packet", "Следующий снимок"))
+            .on_hover_text(lang.text("Next packet"))
             .clicked()
         {
             review.step(1);
@@ -120,7 +120,7 @@ pub fn header(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, i
         if ui
             .small_button(format!(
                 "{}   {}",
-                lang.t("Report moment", "Момент отчёта"),
+                lang.text("Report moment"),
                 clock_text(
                     review
                         .report
@@ -149,9 +149,9 @@ pub fn header(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, i
     ui.small(
         RichText::new(format!(
             "{} #{}   ·   {} {}",
-            lang.t("Packet", "Снимок"),
+            lang.text("Packet"),
             review.packet().id,
-            lang.t("captured at", "записан в"),
+            lang.text("captured at"),
             clock_text(review.packet().clock)
         ))
         .color(MUTED),
@@ -162,7 +162,7 @@ fn metrics(ui: &mut Ui, raw: &Value, lang: Lang) {
     let hero = &raw["hero"];
     let player = &raw["player"];
     let metrics = [
-        (lang.t("Level", "Уровень"), fallback(&hero["level"])),
+        (lang.text("Level"), fallback(&hero["level"])),
         (
             "HP",
             format!(
@@ -188,7 +188,7 @@ fn metrics(ui: &mut Ui, raw: &Value, lang: Lang) {
                 fallback(&player["assists"])
             ),
         ),
-        (lang.t("Gold", "Золото"), fallback(&player["gold"])),
+        (lang.text("Gold"), fallback(&player["gold"])),
         ("GPM", fallback(&player["gpm"])),
         ("XPM", fallback(&player["xpm"])),
     ];
@@ -241,9 +241,9 @@ fn slots(ui: &mut Ui, raw: &Value, icons: &mut Icons, inbox: &Inbox, kind: &str,
     }
     ui.small(
         RichText::new(if is_spell {
-            lang.t("Abilities", "Способности")
+            lang.text("Abilities")
         } else {
-            lang.t("Inventory", "Инвентарь")
+            lang.text("Inventory")
         })
         .color(MUTED),
     );
@@ -255,7 +255,7 @@ fn slots(ui: &mut Ui, raw: &Value, icons: &mut Icons, inbox: &Inbox, kind: &str,
                 format!(
                     "{}  ·  {} {}  ·  CD {}",
                     title,
-                    lang.t("Level", "Уровень"),
+                    lang.text("Level"),
                     fallback(&slot["level"]),
                     fallback(&slot["cooldown"])
                 )
@@ -279,15 +279,12 @@ fn slots(ui: &mut Ui, raw: &Value, icons: &mut Icons, inbox: &Inbox, kind: &str,
 }
 
 fn shop(ui: &mut Ui, review: &Review, lang: Lang, icons: &mut Icons, inbox: &Inbox) {
-    ui.label(RichText::new(lang.t("Recorded recommendations", "Записанные рекомендации")).strong());
+    ui.label(RichText::new(lang.text("Recorded recommendations")).strong());
     let Some(plan) = review
         .report
         .plan_at(review.cursor.packet_id, review.clock())
     else {
-        ui.weak(lang.t(
-            "No recommendation recorded at this moment",
-            "В этот момент рекомендаций не записано",
-        ));
+        ui.weak(lang.text("No recommendation recorded at this moment"));
         return;
     };
     let active = plan["selected_intent"].as_str().unwrap_or("");
@@ -296,7 +293,7 @@ fn shop(ui: &mut Ui, review: &Review, lang: Lang, icons: &mut Icons, inbox: &Inb
         .into_iter()
         .flatten()
         .find(|i| i["id"].as_str() == Some(active));
-    let localized = if lang == Lang::Ru {
+    let localized = if lang == Lang::Russian {
         "label_ru"
     } else {
         "label"
@@ -321,13 +318,15 @@ fn shop(ui: &mut Ui, review: &Review, lang: Lang, icons: &mut Icons, inbox: &Inb
             icons.draw(ui, inbox, "items", name, vec2(37., 28.), &title);
             ui.vertical(|ui| {
                 ui.strong(title);
-                let key = if lang == Lang::Ru {
+                let key = if lang == Lang::Russian {
                     "reason_ru"
                 } else {
                     "reason"
                 };
-                if let Some(reason) = p[key]
+                if let Some(reason) = p["reasons"][lang.code()]
                     .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or(p[key].as_str())
                     .filter(|s| !s.is_empty())
                     .or(p["reason"].as_str())
                 {
@@ -337,7 +336,7 @@ fn shop(ui: &mut Ui, review: &Review, lang: Lang, icons: &mut Icons, inbox: &Inb
         });
     }
     if let Some(e) = plan["error"].as_str() {
-        ui.weak(e);
+        ui.weak(dk2b_locales::diagnostic(lang, e));
     }
 }
 
@@ -350,7 +349,7 @@ pub fn snapshot(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons,
             ui.separator();
             let Some((raw, peers)) = &review.frame else {
                 if !review.failed_frame {
-                    skeleton(ui, lang.t("Loading snapshot…", "Загрузка снимка…"), 3);
+                    skeleton(ui, lang.text("Loading snapshot…"), 3);
                 }
                 return;
             };
@@ -359,7 +358,7 @@ pub fn snapshot(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons,
             slots(ui, raw, icons, inbox, "items", lang);
             if !peers.is_empty() {
                 ui.separator();
-                ui.strong(lang.t("Party", "Группа"));
+                ui.strong(lang.text("Party"));
                 for p in peers {
                     ui.horizontal_wrapped(|ui| {
                         let key = p.state["hero"]["name"]
@@ -372,31 +371,26 @@ pub fn snapshot(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons,
                         ui.weak(hero);
                         ui.small(clock_text(Some(p.observed_clock)));
                         if p.stale {
-                            ui.weak(lang.t("Last seen", "Устаревшие данные"));
+                            ui.weak(lang.text("Last seen"));
                         }
                     });
                     slots(ui, &p.state, icons, inbox, "abilities", lang);
                 }
             }
             ui.separator();
-            ui.collapsing(
-                lang.t("Raw snapshot", "Исходный снимок"),
-                |ui| {
-                    let text = review.formatted.get_or_insert_with(|| {
-                        serde_json::to_string_pretty(raw).unwrap_or_default()
-                    });
-                    ui.add(
-                        egui::Label::new(RichText::new(text.as_str()).monospace().size(12.)).wrap(),
-                    );
-                },
-            );
+            ui.collapsing(lang.text("Raw snapshot"), |ui| {
+                let text = review
+                    .formatted
+                    .get_or_insert_with(|| serde_json::to_string_pretty(raw).unwrap_or_default());
+                ui.add(egui::Label::new(RichText::new(text.as_str()).monospace().size(12.)).wrap());
+            });
         });
 }
 
 pub fn player_chat(ui: &mut Ui, review: &Review, lang: Lang, icons: &mut Icons, inbox: &Inbox) {
     let turns = review.report.chat.as_deref().unwrap_or_default();
     if turns.is_empty() {
-        ui.weak(lang.t("No messages in this match", "В этом матче переписка пуста"));
+        ui.weak(lang.text("No messages in this match"));
     }
     ScrollArea::vertical()
         .id_salt(("player_chat", &review.report.id))
@@ -427,11 +421,11 @@ pub fn analyst_chat(
             let text = ui.add(
                 egui::TextEdit::singleline(draft)
                     .desired_width(w)
-                    .hint_text(lang.t("Ask about this moment…", "Спросить об этом моменте…")),
+                    .hint_text(lang.text("Ask about this moment…")),
             );
             let enabled = !sending && !draft.trim().is_empty();
             send = ui
-                .add_enabled(enabled, egui::Button::new(lang.t("Send", "Отправить")))
+                .add_enabled(enabled, egui::Button::new(lang.text("Send")))
                 .clicked()
                 || (enabled && text.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         });
@@ -452,7 +446,7 @@ pub fn analyst_chat(
                             text(ui, &m.answer, icons, inbox, lang);
                         }
                         if let Some(e) = &m.error {
-                            ui.colored_label(Color32::LIGHT_RED, e);
+                            ui.colored_label(Color32::LIGHT_RED, dk2b_locales::diagnostic(lang, e));
                         }
                         if m.answer.is_empty() && m.error.is_none() && m.pending() {
                             ui.spinner();

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+dk2b-locales = { path = "../locales" }
 anyhow = "1"
 axum = { version="0.8", features=["json"] }
 blake3 = "1"

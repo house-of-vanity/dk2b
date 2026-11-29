@@ -14,8 +14,7 @@ pub(super) fn optional_purpose<'de, D: serde::Deserializer<'de>>(
 // The planner, durable IDs and both presentations share the same vocabulary.
 // Adding a goal requires its icon and both user-facing translations.
 macro_rules! build_purposes {
-    ($($variant:ident ($key:literal, $icon:literal, $en:literal, $ru:literal,
-                       $detail_en:literal, $detail_ru:literal)),+ $(,)?) => {
+    ($($variant:ident ($key:literal, $icon:literal, $en:literal, $detail_en:literal)),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
         pub enum BuildPurpose {
             $(#[serde(rename = $key)] $variant),+
@@ -25,38 +24,38 @@ macro_rules! build_purposes {
             pub fn key(self) -> &'static str { match self { $(Self::$variant => $key),+ } }
             pub fn icon(self) -> &'static str { match self { $(Self::$variant => $icon),+ } }
             pub fn label(self, language: Language) -> &'static str {
-                match self { $(Self::$variant => language.pick($en, $ru)),+ }
+                match self { $(Self::$variant => language.text($en)),+ }
             }
             pub fn description(self, language: Language) -> &'static str {
-                match self { $(Self::$variant => language.pick($detail_en, $detail_ru)),+ }
+                match self { $(Self::$variant => language.text($detail_en)),+ }
             }
         }
     };
 }
 
 build_purposes! {
-    Farm("farm", "coins", "Faster farm", "Ускорить фарм",
-        "Clear creep waves and camps faster.", "Быстрее зачищать волны крипов и лесные лагеря."),
-    AttackDamage("attack_damage", "sword", "Attack damage", "Урон с руки",
-        "Deal more damage to heroes with regular attacks.", "Наносить больше урона героям обычными атаками."),
-    SpellDamage("spell_damage", "fire", "Spell damage", "Урон заклинаний",
-        "Deal more damage with your spells in fights.", "Усилить урон своих заклинаний в драке."),
-    Pickoff("pickoff", "crosshair", "Pick off heroes", "Ловить по одному",
-        "Reach an isolated enemy and finish them before help arrives.", "Добраться до одиночной цели и убить её до подхода помощи."),
-    Survive("survive", "shield", "Stay alive", "Выживаемость",
-        "Survive enemy focus and stay in the fight.", "Пережить фокус противника и продолжить драку."),
-    SaveAllies("save_allies", "heart", "Save allies", "Спасать союзников",
-        "Keep a focused teammate alive or help them escape.", "Спасти союзника под фокусом или помочь ему отойти."),
-    Mobility("mobility", "person-simple-run", "Reposition", "Смена позиции",
-        "Get to a better position or escape pursuit.", "Занять выгодную позицию или уйти от погони."),
-    Initiate("initiate", "lightning", "Start fights", "Начинать драку",
-        "Reach a target first so your team can follow up.", "Первым добраться до цели, чтобы команда успела атаковать."),
-    Control("control", "hand", "Disable enemies", "Контроль",
-        "Stop enemies from escaping, attacking or casting.", "Помешать врагам уйти, атаковать или применить способность."),
-    Push("push", "castle-turret", "Take towers", "Сносить башни",
-        "Pressure towers and turn a won fight into an objective.", "Давить на башни и сносить их после удачной драки."),
-    ProtectChannel("protect_channel", "hourglass", "Protect channels", "Защитить каст",
-        "Keep enemies from interrupting a channeled spell.", "Дать произнести поддерживаемое заклинание до конца."),
+    Farm("farm", "coins", "Faster farm",
+        "Clear creep waves and camps faster."),
+    AttackDamage("attack_damage", "sword", "Attack damage",
+        "Deal more damage to heroes with regular attacks."),
+    SpellDamage("spell_damage", "fire", "Spell damage",
+        "Deal more damage with your spells in fights."),
+    Pickoff("pickoff", "crosshair", "Pick off heroes",
+        "Reach an isolated enemy and finish them before help arrives."),
+    Survive("survive", "shield", "Stay alive",
+        "Survive enemy focus and stay in the fight."),
+    SaveAllies("save_allies", "heart", "Save allies",
+        "Keep a focused teammate alive or help them escape."),
+    Mobility("mobility", "person-simple-run", "Reposition",
+        "Get to a better position or escape pursuit."),
+    Initiate("initiate", "lightning", "Start fights",
+        "Reach a target first so your team can follow up."),
+    Control("control", "hand", "Disable enemies",
+        "Stop enemies from escaping, attacking or casting."),
+    Push("push", "castle-turret", "Take towers",
+        "Pressure towers and turn a won fight into an objective."),
+    ProtectChannel("protect_channel", "hourglass", "Protect channels",
+        "Keep enemies from interrupting a channeled spell."),
 }
 
 #[cfg(test)]

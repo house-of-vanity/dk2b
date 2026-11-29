@@ -342,11 +342,8 @@ impl AiService {
         let catalog =
             tokio::task::spawn_blocking(move || crate::entities::Catalog::load(&directory)).await?;
         let knowledge = crate::knowledge::retrieval(&request.question, &context, &catalog);
-        let reply_language = language.pick("English", "Russian");
-        let call_example = language.pick(
-            "For two valid choices, sound like this: ‘[item] to [specific play], or [alternative] if [different threat].’",
-            "Две уместные покупки можно назвать так: «[предмет] — чтобы [конкретное действие], или [альтернатива] — если [другая угроза]».",
-        );
+        let reply_language = language.ai_name();
+        let call_example = language.text("For two valid choices, sound like this: ‘[item] to [specific play], or [alternative] if [different threat].’");
         let live = request.history_end_packet_id.is_none()
             && context["age_at_question_ms"]
                 .as_i64()

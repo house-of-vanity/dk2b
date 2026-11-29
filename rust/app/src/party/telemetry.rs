@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 const SOURCE_TTL: Duration = Duration::from_millis(crate::team_state::STALE_AFTER_MS as u64);
+const PEER_TTL: Duration = Duration::from_secs(10);
 const HEARTBEAT: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Debug)]
@@ -210,7 +211,7 @@ impl TeamSync {
             if peer
                 .received
                 .as_ref()
-                .is_some_and(|(_, _, at)| at.elapsed() >= SOURCE_TTL)
+                .is_some_and(|(_, _, at)| at.elapsed() >= PEER_TTL)
             {
                 peer.invalidate(id, &mut self.pending);
             }
@@ -500,7 +501,7 @@ mod tests {
             .received
             .as_mut()
             .unwrap()
-            .2 = Instant::now() - SOURCE_TTL;
+            .2 = Instant::now() - PEER_TTL;
         assert!(!sync.expire());
         assert!(sync.pending.pop_front().unwrap().state.is_none());
         assert!(matches!(

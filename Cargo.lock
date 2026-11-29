@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b"
-version = "0.1.0"
+version = "0.1.0-rc1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1085,6 +1085,7 @@ dependencies = [
  "directories",
  "dk2b-ai-provider",
  "dk2b-dota-assets",
+ "dk2b-locales",
  "dk2b-report-types",
  "dk2b-report-wire",
  "eframe",
@@ -1140,6 +1141,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dk2b-locales"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dk2b-report-types"
 version = "0.1.0"
 dependencies = [
@@ -1171,6 +1180,7 @@ dependencies = [
  "blake3",
  "dk2b-ai-provider",
  "dk2b-dota-assets",
+ "dk2b-locales",
  "dk2b-report-types",
  "dk2b-report-wire",
  "flate2",
@@ -1190,6 +1200,7 @@ dependencies = [
 name = "dk2b-reports-web"
 version = "0.1.0"
 dependencies = [
+ "dk2b-locales",
  "dk2b-report-types",
  "eframe",
  "egui",

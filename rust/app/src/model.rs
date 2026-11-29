@@ -253,7 +253,49 @@ pub struct PurchaseOption {
     pub reason: String,
     #[serde(default)]
     pub reason_ru: String,
+    #[serde(default)]
+    pub reasons: std::collections::BTreeMap<String, String>,
     pub cost: u64,
+}
+
+impl PurchaseOption {
+    pub fn reason_for(&self, language: crate::i18n::Language) -> &str {
+        if let Some(text) = self
+            .reasons
+            .get(language.code())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return text;
+        }
+        if language == crate::i18n::Language::Russian && !self.reason_ru.trim().is_empty() {
+            return &self.reason_ru;
+        }
+        language.text(&self.reason)
+    }
+}
+
+#[cfg(test)]
+mod localization_tests {
+    use super::*;
+    #[test]
+    fn legacy_purchase_remains_readable_and_new_reasons_use_registered_codes() {
+        let mut pick:PurchaseOption=serde_json::from_value(serde_json::json!({"item":"blink","reason":"Close the gap.","reason_ru":"Сократить дистанцию.","cost":2250})).unwrap();
+        assert_eq!(
+            pick.reason_for(crate::i18n::Language::Japanese),
+            "Close the gap."
+        );
+        pick.reasons.insert("ja".into(), "距離を詰める。".into());
+        let saved = serde_json::to_value(&pick).unwrap();
+        let restored: PurchaseOption = serde_json::from_value(saved).unwrap();
+        assert_eq!(
+            restored.reason_for(crate::i18n::Language::Japanese),
+            "距離を詰める。"
+        );
+        assert_eq!(
+            restored.reason_for(crate::i18n::Language::Russian),
+            "Сократить дистанцию."
+        );
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -47,7 +47,7 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
     ui.horizontal(|ui| {
         // An interactive child lets egui retain this tooltip while the pointer enters it.
         ui.add(egui::Label::new(icon("book-open")).sense(egui::Sense::click()))
-            .on_hover_text(tr(ui, "Cached reference data", "Локальный справочник"));
+            .on_hover_text(tr(ui, "Cached reference data"));
         if let Some(texture) = icons.get(ui.ctx(), &entity.kind, &entity.name) {
             ui.add(egui::Image::new(&texture).fit_to_exact_size(egui::vec2(45.0, 32.0)));
         }
@@ -55,7 +55,7 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
             .on_hover_text(&title);
     });
     let Some(d) = definition else {
-        ui.weak(tr(ui, "No cached data", "В справочнике пока нет данных"));
+        ui.weak(tr(ui, "No cached data"));
         return;
     };
     let card = card(entity, d, lang(ui));
@@ -67,12 +67,12 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
                     .color(GOLD)
                     .size(12.0),
             )
-            .on_hover_text(tr(ui, "Purchase cost", "Цена покупки"));
+            .on_hover_text(tr(ui, "Purchase cost"));
         } else {
             ui.weak(match entity.kind.as_str() {
-                "heroes" => tr(ui, "HERO", "ГЕРОЙ"),
-                "abilities" => tr(ui, "ABILITY", "СПОСОБНОСТЬ"),
-                _ => tr(ui, "ITEM", "ПРЕДМЕТ"),
+                "heroes" => tr(ui, "HERO"),
+                "abilities" => tr(ui, "ABILITY"),
+                _ => tr(ui, "ITEM"),
             });
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -134,11 +134,7 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
                         .color(BLUE)
                         .size(12.0),
                 )
-                .on_hover_text(tr(
-                    ui,
-                    "Mana cost by level",
-                    "Расход маны по уровням",
-                ));
+                .on_hover_text(tr(ui, "Mana cost by level"));
             }
             if !card.cooldown.is_empty() {
                 ui.label(
@@ -146,16 +142,12 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
                         "{} {} {}",
                         icon("timer"),
                         card.cooldown,
-                        tr(ui, "s", "с")
+                        tr(ui, "s")
                     ))
                     .color(MUTED)
                     .size(12.0),
                 )
-                .on_hover_text(tr(
-                    ui,
-                    "Cooldown by level",
-                    "Перезарядка по уровням",
-                ));
+                .on_hover_text(tr(ui, "Cooldown by level"));
             }
         });
     }
@@ -254,7 +246,7 @@ fn card(entity: &Entity, d: &Value, language: Language) -> Card {
                     value: if gain.is_empty() {
                         base
                     } else {
-                        format!("{base} +{gain}/{}", language.pick("lvl", "ур."))
+                        format!("{base} +{gain}/{}", language.text("lvl"))
                     },
                     glyph,
                 });
@@ -398,7 +390,7 @@ fn card(entity: &Entity, d: &Value, language: Language) -> Card {
                     v.push('%');
                 }
                 if is_time(key) && !v.ends_with('s') {
-                    v.push_str(language.pick(" s", " с"));
+                    v.push_str(language.text(" s"));
                 }
                 c.stats.push(Stat {
                     label: terms::stat(language, entity, &label, key),

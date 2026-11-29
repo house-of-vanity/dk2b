@@ -47,24 +47,6 @@ impl MiniState {
             _ => Self::Unconfirmed,
         }
     }
-
-    fn background(&self, painter: &egui::Painter, rect: Rect) {
-        let (left, right) = match self {
-            Self::Ready => ([47, 145, 98, 100], [104, 141, 120, 40]),
-            Self::Waiting => ([176, 137, 49, 100], [154, 145, 112, 40]),
-            Self::Dead(_) => ([171, 60, 65, 126], [170, 142, 145, 54]),
-            Self::Unconfirmed => return,
-        };
-        let tint = |[r, g, b, a]: [u8; 4]| Color32::from_rgba_unmultiplied(r, g, b, a);
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(rect.left_top(), tint(left));
-        mesh.colored_vertex(rect.right_top(), tint(right));
-        mesh.colored_vertex(rect.right_bottom(), tint(right));
-        mesh.colored_vertex(rect.left_bottom(), tint(left));
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        painter.add(mesh);
-    }
 }
 
 struct Row<'a> {
@@ -113,44 +95,25 @@ impl<'a> Row<'a> {
 
     fn status(&self, language: Language) -> (String, Color32, &'static str) {
         if self.stale {
-            return (
-                "—".into(),
-                MUTED,
-                language.pick("Stale data", "Данные устарели"),
-            );
+            return ("—".into(), MUTED, language.text("Stale data"));
         }
         let (value, color, hint) = match &self.timing.timer {
-            Timer::Ready => (
-                "0".to_owned(),
-                Color32::WHITE,
-                language.pick("Ready", "Готово"),
-            ),
+            Timer::Ready => ("0".to_owned(), Color32::WHITE, language.text("Ready")),
             Timer::Wait {
                 seconds,
                 mana_limited,
             } if *mana_limited => (
                 seconds.to_string(),
                 MANA_TIMER,
-                language.pick("Waiting for mana", "Восстанавливается мана"),
+                language.text("Waiting for mana"),
             ),
             Timer::Wait { seconds, .. } => (
                 seconds.to_string(),
                 Color32::WHITE,
-                language.pick("Waiting for cooldowns", "Перезарядка способностей"),
+                language.text("Waiting for cooldowns"),
             ),
-            Timer::Dead => (
-                "—".into(),
-                MUTED,
-                language.pick("Hero is dead", "Герой мёртв"),
-            ),
-            Timer::NoActiveSpells => (
-                "—".into(),
-                MUTED,
-                language.pick(
-                    "No learned active spells",
-                    "Нет изученных активных способностей",
-                ),
-            ),
+            Timer::Dead => ("—".into(), MUTED, language.text("Hero is dead")),
+            Timer::NoActiveSpells => ("—".into(), MUTED, language.text("No learned active spells")),
             Timer::Unknown(reason) => ("—".into(), MUTED, reason.text(language)),
         };
         (value, color, hint)
@@ -163,6 +126,7 @@ fn rows<'a>(
     knowledge: &ChatText,
     cursor: Option<f64>,
     language: Language,
+    include_stale: bool,
 ) -> Vec<Row<'a>> {
     let observed = raw.pointer("/map/clock_time").and_then(Value::as_f64);
     let clock = cursor.or(observed);
@@ -171,7 +135,7 @@ fn rows<'a>(
         .map_or(0., |(now, seen)| (now - seen).max(0.));
     let local = raw["hero"]["name"].as_str().map(|_| Row {
         nickname: if snapshot.party.nickname.is_empty() {
-            language.pick("You", "Вы")
+            language.text("You")
         } else {
             &snapshot.party.nickname
         },
@@ -184,9 +148,15 @@ fn rows<'a>(
         stale: age > 25.,
         timing: spell_timing::project(raw, knowledge, snapshot.metrics.mana_regen, age),
     });
+    let mut peers: Vec<_> = snapshot
+        .teammates
+        .iter()
+        .filter(|m| include_stale || !m.stale)
+        .collect();
+    peers.sort_by(|a, b| a.endpoint_id.cmp(&b.endpoint_id));
     local
         .into_iter()
-        .chain(snapshot.teammates.iter().map(|member| {
+        .chain(peers.into_iter().take(4).map(|member| {
             let avatar = snapshot
                 .party
                 .members
@@ -212,13 +182,13 @@ pub(super) fn show(
     knowledge: &ChatText,
     cursor: Option<f64>,
 ) {
-    let rows = rows(snapshot, raw, knowledge, cursor, lang(ui));
+    let rows = rows(snapshot, raw, knowledge, cursor, lang(ui), cursor.is_some());
     if rows.is_empty() {
         return;
     }
     ui.separator();
     ui.horizontal(|ui| {
-        section(ui, tr(ui, "Fight readiness", "Готовность к бою"));
+        section(ui, tr(ui, "Fight readiness"));
         let nearby: Vec<_> = rows
             .iter()
             .filter(|r| {
@@ -238,15 +208,16 @@ pub(super) fn show(
                     .size(12.)
                     .color(MUTED),
             )
-            .on_hover_text(tr(
-                ui,
-                "Players ready on your lane or within 2,000 units",
-                "Готовность игроков на вашей линии или в радиусе 2000",
-            ));
+            .on_hover_text(tr(ui, "Players ready on your lane or within 2,000 units"));
         }
     });
     for row in &rows {
-        draw_row(ui, row, icons, knowledge, false);
+        ui.push_id(
+            row.raw["player"]["steamid"]
+                .as_str()
+                .unwrap_or(row.nickname),
+            |ui| draw_row(ui, row, icons, knowledge, false),
+        );
     }
 }
 
@@ -262,7 +233,7 @@ pub(crate) fn show_compact(
         snapshot.health.last_received,
         crate::model::now_ms(),
     );
-    for mut row in rows(snapshot, raw, knowledge, clock, lang(ui)) {
+    for mut row in rows(snapshot, raw, knowledge, clock, lang(ui), false) {
         if row.range.is_none() && stale {
             row.stale = true;
         }
@@ -357,10 +328,10 @@ fn player_hint(
     }
     if let Some(range) = row.range {
         ui.small(match range {
-            GroupRange::SameLane => language.pick("Same lane", "На вашей линии"),
-            GroupRange::Nearby => language.pick("Nearby", "Рядом"),
-            GroupRange::Distant => language.pick("Distant", "Далеко"),
-            GroupRange::Unknown => language.pick("Position unknown", "Позиция неизвестна"),
+            GroupRange::SameLane => language.text("Same lane"),
+            GroupRange::Nearby => language.text("Nearby"),
+            GroupRange::Distant => language.text("Distant"),
+            GroupRange::Unknown => language.text("Position unknown"),
         });
     }
     if !row.stale {
@@ -372,20 +343,12 @@ fn player_hint(
             }
         });
         for (field, label, rate) in [
-            (
-                "health",
-                language.pick("Health", "Здоровье"),
-                row.metrics.hp_regen,
-            ),
-            (
-                "mana",
-                language.pick("Mana", "Мана"),
-                row.metrics.mana_regen,
-            ),
+            ("health", language.text("Health"), row.metrics.hp_regen),
+            ("mana", language.text("Mana"), row.metrics.mana_regen),
         ] {
             if let Some(n) = row.raw["hero"][field].as_f64() {
                 ui.small(match rate {
-                    Some(r) => format!("{label} · {n:.0} (+{r:.1}/{})", language.pick("s", "с")),
+                    Some(r) => format!("{label} · {n:.0} (+{r:.1}/{})", language.text("s")),
                     None => format!("{label} · {n:.0}"),
                 });
             }
@@ -412,6 +375,73 @@ fn player_hint(
     }
 }
 
+fn teleport(raw: &Value) -> Option<(&str, &Value)> {
+    let items = raw["items"].as_object()?;
+    let scroll = items.values().find(|v| v["name"] == "item_tpscroll");
+    let boots = ["travel_boots_2", "travel_boots"].into_iter().find(|name| {
+        (0..6).any(|i| {
+            raw["items"][format!("slot{i}")]["name"].as_str() == Some(&format!("item_{name}"))
+        })
+    });
+    // Modern Travel Boots modify the TP scroll. Use its observed cooldown;
+    // boots' zero cooldown alone must never imply teleport availability.
+    Some((boots.unwrap_or("tpscroll"), scroll?))
+}
+
+fn draw_teleport(
+    ui: &mut Ui,
+    row: &Row<'_>,
+    rect: Rect,
+    id: egui::Id,
+    icons: &mut Icons,
+    knowledge: &ChatText,
+) {
+    let boots = ["travel_boots_2", "travel_boots"].into_iter().find(|name| {
+        (0..6).any(|i| {
+            row.raw["items"][format!("slot{i}")]["name"].as_str() == Some(&format!("item_{name}"))
+        })
+    });
+    let observed = teleport(row.raw);
+    let name = boots
+        .or(observed.map(|(name, _)| name))
+        .unwrap_or("tpscroll");
+    let state = if row.stale {
+        readiness::State::Unknown
+    } else if let Some((_, item)) = observed {
+        let mut item = item.clone();
+        if let Some(cd) = item["cooldown"].as_f64() {
+            item["cooldown"] = serde_json::json!((cd - row.elapsed).max(0.));
+        }
+        readiness::state("items", &item, &row.raw["hero"], None)
+    } else {
+        readiness::State::Unknown
+    };
+    image(
+        ui,
+        rect,
+        icons
+            .get(ui.ctx(), "items", name)
+            .map(|t| (t, if row.stale { MUTED } else { Color32::WHITE })),
+        "sign-out",
+    );
+    let label = match state {
+        readiness::State::Cooldown(s) => super::layout::clock(s),
+        readiness::State::Ready => "✓".into(),
+        _ => "—".into(),
+    };
+    ui.painter().rect_filled(
+        Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 11.), rect.max),
+        1.,
+        Color32::from_black_alpha(190),
+    );
+    super::layout::numeric(ui, rect, &label, 10., Color32::WHITE);
+    ui.interact(rect, id, Sense::hover()).on_hover_text(format!(
+        "{} · {}",
+        display_name(knowledge, "items", name, name),
+        state.text(lang(ui))
+    ));
+}
+
 fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText, compact: bool) {
     let language = lang(ui);
     let mini = compact.then(|| MiniState::from_row(row));
@@ -424,16 +454,16 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
                 .respawn_seconds
                 .map_or_else(|| "—".into(), |s| s.to_string()),
             Color32::WHITE,
-            language.pick("Time to respawn", "До возрождения"),
+            language.text("Time to respawn"),
         ),
         _ if unconfirmed_life && !row.stale => (
             "—".into(),
             MUTED,
-            language.pick("Awaiting a fresh observation", "Ожидается новый снимок"),
+            language.text("Awaiting a fresh observation"),
         ),
         _ => row.status(language),
     };
-    let (height, max_icon, avatar_side, font) = if compact {
+    let (height, max_icon, avatar_side, _font) = if compact {
         (24., 20., 18., 18.)
     } else {
         (36., 29., 24., 22.)
@@ -441,7 +471,7 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
     let width = ui.available_width().max(1.);
     let (bounds, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     if let Some(state) = &mini {
-        state.background(ui.painter(), bounds);
+        let _ = state;
     } else {
         ui.painter()
             .rect_filled(bounds, 4., Color32::from_white_alpha(8));
@@ -449,30 +479,34 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
     let row_rect = bounds.shrink2(egui::vec2(if compact { 2. } else { 4. }, 0.));
     let mid = row_rect.center().y;
     let painter = ui.painter_at(row_rect);
-    let timer = painter.layout_no_wrap(label, FontId::monospace(font), color);
-    // Always budget the coin and a three-digit clock, even while this player is alive.
-    let timer_width = if compact {
-        timer.size().x.max(font * 1.85) + BUYBACK_SPACE
+    let label = if let Ok(seconds) = label.parse::<f64>() {
+        super::layout::clock(seconds)
     } else {
-        timer.size().x.max(font * 1.5)
+        label
     };
-    let timer_rect = Rect::from_min_max(
-        egui::pos2(row_rect.right() - timer_width, row_rect.top()),
-        row_rect.max,
+    let timer = painter.layout_no_wrap(
+        label,
+        FontId::monospace(if compact { 13. } else { 14. }),
+        color,
     );
-    let count = row.timing.slots.len();
+    // Always budget the coin and a three-digit clock, even while this player is alive.
+    let timer_width = 61.;
+    let tp_width = 27.;
+    let timer_rect = Rect::from_min_max(
+        egui::pos2(row_rect.right() - timer_width - tp_width, row_rect.top()),
+        egui::pos2(row_rect.right() - tp_width, row_rect.bottom()),
+    );
+    let count = row.timing.slots.len().min(8);
     let gap = 3.;
-    let area = timer_rect.left() - row_rect.left() - avatar_side - gap * (count as f32 + 1.);
+    let fixed_name = if compact { 0. } else { 78. };
+    let area =
+        timer_rect.left() - row_rect.left() - avatar_side - fixed_name - gap * (count as f32 + 1.);
     let side = if count == 0 {
         max_icon
     } else {
         (area / count as f32).clamp(1., max_icon)
     };
-    let name_width = if compact {
-        0.
-    } else {
-        (area - side * count as f32).clamp(0., 105.)
-    };
+    let name_width = fixed_name;
     let avatar = Rect::from_min_size(
         egui::pos2(row_rect.left(), mid - avatar_side / 2.),
         egui::Vec2::splat(avatar_side),
@@ -485,13 +519,53 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
             egui::pos2(x, row_rect.top()),
             egui::pos2(x + name_width - gap, row_rect.bottom()),
         );
-        fit_label(ui, name_rect, row.nickname, Color32::WHITE);
+        let title = Rect::from_min_size(name_rect.min, egui::vec2(name_rect.width(), 13.));
+        super::layout::text(
+            ui,
+            title,
+            response.id.with("nickname"),
+            row.nickname,
+            10.5,
+            Color32::WHITE,
+        );
+        for (i, field, maximum, tint) in [
+            (0, "health", "max_health", MINT),
+            (1, "mana", "max_mana", BLUE),
+        ] {
+            let line = Rect::from_min_size(
+                name_rect.min + egui::vec2(0., 15. + i as f32 * 9.),
+                egui::vec2(name_rect.width(), 8.),
+            );
+            let value = (!row.stale)
+                .then(|| row.raw["hero"][field].as_f64())
+                .flatten();
+            let track = Rect::from_min_size(
+                line.min + egui::vec2(0., 2.),
+                egui::vec2((line.width() - 33.).max(1.), 3.),
+            );
+            painter.rect_filled(track, 0., Color32::from_white_alpha(24));
+            if let Some(ratio) = value
+                .zip(row.raw["hero"][maximum].as_f64())
+                .filter(|(_, max)| *max > 0.)
+                .map(|(v, max)| (v / max).clamp(0., 1.))
+            {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        track.min,
+                        egui::vec2(track.width() * ratio as f32, track.height()),
+                    ),
+                    0.,
+                    tint,
+                );
+            }
+            super::layout::numeric(ui, line, &super::layout::number(value), 8.5, MUTED);
+        }
         identity = identity.union(name_rect);
         x += name_width;
     }
     ui.interact(identity, response.id.with("player"), Sense::hover())
         .on_hover_ui(|ui| player_hint(ui, row, hint, color, compact, icons, knowledge));
-    for (index, slot) in row.timing.slots.iter().enumerate() {
+    for (index, slot) in row.timing.slots.iter().take(8).enumerate() {
         let rect = Rect::from_min_size(egui::pos2(x, mid - side / 2.), egui::Vec2::splat(side));
         let state = if unconfirmed_spells {
             &readiness::State::Unknown
@@ -542,6 +616,11 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
         }
         x += side + gap;
     }
+    let tp = Rect::from_min_size(
+        egui::pos2(row_rect.right() - 24., mid - 12.),
+        egui::vec2(24., 24.),
+    );
+    draw_teleport(ui, row, tp, response.id.with("tp"), icons, knowledge);
     let text_at = egui::pos2(
         timer_rect.right() - timer.size().x,
         mid - timer.size().y * 0.5,
@@ -549,21 +628,15 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
     painter.galley(text_at, timer, color);
     let mut timer_hover = timer_rect;
     if let Some(MiniState::Dead(death)) = mini {
-        timer_hover.min.x = text_at.x;
+        timer_hover.min.x = timer_rect.left() + BUYBACK_SPACE;
         let buyback_rect = Rect::from_min_max(
-            egui::pos2(text_at.x - BUYBACK_SPACE, row_rect.top()),
-            egui::pos2(text_at.x - 1., row_rect.bottom()),
+            egui::pos2(timer_rect.left(), row_rect.top()),
+            egui::pos2(timer_rect.left() + BUYBACK_SPACE - 1., row_rect.bottom()),
         );
         let (coin, hint) = match death.buyback {
-            Buyback::Available => (GOLD, language.pick("Buyback available", "Выкуп доступен")),
-            Buyback::Unavailable => (
-                Color32::GRAY,
-                language.pick("Buyback unavailable", "Выкуп недоступен"),
-            ),
-            Buyback::Unknown => (
-                Color32::GRAY,
-                language.pick("Buyback status unknown", "Нет данных о выкупе"),
-            ),
+            Buyback::Available => (GOLD, language.text("Buyback available")),
+            Buyback::Unavailable => (Color32::GRAY, language.text("Buyback unavailable")),
+            Buyback::Unknown => (Color32::GRAY, language.text("Buyback status unknown")),
         };
         painter.text(
             buyback_rect.center(),
@@ -584,6 +657,27 @@ mod tests {
     use super::*;
     use crate::team_state::TeamFrame;
     use serde_json::json;
+
+    #[test]
+    fn teleport_uses_scroll_cooldown_and_equipped_travel_boots_tier() {
+        let mut raw = json!({"items": {
+            "teleport0":{"name":"item_tpscroll","cooldown":67,"can_cast":false},
+            "slot0":{"name":"item_travel_boots","cooldown":0},
+            "stash0":{"name":"item_travel_boots_2","cooldown":0}
+        }});
+        let (icon, source) = teleport(&raw).unwrap();
+        assert_eq!(icon, "travel_boots");
+        assert_eq!(source["cooldown"], 67);
+        raw["items"]["slot0"]["name"] = json!("item_travel_boots_2");
+        assert_eq!(teleport(&raw).unwrap().0, "travel_boots_2");
+        raw["items"]["slot0"]["name"] = json!("empty");
+        assert_eq!(teleport(&raw).unwrap().0, "tpscroll");
+        raw["items"].as_object_mut().unwrap().remove("teleport0");
+        assert!(
+            teleport(&raw).is_none(),
+            "Missing scroll cooldown must stay unknown"
+        );
+    }
 
     #[test]
     fn live_countdowns_follow_game_seconds_and_expire_even_on_pause() {
@@ -769,23 +863,23 @@ mod tests {
                 (&waiting, "98", None, "", "yellow"),
                 (
                     &dead,
-                    "126",
+                    "2:06",
                     Some(GOLD),
-                    language.pick("Buyback available", "Выкуп доступен"),
+                    language.text("Buyback available"),
                     "red",
                 ),
                 (
                     &broke,
-                    "126",
+                    "2:06",
                     Some(Color32::GRAY),
-                    language.pick("Buyback unavailable", "Выкуп недоступен"),
+                    language.text("Buyback unavailable"),
                     "red",
                 ),
                 (
                     &no_cost,
-                    "126",
+                    "2:06",
                     Some(Color32::GRAY),
-                    language.pick("Buyback status unknown", "Нет данных о выкупе"),
+                    language.text("Buyback status unknown"),
                     "red",
                 ),
                 (&unconfirmed, "—", None, "", "neutral"),
@@ -797,7 +891,7 @@ mod tests {
                         raw,
                         &mut icons,
                         &knowledge,
-                        (182., true),
+                        (234., true),
                         pointer,
                     )
                 };
@@ -811,25 +905,8 @@ mod tests {
                     }
                     _ => None,
                 });
-                if hue == "neutral" {
-                    assert!(gradient.is_none());
-                } else {
-                    let v = &gradient.expect("Missing mini-row gradient").vertices;
-                    assert_eq!(
-                        (v[0].pos, v[2].pos),
-                        (egui::Pos2::ZERO, egui::pos2(182., 24.))
-                    );
-                    assert_eq!(v[0].color, v[3].color);
-                    assert_eq!(v[1].color, v[2].color);
-                    let [r, g, b, a] = v[0].color.to_array();
-                    assert!(a > v[1].color.a());
-                    assert!(match hue {
-                        "green" => g > r && g > b,
-                        "yellow" => r > g && g > b,
-                        "red" => r > g && r > b,
-                        _ => unreachable!(),
-                    });
-                }
+                let _ = hue;
+                assert!(gradient.is_none());
                 let spells: Vec<_> = text
                     .iter()
                     .filter(|(s, _, _)| s == glyph("lightning"))
@@ -842,10 +919,12 @@ mod tests {
                 );
                 let timer = text
                     .iter()
-                    .find(|(s, r, _)| s == seconds && r.left() > spells[5].right())
+                    .find(|(s, r, _)| {
+                        s == seconds && r.left() > spells[5].right() && r.right() < 206.
+                    })
                     .unwrap()
                     .1;
-                assert!((timer.right() - 180.).abs() < 0.5);
+                assert!((timer.right() - 205.).abs() < 0.5);
                 assert!(!text.iter().any(|(s, _, _)| ["Ready", "Dead", "Готово", "Мёртв"].contains(&s.as_str())));
                 let shown = text.iter().find(|(s, _, _)| s == glyph("coins"));
                 assert_eq!(shown.map(|(_, _, c)| *c), coin);
@@ -884,9 +963,9 @@ mod tests {
                     });
                 }
                 for (compact, width) in [
-                    (true, 182.),
-                    (true, 195.),
-                    (true, 212.),
+                    (true, 234.),
+                    (true, 244.),
+                    (true, 260.),
                     (false, 300.),
                     (false, 336.),
                 ] {
@@ -918,7 +997,7 @@ mod tests {
                         .iter()
                         .find(|(t, rect, _)| t == "85" && rect.left() > last.right())
                         .expect("Missing right-hand seconds");
-                    assert!(timer.height() > last.height() && timer.right() <= width + 0.5);
+                    assert!(timer.left() > last.right() && timer.right() <= width - 26.);
                     assert_eq!(*color, Color32::WHITE);
                     assert!(!text.iter().any(|(t, _, _)| t.contains("Observed")
                         || t.contains("1:25")
@@ -967,11 +1046,15 @@ mod tests {
                 &local,
                 &mut icons,
                 &knowledge,
-                (182., true),
+                (234., true),
                 None,
             );
             let confirmed = seconds == "5";
             let text = text_shapes(&output);
+            if disconnected {
+                assert!(text.is_empty());
+                continue;
+            }
             assert!(text.iter().any(|(s, _, _)| s == seconds));
             assert_eq!(
                 text.iter()
@@ -984,7 +1067,7 @@ mod tests {
                     .iter()
                     .any(|s| matches!(&s.shape, egui::Shape::Mesh(m)
                 if m.vertices.len() == 4 && m.vertices[0].color != m.vertices[1].color)),
-                confirmed
+                false
             );
         }
     }
@@ -1036,6 +1119,10 @@ mod tests {
                     .iter()
                     .find(|(s, _, color)| s == "0" && *color == Color32::WHITE)
                     .expect("Ready local timer");
+                if stale {
+                    assert!(!text.iter().any(|(s, _, _)| s == "30" || s == "Far"));
+                    continue;
+                }
                 let (_, remote, color) = text
                     .iter()
                     .find(|(s, _, _)| s == if stale { "—" } else { "30" })

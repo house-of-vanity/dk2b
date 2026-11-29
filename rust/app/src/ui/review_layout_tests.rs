@@ -230,6 +230,10 @@ struct OverlayLayout {
     start_drag: bool,
 }
 
+fn events_empty(input: &egui::RawInput) -> bool {
+    input.events.is_empty()
+}
+
 fn overlay_layout(
     ctx: &egui::Context,
     app: &mut BuddyApp,
@@ -252,6 +256,11 @@ fn overlay_layout(
         },
     );
     let mut height = 0.;
+    if events_empty(&input) {
+        let _ = ctx.run(input.clone(), |ctx| {
+            app.overlay_panel(ctx);
+        });
+    }
     let output = ctx.run(input, |ctx| height = app.overlay_panel(ctx));
     let mut start_drag = false;
     for (id, viewport) in &output.viewport_output {
@@ -326,13 +335,17 @@ fn teammate_cooldown_repaints_without_a_plan_and_archive_uses_its_own_view() {
         let identity = visible(labels, "Purple", size);
         let timer = labels
             .iter()
-            .filter(|label| (label.rect.center().y - identity.rect.center().y).abs() < 2.0)
+            .filter(|label| {
+                label.text == expected
+                    && label.rect.center().y >= identity.rect.center().y
+                    && label.rect.center().y <= identity.rect.center().y + 15.
+            })
             .max_by(|a, b| a.rect.right().total_cmp(&b.rect.right()))
             .expect("Right-hand player timer");
         assert_eq!(timer.text, expected);
         assert!(timer.clip.expand(1.).contains_rect(timer.rect));
     };
-    expect_timer(&initial, OVERLAY_SIZE, "120");
+    expect_timer(&initial, OVERLAY_SIZE, "2:00");
     assert!(
         !initial
             .iter()
@@ -342,7 +355,7 @@ fn teammate_cooldown_repaints_without_a_plan_and_archive_uses_its_own_view() {
     expect_timer(&overlay_frame(&ctx, &mut app, vec![]).0, OVERLAY_SIZE, "30");
     std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).teammates[0].stale = true;
     let stale = overlay_frame(&ctx, &mut app, vec![]).0;
-    expect_timer(&stale, OVERLAY_SIZE, "—");
+    assert!(!stale.iter().any(|l| l.text == "Purple"));
     assert!(!stale.iter().any(|l| l.text == "30"));
     let size = egui::vec2(1200.0, 820.0);
     let ctx = egui::Context::default();
@@ -361,9 +374,9 @@ fn overlay_drag_starts_on_dashboard_text_empty_space_and_frame_padding() {
     app.interactive = true;
     let ctx = egui::Context::default();
     let labels = overlay_frame(&ctx, &mut app, vec![]).0;
-    let farm = visible(&labels, "Farm pace", OVERLAY_SIZE).rect.center();
+    let farm = visible(&labels, "dk2b", OVERLAY_SIZE).rect.center();
     let margin = egui::pos2(4.0, farm.y);
-    let empty = egui::pos2(240.0, farm.y);
+    let empty = egui::pos2(85.0, farm.y);
     for from in [farm, margin, empty] {
         assert_eq!(
             overlay_gesture(&ctx, &mut app, Primary, from, from + egui::vec2(15.0, 8.0)),
@@ -390,7 +403,9 @@ fn overlay_drag_respects_buttons_opacity_slider_and_chat_input() {
     app.interactive = true;
     let ctx = egui::Context::default();
     let labels = overlay_frame(&ctx, &mut app, vec![]).0;
-    let settings = visible(&labels, "···", OVERLAY_SIZE).rect.center();
+    let settings = visible(&labels, crate::phosphor::glyph("gear"), OVERLAY_SIZE)
+        .rect
+        .center();
     // Moving off a pressed button must not hand the gesture to the window.
     assert_eq!(
         overlay_gesture(
@@ -410,25 +425,7 @@ fn overlay_drag_respects_buttons_opacity_slider_and_chat_input() {
     assert!(app.overlay_controls);
     overlay_frame(&ctx, &mut app, vec![]);
     let menu = overlay_layout(&ctx, &mut app, OVERLAY_SIZE, vec![]);
-    let caption = if cfg!(windows) {
-        "Widget transparency"
-    } else {
-        "Background transparency"
-    };
-    let caption = visible(&menu.labels, caption, OVERLAY_SIZE).rect;
-    // Locate egui's painted slider track in the caption row, even when the
-    // popover or its contents are shifted by the current font or language.
-    let track = menu
-        .rectangles
-        .iter()
-        .filter(|rect| {
-            (rect.center().y - caption.center().y).abs() < 3.
-                && rect.right() <= caption.left()
-                && rect.height() < caption.height()
-                && rect.width() > rect.height() * 4.
-        })
-        .max_by(|a, b| a.width().total_cmp(&b.width()))
-        .expect("visible transparency slider track");
+    let track = visible(&menu.labels, "22%", OVERLAY_SIZE).rect;
     let previous_opacity = app.prefs.opacity;
     assert_eq!(
         overlay_gesture(
@@ -498,8 +495,8 @@ fn overlay_options_anchor_below_settings_without_reflowing_and_close_on_dismissa
     let ctx = egui::Context::default();
     let size = OVERLAY_SIZE;
     let base = overlay_layout(&ctx, &mut app, size, vec![]);
-    let trigger = visible(&base.labels, "···", size).rect;
-    let farm = visible(&base.labels, "Farm pace", size).rect;
+    let trigger = visible(&base.labels, crate::phosphor::glyph("gear"), size).rect;
+    let farm = visible(&base.labels, "dk2b", size).rect;
     let open = |app: &mut BuddyApp| {
         click_overlay_at(&ctx, app, size, trigger.center());
         overlay_layout(&ctx, app, size, vec![]);
@@ -511,7 +508,7 @@ fn overlay_options_anchor_below_settings_without_reflowing_and_close_on_dismissa
         menu.height, base.height,
         "Options resized the native overlay"
     );
-    assert_eq!(visible(&menu.labels, "Farm pace", size).rect, farm);
+    assert_eq!(visible(&menu.labels, "dk2b", size).rect, farm);
     let action = overlay_menu_action(&menu.labels, "Return mouse to game", size);
     let popup = menu
         .rectangles
@@ -593,7 +590,7 @@ fn overlay_menu_returns_input_in_both_languages_and_stays_closed_after_alt_i() {
         (
             Language::Russian,
             "Вернуть мышь в игру",
-            egui::vec2(360., 85.),
+            egui::vec2(304., 200.),
         ),
     ] {
         let (mut app, _commands, _dir) = archived_app();
@@ -602,7 +599,9 @@ fn overlay_menu_returns_input_in_both_languages_and_stays_closed_after_alt_i() {
         let ctx = egui::Context::default();
         app.apply_language(&ctx, language);
         let page = overlay_layout(&ctx, &mut app, size, vec![]);
-        let trigger = visible(&page.labels, "···", size).rect.center();
+        let trigger = visible(&page.labels, crate::phosphor::glyph("gear"), size)
+            .rect
+            .center();
         click_overlay_at(&ctx, &mut app, size, trigger);
         overlay_layout(&ctx, &mut app, size, vec![]);
         let menu = overlay_layout(&ctx, &mut app, size, vec![]);
@@ -614,7 +613,7 @@ fn overlay_menu_returns_input_in_both_languages_and_stays_closed_after_alt_i() {
         overlay_menu_action(&passive.labels, "Alt+I", size);
         app.toggle_overlay_input();
         let interactive = overlay_layout(&ctx, &mut app, size, vec![]);
-        visible(&interactive.labels, "···", size);
+        visible(&interactive.labels, crate::phosphor::glyph("gear"), size);
         assert!(app.interactive && !app.overlay_controls);
         assert!(!interactive.labels.iter().any(|l| l.text.contains(action)));
     }
@@ -743,7 +742,7 @@ fn compact_party_footer_accepts_invites_and_shows_only_acknowledged_pings() {
 }
 
 #[test]
-fn language_buttons_update_settings_archive_and_chart_without_applying_provider_draft() {
+fn language_dropdown_updates_settings_archive_and_chart_without_applying_provider_draft() {
     let (mut app, commands, _directory) = archived_app();
     app.tab = Tab::Settings;
     app.config.model = "unsaved model".into();
@@ -755,7 +754,14 @@ fn language_buttons_update_settings_archive_and_chart_without_applying_provider_
         &ctx,
         &mut app,
         size,
-        visible(&settings, "Русский", size).rect.center(),
+        visible(&settings, "English", size).rect.center(),
+    );
+    let menu = frame(&ctx, &mut app, size, vec![]);
+    click(
+        &ctx,
+        &mut app,
+        size,
+        visible(&menu, "Русский", size).rect.center(),
     );
     assert_eq!(i18n::current(&ctx), Language::Russian);
     assert!(matches!(
@@ -783,7 +789,14 @@ fn language_buttons_update_settings_archive_and_chart_without_applying_provider_
         &ctx,
         &mut app,
         size,
-        visible(&settings, "English", size).rect.center(),
+        visible(&settings, "Русский", size).rect.center(),
+    );
+    let menu = frame(&ctx, &mut app, size, vec![]);
+    click(
+        &ctx,
+        &mut app,
+        size,
+        visible(&menu, "English", size).rect.center(),
     );
     assert_eq!(i18n::current(&ctx), Language::English);
     assert_eq!(app.config.model, "unsaved model");
@@ -791,6 +804,46 @@ fn language_buttons_update_settings_archive_and_chart_without_applying_provider_
         commands.try_recv().unwrap(),
         ClientCommand::SetLanguage(Language::English)
     ));
+}
+
+#[test]
+fn every_registered_locale_switches_at_runtime_without_saving_provider_drafts() {
+    let (mut app, commands, _directory) = archived_app();
+    app.tab = Tab::Settings;
+    app.config.model = "unsaved draft".into();
+    let ctx = egui::Context::default();
+    super::install_font(&ctx);
+    let size = egui::vec2(640., 960.);
+    for locale in crate::i18n::LOCALES
+        .iter()
+        .skip(1)
+        .chain(crate::i18n::LOCALES.iter().take(1))
+    {
+        frame(&ctx, &mut app, size, vec![]);
+        let page = frame(&ctx, &mut app, size, vec![]);
+        let selected = i18n::current(&ctx).locale().name;
+        click(
+            &ctx,
+            &mut app,
+            size,
+            visible(&page, selected, size).rect.center(),
+        );
+        let menu = frame(&ctx, &mut app, size, vec![]);
+        click(
+            &ctx,
+            &mut app,
+            size,
+            visible(&menu, locale.name, size).rect.center(),
+        );
+        assert_eq!(i18n::current(&ctx), locale.language());
+        assert!(std::ptr::eq(i18n::locale(&ctx), locale));
+        assert!(
+            matches!(commands.try_recv(),Ok(ClientCommand::SetLanguage(l)) if l==locale.language())
+        );
+        assert_eq!(app.config.model, "unsaved draft");
+        let page = frame(&ctx, &mut app, size, vec![]);
+        visible(&page, locale.text("Interface"), size);
+    }
 }
 
 #[test]
@@ -932,7 +985,7 @@ fn toast_does_not_reflow_settings_and_can_be_dismissed() {
         frame_labels(output)
     };
     let before = visible(&draw(&mut app, vec![]), "Save AI settings", size).rect;
-    app.toasts.success("Settings saved", "Настройки сохранены");
+    app.toasts.success("Settings saved");
     draw(&mut app, vec![]);
     let labels = draw(&mut app, vec![]);
     assert_eq!(visible(&labels, "Save AI settings", size).rect, before);

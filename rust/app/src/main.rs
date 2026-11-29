@@ -50,9 +50,27 @@ mod ui;
 
 use anyhow::Result;
 
+fn cli_language() -> i18n::Language {
+    let args: Vec<_> = std::env::args().collect();
+    let directory = args
+        .iter()
+        .position(|s| s == "--data-dir")
+        .and_then(|i| args.get(i + 1))
+        .map(std::path::PathBuf::from)
+        .or_else(|| platform::data_dir().ok());
+    directory
+        .and_then(|p| std::fs::read(p.join("config.json")).ok())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["language"].as_str().and_then(i18n::Language::from_code))
+        .unwrap_or_default()
+}
+
 fn main() {
     if let Err(error) = run() {
-        eprintln!("dk2b: {error:#}");
+        eprintln!(
+            "dk2b: {}",
+            i18n::diagnostic(cli_language(), &format!("{error:#}"))
+        );
         // A release Windows application has no console; retain startup failures on disk.
         if let Ok(dir) = platform::data_dir() {
             let _ = std::fs::create_dir_all(&dir);
@@ -65,9 +83,7 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|s| s == "--help" || s == "-h") {
-        println!(
-            "dk2b\n  (no arguments)       Start recorder, tray app and egui desktop\n  --daemon             Run only the recorder\n  --data-dir PATH      Isolated config/SQLite directory\n  --install-gsi        Install GSI config, never launch Dota\n  --status             Print current daemon snapshot\n  --shutdown           Stop the daemon\n  --help               Show this help\n\nDOKA_DOTA_DIR overrides the Dota install root. Enable -gamestateintegration in Steam.\nOverlay hotkeys: Alt+D toggle; Alt+I interaction. Dota must use borderless window mode."
-        );
+        println!("{}", cli_language().text("cli.help").replace("\\n", "\n"));
         return Ok(());
     }
     let dir = if let Some(index) = args.iter().position(|s| s == "--data-dir") {

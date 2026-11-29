@@ -125,29 +125,20 @@ impl ArchiveOverlay {
             if let Some(clock) = self.cursor.requested_clock.or(self.clock) {
                 ui.monospace(clock_label(clock));
             }
-            ui.weak(localized_format!(
-                ui,
-                "Match #{}",
-                "Матч №{}",
-                self.match_id
-            ));
+            ui.weak(localized_format!(ui, "Match #{0}", self.match_id));
         });
         if let (Some(requested), Some(observed)) = (self.cursor.requested_clock, self.clock)
             && requested != observed
         {
             ui.weak(localized_format!(
                 ui,
-                "Snapshot at {}",
-                "Снимок на {}",
+                "Snapshot at {0}",
                 clock_label(observed)
             ));
         }
         ui.horizontal_wrapped(|ui| {
             if ui
-                .selectable_label(
-                    self.source == Source::Recorded,
-                    tr(ui, "Recorded", "Запись"),
-                )
+                .selectable_label(self.source == Source::Recorded, tr(ui, "Recorded"))
                 .clicked()
             {
                 self.select(Source::Recorded);
@@ -158,7 +149,7 @@ impl ArchiveOverlay {
                     available,
                     egui::Button::selectable(
                         self.source == Source::Simulated,
-                        tr(ui, "Simulation", "Пересчёт"),
+                        tr(ui, "Simulation"),
                     ),
                 )
                 .clicked()
@@ -170,15 +161,11 @@ impl ArchiveOverlay {
             let label = format!(
                 "{} {}",
                 crate::phosphor::glyph("arrow-clockwise"),
-                tr(ui, "Refresh", "Обновить")
+                tr(ui, "Refresh")
             );
             refresh = ui
                 .add_enabled(can_refresh, egui::Button::new(label))
-                .on_hover_text(tr(
-                    ui,
-                    "Recalculate the moment selected in Saved matches",
-                    "Пересчитать момент, выбранный в истории матчей",
-                ))
+                .on_hover_text(tr(ui, "Recalculate the moment selected in Saved matches"))
                 .clicked();
             if self.pending {
                 ui.add(egui::Spinner::new().size(15.));
@@ -194,8 +181,10 @@ impl ArchiveOverlay {
             let id = selected.summary.id;
             ui.weak(localized_format!(
                 ui,
-                "Selected in history: {hero} · #{id} · {clock}",
-                "Выбрано в истории: {hero} · №{id} · {clock}"
+                "Selected in history: {0} · #{1} · {2}",
+                hero,
+                id,
+                clock
             ));
         }
         if self.source == Source::Simulated
@@ -233,7 +222,7 @@ impl BuddyApp {
     }
 
     pub(super) fn archive_viewport(&mut self, ctx: &egui::Context) {
-        let title = i18n::current(ctx).pick("dk2b · Archive overlay", "dk2b · Архивный оверлей");
+        let title = i18n::current(ctx).text("dk2b · Archive overlay");
         let builder = egui::ViewportBuilder::default()
             .with_title(title)
             .with_transparent(false)
@@ -292,15 +281,10 @@ impl BuddyApp {
                             ui.weak(tr(
                                 ui,
                                 "No purchase or combo plan was recorded at this moment.",
-                                "Для этого момента план покупок и связка не сохранены.",
                             ));
                         }
                         if !ai_enabled {
-                            ui.weak(tr(
-                                ui,
-                                "AI is off in Settings.",
-                                "ИИ выключен в настройках.",
-                            ));
+                            ui.weak(tr(ui, "AI is off in Settings."));
                         }
                     });
             });

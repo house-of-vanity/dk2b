@@ -99,7 +99,11 @@ impl LiveTeam {
     pub fn members(&self, match_id: Option<i64>) -> Vec<TeamMember> {
         let view = self.view.borrow();
         if view.match_id == match_id {
-            view.teammates.clone()
+            view.teammates
+                .iter()
+                .filter(|m| !m.stale)
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         }
@@ -168,9 +172,12 @@ impl LiveTeam {
             if member.stale {
                 return;
             }
-            member.stale = true;
-            ArchiveWrite::Stale(*id, event.peer, own.clock.max(member.frame.clock), received)
+            let clock = own.clock.max(member.frame.clock);
+            next.teammates.retain(|m| m.endpoint_id != event.peer);
+            ArchiveWrite::Stale(*id, event.peer, clock, received)
         };
+        next.teammates
+            .sort_by(|a, b| a.endpoint_id.cmp(&b.endpoint_id));
         self.view.send_replace(next);
         let _ = self.writes.send(write);
     }
