@@ -10,6 +10,8 @@ use std::{
 };
 
 pub const ALPN: &[u8] = b"dk2b/report/1";
+/// Optional, authenticated lookup of a previously committed upload.
+pub const STATUS_ALPN: &[u8] = b"dk2b/report-status/1";
 pub const MAX_COMPRESSED: usize = 96 * 1024 * 1024;
 const MAX_JSON: u64 = 768 * 1024 * 1024;
 
@@ -50,6 +52,35 @@ pub struct Receipt {
     pub error: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct ReceiptQuery {
+    pub id: String,
+    pub digest: String,
+}
+
+pub async fn committed_receipt(
+    endpoint: &Endpoint,
+    server: EndpointId,
+    query: &ReceiptQuery,
+) -> Result<Option<Receipt>> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let conn = endpoint.connect(server, STATUS_ALPN).await?;
+        let (mut send, mut recv) = conn.open_bi().await?;
+        send.write_all(&serde_json::to_vec(query)?).await?;
+        send.finish()?;
+        let receipt: Option<Receipt> = serde_json::from_slice(&recv.read_to_end(4096).await?)?;
+        if let Some(receipt) = &receipt {
+            ensure!(
+                receipt.id == query.id && receipt.digest == query.digest && receipt.error.is_none(),
+                "Report receipt mismatch"
+            );
+        }
+        Ok(receipt)
+    })
+    .await
+    .context("Report receipt lookup timed out")?
+}
+
 pub async fn upload(
     endpoint: &Endpoint,
     server: EndpointId,
@@ -71,9 +102,21 @@ pub async fn upload_with_progress(
         bytes.len() <= MAX_COMPRESSED,
         "Compressed report exceeds 96 MiB"
     );
-    let connection = tokio::time::timeout(Duration::from_secs(45), endpoint.connect(server, ALPN))
+    let query = ReceiptQuery {
+        id: report_id.into(),
+        digest: blake3::hash(bytes).to_hex().to_string(),
+    };
+    // A retry after a lost ACK must not send the entire archive again.
+    if committed_receipt(endpoint, server, &query)
         .await
-        .context("Report endpoint connection timed out")??;
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        progress(bytes.len());
+        return Ok(());
+    }
+    let connection = connect_report(endpoint, server, report_id).await?;
     tokio::time::timeout(Duration::from_secs(300), async {
         let (mut outgoing, mut incoming) = connection.open_bi().await?;
         for (index, chunk) in bytes.chunks(64 * 1024).enumerate() {
@@ -81,18 +124,64 @@ pub async fn upload_with_progress(
             progress(index * 64 * 1024 + chunk.len());
         }
         outgoing.finish()?;
-        let reply: Receipt = serde_json::from_slice(&incoming.read_to_end(4096).await?)?;
+        let read = incoming.read_to_end(4096);
+        tokio::pin!(read);
+        let mut disconnected = false;
+        let reply: Receipt = loop {
+            tokio::select! {
+                result = &mut read, if !disconnected => match result {
+                    Ok(bytes) => break serde_json::from_slice(&bytes)?,
+                    Err(error) => {
+                        eprintln!("Report receipt stream interrupted id={report_id}: {error}; checking committed status");
+                        disconnected = true;
+                    }
+                },
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {
+                    if let Ok(Some(receipt)) = committed_receipt(endpoint, server, &query).await {
+                        break receipt;
+                    }
+                }
+            }
+        };
         if let Some(reason) = reply.error {
             anyhow::bail!("{reason}");
         }
         ensure!(
-            reply.id == report_id && reply.digest == blake3::hash(bytes).to_hex().as_str(),
+            reply.id == report_id && reply.digest == query.digest,
             "Report receipt mismatch"
         );
         Ok(())
     })
     .await
     .context("Report upload or acknowledgement timed out")?
+}
+
+async fn connect_report(
+    endpoint: &Endpoint,
+    server: EndpointId,
+    report_id: &str,
+) -> Result<iroh::endpoint::Connection> {
+    let mut last_error = None;
+    for attempt in 1..=3 {
+        let result = tokio::time::timeout(Duration::from_secs(15), endpoint.connect(server, ALPN))
+            .await
+            .context("Report endpoint connection timed out")
+            .and_then(|result| result.map_err(anyhow::Error::from));
+        match result {
+            Ok(connection) => return Ok(connection),
+            Err(error) => {
+                eprintln!(
+                    "Report connection attempt failed id={report_id} server={server} attempt={attempt}/3: {error:#}"
+                );
+                last_error = Some(error);
+            }
+        }
+        if attempt < 3 {
+            tokio::time::sleep(Duration::from_millis(300 * attempt)).await;
+        }
+    }
+    Err(last_error.expect("at least one connection attempt"))
+        .context("Could not connect to report receiver after 3 attempts")
 }
 
 #[cfg(test)]

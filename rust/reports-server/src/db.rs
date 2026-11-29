@@ -2,12 +2,26 @@ use anyhow::{Context, Result, ensure};
 use dk2b_report_types::{Packet, PeerObservation, Report};
 use serde_json::{Value, json, value::RawValue};
 use sqlx::{PgPool, Row, types::Json};
+use std::io::{Read, Write};
 
 pub async fn initialize(db: &PgPool) -> Result<()> {
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// A receipt is visible only after the import transaction commits. Never disclose
+/// another sender's report or accept an ID with different archive bytes.
+pub async fn has_receipt(db: &PgPool, sender: &str, id: &str, digest: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM dk2b_reports WHERE id=$1 AND sender=$2 AND digest=$3)",
+    )
+    .bind(id)
+    .bind(sender)
+    .bind(digest)
+    .fetch_one(db)
+    .await?)
 }
 
 /// An ACK is issued only after this entire transaction commits, including every packet.
@@ -30,23 +44,9 @@ pub async fn import(db: &PgPool, sender: &str, digest: &str, mut report: Report)
         tx.commit().await?;
         return Ok(id);
     }
-    for chunk in packets.chunks(96) {
-        sqlx::query("INSERT INTO dk2b_report_packets(report_id,id,session_id,received_ms,clock,raw)
-            SELECT $1,p.id,p.session,p.ms,p.clock,p.raw::json FROM unnest($2::bigint[],$3::bigint[],$4::bigint[],$5::float8[],$6::text[]) p(id,session,ms,clock,raw)")
-            .bind(&id).bind(chunk.iter().map(|p|p.id).collect::<Vec<_>>())
-            .bind(chunk.iter().map(|p|p.session_id).collect::<Vec<_>>())
-            .bind(chunk.iter().map(|p|p.received_ms).collect::<Vec<_>>())
-            .bind(chunk.iter().map(|p|p.clock).collect::<Vec<_>>())
-            .bind(chunk.iter().map(|p|p.raw.get()).collect::<Vec<_>>()).execute(&mut *tx).await?;
-    }
-    for chunk in peers.chunks(64) {
-        sqlx::query("INSERT INTO dk2b_report_peers(report_id,peer,clock,received_ms,body)
-            SELECT $1,p.peer,p.clock,p.ms,p.body::json FROM unnest($2::text[],$3::float8[],$4::bigint[],$5::text[]) p(peer,clock,ms,body)")
-            .bind(&id).bind(chunk.iter().map(|p|p.peer.as_str()).collect::<Vec<_>>())
-            .bind(chunk.iter().map(|p|p.clock).collect::<Vec<_>>())
-            .bind(chunk.iter().map(|p|p.received_ms).collect::<Vec<_>>())
-            .bind(chunk.iter().map(serde_json::to_string).collect::<serde_json::Result<Vec<_>>>()?).execute(&mut *tx).await?;
-    }
+    let packets = tokio::task::spawn_blocking(move || compress_packets(packets)).await??;
+    copy_packets(&mut tx, &id, packets).await?;
+    copy_peers(&mut tx, &id, peers).await?;
     tx.commit().await?;
     Ok(id)
 }
@@ -105,18 +105,55 @@ pub async fn manifest(db: &PgPool, id: &str) -> Result<Option<Report>> {
 }
 
 pub async fn packet(db: &PgPool, id: &str, pid: i64) -> Result<Option<Packet>> {
-    let row=sqlx::query("SELECT id,session_id,received_ms,clock,raw::text AS raw FROM dk2b_report_packets WHERE report_id=$1 AND id=$2")
+    let row=sqlx::query("SELECT id,session_id,received_ms,clock,raw::text AS raw,raw_gzip FROM dk2b_report_packets WHERE report_id=$1 AND id=$2")
         .bind(id).bind(pid).fetch_optional(db).await?;
-    row.map(|r| {
-        Ok(Packet {
-            id: r.get("id"),
-            session_id: r.get("session_id"),
-            received_ms: r.get("received_ms"),
-            clock: r.get("clock"),
-            raw: RawValue::from_string(r.get("raw")).context("Invalid stored packet")?,
+    tokio::task::spawn_blocking(move || {
+        row.map(|r| {
+            Ok(Packet {
+                id: r.get("id"),
+                session_id: r.get("session_id"),
+                received_ms: r.get("received_ms"),
+                clock: r.get("clock"),
+                raw: decode_raw(r.get("raw"), r.get("raw_gzip"))?,
+            })
         })
+        .transpose()
     })
-    .transpose()
+    .await?
+}
+
+pub fn decode_raw(raw: String, gzip: Option<Vec<u8>>) -> Result<Box<RawValue>> {
+    let raw = if let Some(gzip) = gzip {
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(gzip.as_slice())
+            .take(768 * 1024 * 1024 + 1)
+            .read_to_string(&mut text)?;
+        ensure!(
+            text.len() <= 768 * 1024 * 1024,
+            "Stored snapshot exceeds size limit"
+        );
+        text
+    } else {
+        raw
+    };
+    RawValue::from_string(raw).context("Invalid stored packet")
+}
+
+struct CompressedPacket {
+    packet: Packet,
+    gzip: Vec<u8>,
+}
+fn compress_packets(packets: Vec<Packet>) -> Result<Vec<CompressedPacket>> {
+    packets
+        .into_iter()
+        .map(|mut packet| {
+            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gzip.write_all(packet.raw.get().as_bytes())?;
+            let gzip = gzip.finish()?;
+            packet.raw = RawValue::NULL.to_owned();
+            Ok(CompressedPacket { packet, gzip })
+        })
+        .collect()
 }
 
 pub async fn peers_at(
@@ -139,4 +176,99 @@ pub async fn peers_at(
             peer
         })
         .collect())
+}
+
+// COPY streams binary rows in bounded buffers instead of waiting for one INSERT
+// round trip per 96 snapshots. Both copies remain inside the report transaction.
+fn copy_header() -> Vec<u8> {
+    let mut data = b"PGCOPY\n\xff\r\n\0".to_vec();
+    data.extend_from_slice(&0_i32.to_be_bytes());
+    data.extend_from_slice(&0_i32.to_be_bytes());
+    data
+}
+fn field(data: &mut Vec<u8>, value: &[u8]) {
+    data.extend_from_slice(&(value.len() as i32).to_be_bytes());
+    data.extend_from_slice(value);
+}
+fn clock_field(data: &mut Vec<u8>, value: Option<f64>) {
+    if let Some(value) = value {
+        field(data, &value.to_be_bytes());
+    } else {
+        data.extend_from_slice(&(-1_i32).to_be_bytes());
+    }
+}
+async fn copy_packets(
+    db: &mut sqlx::PgConnection,
+    id: &str,
+    packets: Vec<CompressedPacket>,
+) -> Result<()> {
+    let count = packets.len();
+    let started = std::time::Instant::now();
+    let mut copy = db.copy_in_raw("COPY dk2b_report_packets(report_id,id,session_id,received_ms,clock,raw,raw_gzip) FROM STDIN WITH (FORMAT binary)").await?;
+    let mut data = copy_header();
+    let mut sent = 0;
+    for (index, stored) in packets.into_iter().enumerate() {
+        let packet = stored.packet;
+        data.extend_from_slice(&7_i16.to_be_bytes());
+        field(&mut data, id.as_bytes());
+        field(&mut data, &packet.id.to_be_bytes());
+        field(&mut data, &packet.session_id.to_be_bytes());
+        field(&mut data, &packet.received_ms.to_be_bytes());
+        clock_field(&mut data, packet.clock);
+        field(&mut data, packet.raw.get().as_bytes());
+        field(&mut data, &stored.gzip);
+        if data.len() >= 1024 * 1024 {
+            sent += data.len();
+            copy.send(data.as_slice()).await?;
+            data.clear();
+        }
+        if (index + 1) % 2000 == 0 {
+            eprintln!(
+                "Report database copy id={id} packets={}/{count} bytes={} elapsed_ms={}",
+                index + 1,
+                sent + data.len(),
+                started.elapsed().as_millis()
+            );
+        }
+    }
+    data.extend_from_slice(&(-1_i16).to_be_bytes());
+    copy.send(data.as_slice()).await?;
+    let inserted = copy.finish().await?;
+    ensure!(inserted == count as u64, "Incomplete report packet copy");
+    eprintln!(
+        "Report database packets copied id={id} packets={count} elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
+    Ok(())
+}
+async fn copy_peers(
+    db: &mut sqlx::PgConnection,
+    id: &str,
+    peers: Vec<PeerObservation>,
+) -> Result<()> {
+    if peers.is_empty() {
+        return Ok(());
+    }
+    let count = peers.len();
+    let mut copy = db.copy_in_raw("COPY dk2b_report_peers(report_id,peer,clock,received_ms,body) FROM STDIN WITH (FORMAT binary)").await?;
+    let mut data = copy_header();
+    for peer in peers {
+        data.extend_from_slice(&5_i16.to_be_bytes());
+        field(&mut data, id.as_bytes());
+        field(&mut data, peer.peer.as_bytes());
+        clock_field(&mut data, Some(peer.clock));
+        field(&mut data, &peer.received_ms.to_be_bytes());
+        field(&mut data, &serde_json::to_vec(&peer)?);
+        if data.len() >= 1024 * 1024 {
+            copy.send(data.as_slice()).await?;
+            data.clear();
+        }
+    }
+    data.extend_from_slice(&(-1_i16).to_be_bytes());
+    copy.send(data.as_slice()).await?;
+    ensure!(
+        copy.finish().await? == count as u64,
+        "Incomplete report peer copy"
+    );
+    Ok(())
 }

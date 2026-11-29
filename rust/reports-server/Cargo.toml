@@ -7,6 +7,7 @@ edition = "2024"
 anyhow = "1"
 axum = { version="0.8", features=["json"] }
 blake3 = "1"
+flate2 = "1"
 dk2b-ai-provider = {path="../ai-provider"}
 dk2b-dota-assets = {path="../dota-assets"}
 dk2b-report-types = {path="../report-types"}

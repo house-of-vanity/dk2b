@@ -7,6 +7,14 @@ match chat**, which starts checked. An interrupted submission offers a retry
 with the same ID. The sender retains the compressed payload locally until the
 collector confirms its PostgreSQL transaction.
 
+The receiver streams compressed snapshots into PostgreSQL using binary COPY.
+Opening a packet decompresses only that packet; existing JSON recordings stay
+readable. The optional `dk2b/report-status/1` protocol recovers committed receipts
+by authenticated sender, report ID and archive hash. The client checks this
+while waiting and before a retry, so a lost response does not require another
+full upload. Handshake rejections are logged separately from authenticated
+upload failures, and status lookups have capacity even during two full imports.
+
 One upload carries up to 96 MiB of compressed data and 768 MiB of expanded
 JSON. The collector accepts the whole report atomically and returns an error
 when a limit is exceeded.

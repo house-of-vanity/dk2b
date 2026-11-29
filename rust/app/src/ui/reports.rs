@@ -198,8 +198,16 @@ impl BuddyApp {
                     match delivery.and_then(|r| r.progress) {
                         Some((sent, total)) if sent == total => (
                             1.0,
-                            l.pick("Waiting for receipt…", "Ожидание подтверждения…")
-                                .to_owned(),
+                            format!(
+                                "{} · {} {}",
+                                l.pick("Saving on server", "Сохранение на сервере"),
+                                delivery
+                                    .and_then(|r| r.waiting_since_ms)
+                                    .map_or(0, |started| crate::model::now_ms()
+                                        .saturating_sub(started)
+                                        / 1000),
+                                l.pick("s", "с")
+                            ),
                         ),
                         Some((sent, total)) => (
                             sent as f32 / total.max(1) as f32,
@@ -236,7 +244,13 @@ impl BuddyApp {
                     ui.horizontal_wrapped(|ui| {
                         if pending {
                             ui.spinner();
-                            ui.label(l.pick("Sending…", "Отправка…"));
+                            ui.label(if delivery.is_some_and(|r| r.waiting_since_ms.is_some()) {
+                                l.pick("Verifying delivery…", "Проверка доставки…")
+                            } else if delivery.is_none_or(|r| r.status == ReportStatus::Preparing) {
+                                l.pick("Preparing…", "Подготовка…")
+                            } else {
+                                l.pick("Sending…", "Отправка…")
+                            });
                         } else {
                             let same_server =
                                 delivery.is_none_or(|r| r.endpoint == snapshot.report_endpoint);

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use dk2b_report_wire::{ALPN, MAX_COMPRESSED, Receipt};
+use dk2b_report_wire::{ALPN, MAX_COMPRESSED, Receipt, ReceiptQuery, STATUS_ALPN};
 use iroh::{
     Endpoint, SecretKey,
     endpoint::{Connection, presets},
@@ -51,7 +51,7 @@ pub async fn bind(data: &Path) -> Result<Endpoint> {
     };
     let endpoint = Endpoint::builder(presets::N0)
         .secret_key(identity)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![ALPN.to_vec(), STATUS_ALPN.to_vec()])
         .bind()
         .await?;
     match MdnsAddressLookup::builder()
@@ -65,33 +65,85 @@ pub async fn bind(data: &Path) -> Result<Endpoint> {
 }
 
 pub async fn serve(endpoint: Endpoint, pool: PgPool) {
-    // Reserve memory for two full imports, even when slow senders occupy connections.
-    let permits = Arc::new(Semaphore::new(2));
+    // Handshakes and receipt lookups must not consume the two full-import slots.
+    let connections = Arc::new(Semaphore::new(64));
+    let imports = Arc::new(Semaphore::new(2));
     while let Some(incoming) = endpoint.accept().await {
-        let Ok(permit) = permits.clone().try_acquire_owned() else {
-            eprintln!("Report connection refused: receiver busy");
+        let remote = format!("{:?}", incoming.remote_addr());
+        let Ok(permit) = connections.clone().try_acquire_owned() else {
             incoming.refuse();
+            eprintln!("Report connection refused remote={remote}: connection capacity reached");
             continue;
         };
         let db = pool.clone();
+        let imports = imports.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let result = timeout(Duration::from_secs(310), async {
-                let conn = timeout(Duration::from_secs(20), incoming).await??;
-                let sender = conn.remote_id();
-                eprintln!("Report connection accepted sender={sender}");
-                receive_one(conn, db)
-                    .await
-                    .with_context(|| format!("sender={sender}"))
-            })
-            .await;
-            match result {
-                Err(_) => eprintln!("Report upload timed out"),
-                Ok(Err(e)) => eprintln!("Report upload failed: {e:#}"),
+            let conn = match timeout(Duration::from_secs(20), incoming).await {
+                Ok(Ok(conn)) => conn,
+                Ok(Err(error)) => {
+                    // UDP noise / rejected QUIC initials have no authenticated sender
+                    // and are not failed report uploads.
+                    eprintln!("Report handshake rejected remote={remote}: {error}");
+                    return;
+                }
+                Err(_) => {
+                    eprintln!("Report handshake timed out remote={remote}");
+                    return;
+                }
+            };
+            let sender = conn.remote_id();
+            if conn.alpn() == STATUS_ALPN {
+                match timeout(Duration::from_secs(10), receive_status(conn, db)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        eprintln!("Report receipt lookup failed sender={sender}: {error:#}")
+                    }
+                    Err(_) => eprintln!("Report receipt lookup timed out sender={sender}"),
+                }
+                return;
+            }
+            let Ok(_import) = imports.try_acquire_owned() else {
+                conn.close(1u8.into(), b"Report receiver busy; retry later");
+                eprintln!("Report import refused sender={sender}: receiver busy");
+                return;
+            };
+            eprintln!("Report connection accepted sender={sender} remote={remote}");
+            match timeout(Duration::from_secs(310), receive_one(conn, db)).await {
+                Err(_) => eprintln!("Report import timed out sender={sender}"),
+                Ok(Err(error)) => eprintln!("Report upload failed sender={sender}: {error:#}"),
                 Ok(Ok(())) => {}
             }
         });
     }
+}
+
+async fn receive_status(conn: Connection, db: PgPool) -> Result<()> {
+    let sender = conn.remote_id().to_string();
+    let (mut send, mut recv) = conn.accept_bi().await?;
+    let query: ReceiptQuery = serde_json::from_slice(&recv.read_to_end(1024).await?)?;
+    anyhow::ensure!(
+        uuid::Uuid::parse_str(&query.id).is_ok()
+            && query.digest.len() == 64
+            && query.digest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid report receipt query"
+    );
+    let committed = crate::db::has_receipt(&db, &sender, &query.id, &query.digest).await?;
+    let receipt = committed.then(|| Receipt {
+        id: query.id.clone(),
+        digest: query.digest,
+        error: None,
+    });
+    send.write_all(&serde_json::to_vec(&receipt)?).await?;
+    send.finish()?;
+    if committed {
+        eprintln!(
+            "Report committed receipt recovered sender={sender} id={}",
+            query.id
+        );
+    }
+    let _ = timeout(Duration::from_secs(2), send.stopped()).await;
+    Ok(())
 }
 
 async fn receive_one(conn: Connection, db: PgPool) -> Result<()> {
@@ -138,8 +190,22 @@ async fn receive_one(conn: Connection, db: PgPool) -> Result<()> {
             error: Some(e.to_string().chars().take(240).collect()),
         }
     });
-    reply.write_all(&serde_json::to_vec(&result)?).await?;
-    reply.finish()?;
+    let receipt = async {
+        reply.write_all(&serde_json::to_vec(&result)?).await?;
+        reply.finish()?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = receipt {
+        if result.error.is_none() {
+            eprintln!(
+                "Report committed but receipt stream unavailable sender={sender} id={}: {error:#}; sender can recover via receipt lookup",
+                result.id
+            );
+            return Ok(());
+        }
+        return Err(error);
+    }
     eprintln!(
         "Report receipt sent sender={sender} id={} accepted={} elapsed_ms={}",
         result.id,

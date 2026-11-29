@@ -2,7 +2,7 @@ use crate::db;
 use anyhow::{Context as _, Result, ensure};
 use dk2b_report_types::{Packet, Report};
 use serde_json::{Map, Value, json};
-use sqlx::{PgPool, Row, types::Json};
+use sqlx::{PgPool, Row};
 
 pub(super) fn short(s: &str, characters: usize) -> String {
     s.chars().take(characters).collect()
@@ -282,17 +282,17 @@ impl<'a> Context<'a> {
         let rows=sqlx::query("WITH ranked AS (SELECT id,clock,ntile(12) OVER (ORDER BY clock,id) AS bucket,
             count(*) OVER () AS total FROM dk2b_report_packets WHERE report_id=$1 AND clock BETWEEN $2 AND $3),
             samples AS (SELECT DISTINCT ON (bucket) * FROM ranked ORDER BY bucket,clock,id)
-            SELECT s.id,s.clock,s.total,p.raw->'player' AS player,p.raw->'items' AS items FROM samples s
+            SELECT s.id,s.clock,s.total,p.raw::text AS raw,p.raw_gzip FROM samples s
             JOIN dk2b_report_packets p ON p.report_id=$1 AND p.id=s.id ORDER BY s.clock,s.id")
             .bind(&self.report.id).bind(from).bind(to).fetch_all(self.db).await?;
         let count = rows.first().map_or(0, |r| r.get::<i64, _>("total"));
-        let samples:Vec<_>=rows.iter().map(|r|{
-            let player=r.get::<Option<Json<Value>>,_>("player").map(|x|x.0).unwrap_or_default();
-            let items=r.get::<Option<Json<Value>>,_>("items").map(|x|x.0).unwrap_or_default();
-            json!({"packet_id":r.get::<i64,_>("id"),"clock":r.get::<f64,_>("clock"),
-                "player":fields(&player,&["kills","deaths","assists","gold","gpm","xpm","last_hits"]),
-                "items":slots(&items,&["name"])})
-        }).collect();
+        let samples = tokio::task::spawn_blocking(move || rows.into_iter().map(|r| {
+            let raw = crate::db::decode_raw(r.get("raw"), r.get("raw_gzip"))?;
+            let raw: Value = serde_json::from_str(raw.get())?;
+            Ok::<_, anyhow::Error>(json!({"packet_id":r.get::<i64,_>("id"),"clock":r.get::<f64,_>("clock"),
+                "player":fields(&raw["player"],&["kills","deaths","assists","gold","gpm","xpm","last_hits"]),
+                "items":slots(&raw["items"],&["name"])}))
+        }).collect::<Result<Vec<_>>>()).await??;
         let events: Vec<_> = self.report.timeline["events"]
             .as_array()
             .into_iter()

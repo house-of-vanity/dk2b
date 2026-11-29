@@ -79,6 +79,7 @@ impl Reports {
             endpoint: destination,
             status: ReportStatus::Preparing,
             progress: None,
+            waiting_since_ms: None,
             error: None,
         };
         self.view.send_replace(Some(delivery.clone()));
@@ -151,6 +152,9 @@ impl Reports {
                     self.view.send_modify(|view| {
                         if let Some(record) = view {
                             record.progress = Some((sent, bytes.len()));
+                            if sent == bytes.len() {
+                                record.waiting_since_ms.get_or_insert_with(now_ms);
+                            }
                         }
                     });
                     last_update = std::time::Instant::now();
@@ -183,6 +187,7 @@ fn load_latest(path: &Path) -> Result<Option<ReportDelivery>> {
             draft: serde_json::from_str(&json)?,
             endpoint,
             progress: None,
+            waiting_since_ms: None,
             status: if sent {
                 ReportStatus::Sent
             } else {
@@ -277,6 +282,7 @@ mod tests {
             endpoint: "reviewer".into(),
             status: ReportStatus::Preparing,
             progress: None,
+            waiting_since_ms: None,
             error: None,
         };
         let bytes = vec![1, 2, 3];

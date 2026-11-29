@@ -1173,6 +1173,7 @@ dependencies = [
  "dk2b-dota-assets",
  "dk2b-report-types",
  "dk2b-report-wire",
+ "flate2",
  "iroh",
  "iroh-mdns-address-lookup",
  "reqwest 0.12.28",

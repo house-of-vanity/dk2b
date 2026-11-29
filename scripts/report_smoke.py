@@ -268,6 +268,10 @@ def exercise(args, root, collector, model):
         agent.start()
         with closing(WebSocket(agent.port)) as ws:
             submit(ws,private)
+        receiver_log = (collector.directory / "smoke.log").read_text(encoding="utf-8", errors="replace")
+        require("Report committed receipt recovered" in receiver_log, "Lost receipt was not recovered")
+        require(sum("Report decoded" in line and private["report_id"] in line for line in receiver_log.splitlines()) == 1,
+                "Retry resent and decoded an already committed archive")
         listing = http(collector.base, "/api/reports")
         for report_id in (draft["report_id"], private["report_id"]):
             require(sum(row["id"] == report_id for row in listing) == 1, "Missing or duplicated report")

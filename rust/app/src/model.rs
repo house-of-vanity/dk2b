@@ -135,6 +135,8 @@ pub struct ReportDelivery {
     /// Compressed bytes queued to QUIC and total payload size.
     #[serde(default)]
     pub progress: Option<(usize, usize)>,
+    #[serde(default)]
+    pub waiting_since_ms: Option<i64>,
     pub error: Option<String>,
 }
 
