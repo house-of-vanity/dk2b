@@ -33,7 +33,7 @@ struct Card {
 }
 
 pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &Entity) {
-    ui.set_width(160.0);
+    ui.set_width(ui.available_width().clamp(160.0, 280.0));
     ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
     let definition = catalog.definition(entity);
     let title = definition
@@ -44,8 +44,14 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
             "heroes" => crate::entities::hero_title(&entity.name),
             _ => human(&entity.name),
         });
-    ui.add(egui::Label::new(RichText::new(&title).strong().size(10.0)).truncate());
+    ui.horizontal(|ui| {
+        if let Some(texture) = icons.get(ui.ctx(), &entity.kind, &entity.name) {
+            ui.image((texture.id(), egui::vec2(32.0, 32.0)));
+        }
+        ui.add(egui::Label::new(RichText::new(&title).strong().size(16.0)).wrap());
+    });
     let Some(d) = definition else {
+        ui.label(RichText::new(tr(ui, "No cached data")).color(MUTED));
         return;
     };
     let card = card(entity, d, lang(ui));
@@ -60,15 +66,26 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
         values.push(format!("{} {}", icon("timer"), card.cooldown));
     }
     if !values.is_empty() {
-        ui.add(egui::Label::new(RichText::new(values.join(" · ")).size(9.0)).truncate());
+        ui.add(egui::Label::new(RichText::new(values.join(" · ")).size(12.0)).wrap());
     }
-    for stat in card.stats.iter().take(2) {
-        ui.add(
-            egui::Label::new(RichText::new(format!("{}: {}", stat.label, stat.value)).size(9.0))
-                .truncate(),
-        );
+    let mut flags: Vec<_> = card.flags.iter().collect();
+    flags.sort_by_key(|flag| flag_order(flag.title));
+    ui.horizontal_wrapped(|ui| {
+        for flag in flags {
+            paint_flag(ui, flag);
+        }
+    });
+    for stat in &card.stats {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon(stat.glyph)).color(MUTED));
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{}: {}", stat.label, stat.value)).size(12.0),
+                )
+                .wrap(),
+            );
+        });
     }
-    let _ = icons;
 }
 fn flag_order(title: &str) -> u8 {
     match title {
@@ -494,6 +511,73 @@ mod tests {
         assert_eq!(c.stats[0].value, "+10");
         assert_eq!(c.flags.len(), 5);
         assert_eq!(c.stats[1].value, "9 / 8 / 7 s");
+    }
+    #[test]
+    fn rendered_card_keeps_all_gameplay_stats_and_mechanic_flags() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("items.json"),
+            json!({"dragon_lance":{
+                "dname":"Fixture Item", "cost":2000,
+                "abilities":[{"type":"active"}], "dmg_type":"Magical",
+                "bkbpierce":true, "dispellable":true, "target_team":"Friendly",
+                "attrib":[
+                    {"key":"bonus_strength","value":"10"},
+                    {"key":"bonus_agility","value":"8"},
+                    {"key":"bonus_intellect","value":"6"}
+                ]
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let catalog = Catalog::load(directory.path());
+        let ctx = egui::Context::default();
+        crate::ui::install_font(&ctx);
+        let mut icons = Icons::new(crate::config::Config {
+            port: 0,
+            ..Default::default()
+        });
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 480.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show(
+                        ui,
+                        &mut icons,
+                        &catalog,
+                        &Entity {
+                            kind: "items".into(),
+                            name: "dragon_lance".into(),
+                        },
+                    );
+                });
+            },
+        );
+        let text: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "Fixture Item",
+            "Strength: +10",
+            "Agility: +8",
+            "Intelligence: +6",
+        ] {
+            assert!(text.contains(&expected), "Missing card content: {expected}");
+        }
+        for flag in ["lightning", "crosshair", "fire", "shield", "magic-wand"] {
+            assert!(text.contains(&icon(flag)), "Missing mechanic flag {flag}");
+        }
     }
     #[test]
     fn names_are_readable() {

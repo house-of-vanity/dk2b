@@ -258,8 +258,8 @@ impl ChatText {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(100));
-        if viewport != egui::ViewportId::ROOT && on_source {
-            crate::overlay_tooltip::show(ctx, card.anchor, |ui| {
+        if viewport != egui::ViewportId::ROOT {
+            card.popup = crate::overlay_tooltip::show(ctx, card.anchor, |ui| {
                 if let Ok(catalog) = self.catalog.read() {
                     crate::entity_tooltip::show(ui, icons, &catalog, &card.entity);
                 }

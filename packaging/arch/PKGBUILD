@@ -1,6 +1,6 @@
 # CI copies the tagged source tree next to this PKGBUILD.
 pkgname=dk2b
-pkgver=0.1.0rc1
+pkgver=0.1.0rc2
 pkgrel=1
 pkgdesc='Dota 2 recorder, desktop manager and external overlay'
 arch=('x86_64')
@@ -15,9 +15,22 @@ build() {
     cargo build --release --locked -p dk2b
 }
 
+check() {
+    cd "$startdir/source"
+    cargo test --release --locked -p dk2b
+}
+
 package() {
     install -Dm755 "$startdir/source/target/release/dk2b" "$pkgdir/usr/bin/dk2b"
     install -Dm644 "$startdir/source/README.md" "$pkgdir/usr/share/doc/dk2b/README.md"
-    install -Dm644 "$startdir/source/packaging/arch/dk2b.desktop" "$pkgdir/usr/share/applications/dk2b.desktop"
+    install -Dm644 "$startdir/source/packaging/arch/dk2b.desktop" "$pkgdir/usr/share/applications/cy.hexor.dk2b.desktop"
+    install -Dm644 "$startdir/source/packaging/arch/cy.hexor.dk2b.metainfo.xml" "$pkgdir/usr/share/metainfo/cy.hexor.dk2b.metainfo.xml"
+    install -Dm644 "$startdir/source/packaging/assets/dk2b.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/cy.hexor.dk2b.svg"
+    for size in 16 24 32 48 64 128 256 512; do
+        icon="$startdir/source/packaging/assets/dk2b-$size.png"
+        if [[ "$size" == 256 ]]; then icon="$startdir/source/packaging/assets/dk2b.png"; fi
+        install -Dm644 "$icon" "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/cy.hexor.dk2b.png"
+    done
     install -Dm644 "$startdir/source/rust/app/assets/phosphor/LICENSE" "$pkgdir/usr/share/licenses/dk2b/phosphor-LICENSE"
+    install -Dm644 "$startdir/source/rust/app/assets/noto-sans-jp/OFL.txt" "$pkgdir/usr/share/licenses/dk2b/noto-sans-jp-OFL.txt"
 }

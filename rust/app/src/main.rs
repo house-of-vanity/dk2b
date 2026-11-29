@@ -6,6 +6,7 @@ mod ai_cli;
 mod ai_db;
 mod ai_tools;
 mod answer_guard;
+mod app_icon;
 mod assets;
 mod chat_layout;
 mod chat_text;

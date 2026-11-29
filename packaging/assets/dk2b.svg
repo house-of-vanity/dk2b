@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>dk2b</title>
+  <desc>Mint D with a recording indicator on a dark rounded tile</desc>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="#121821"/>
+  <path d="M64 58H118C164 58 190 84 190 128S164 198 118 198H64ZM100 92V164H118C141 164 154 152 154 128S141 92 118 92Z" fill="#68ddaa" fill-rule="evenodd"/>
+  <circle cx="190" cy="190" r="27" fill="#121821"/>
+  <circle cx="190" cy="190" r="18" fill="#ff706d"/>
+</svg>

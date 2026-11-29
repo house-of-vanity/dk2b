@@ -132,8 +132,12 @@ pub fn run(
     config: crate::config::Config,
     directory: PathBuf,
 ) -> eframe::Result {
+    #[cfg(windows)]
+    crate::app_icon::set_windows_identity();
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id(crate::app_icon::APP_ID)
+            .with_icon(crate::app_icon::window_icon())
             .with_title(if std::env::var_os("DOKA_UI_PREVIEW").is_some() {
                 "dk2b — TEST PREVIEW"
             } else {
@@ -471,6 +475,11 @@ impl BuddyApp {
         }
         ui.horizontal(|ui| {
             ui.heading(RichText::new("DK2B").color(GREEN));
+            ui.label(
+                RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                    .size(11.0)
+                    .color(MUTED),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button(localized_format!(
@@ -1050,52 +1059,59 @@ impl BuddyApp {
             });
         });
         self.review_timeline(ui, detail);
-        ui.group(|ui| {
+        ui.push_id(("recorded_ai_recommendations", detail.summary.id), |ui| {
             let ru = i18n::lang(ui) == Language::Russian;
-            ui.strong(if ru {
+            let open = ui.button(if ru {
                 "Рекомендации ИИ в этот момент"
             } else {
                 "AI recommendations at this time"
             });
-            egui::ScrollArea::vertical()
-                .id_salt(("recorded_ai_recommendations", detail.summary.id))
-                .max_height(150.0)
-                .min_scrolled_height(150.0)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if let Some(plan) = &detail.replay.recorded {
-                        if plan.generating {
-                            ui.weak(if ru {
-                                "ИИ обрабатывает рекомендации…"
+            // Keep the timeline, snapshot and composer in place at the minimum
+            // window size. The recorded purchase list can be longer than the
+            // available history pane, so it belongs in an anchored surface.
+            egui::Popup::from_toggle_button_response(&open)
+                .width(ui.available_width().clamp(240.0, 440.0))
+                .show(|ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("recorded_ai_purchases")
+                        .max_height(150.0)
+                        .min_scrolled_height(150.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if let Some(plan) = &detail.replay.recorded {
+                                if plan.generating {
+                                    ui.weak(if ru {
+                                        "ИИ обрабатывает рекомендации…"
+                                    } else {
+                                        "AI is processing recommendations…"
+                                    });
+                                }
+                                if let Some(error) = &plan.error {
+                                    ui.colored_label(egui::Color32::LIGHT_RED, error);
+                                }
+                                for purchase in &plan.purchases {
+                                    ui.label(format!(
+                                        "{} · {} — {}",
+                                        purchase.item.trim_start_matches("item_"),
+                                        purchase.cost,
+                                        purchase.reason_for(i18n::lang(ui))
+                                    ));
+                                }
+                                if plan.purchases.is_empty() {
+                                    ui.weak(if ru {
+                                        "Рекомендаций о покупке пока нет"
+                                    } else {
+                                        "No purchase recommendations yet"
+                                    });
+                                }
                             } else {
-                                "AI is processing recommendations…"
-                            });
-                        }
-                        if let Some(error) = &plan.error {
-                            ui.colored_label(egui::Color32::LIGHT_RED, error);
-                        }
-                        for purchase in &plan.purchases {
-                            ui.label(format!(
-                                "{} · {} — {}",
-                                purchase.item.trim_start_matches("item_"),
-                                purchase.cost,
-                                purchase.reason_for(i18n::lang(ui))
-                            ));
-                        }
-                        if plan.purchases.is_empty() {
-                            ui.weak(if ru {
-                                "Рекомендаций о покупке пока нет"
-                            } else {
-                                "No purchase recommendations yet"
-                            });
-                        }
-                    } else {
-                        ui.weak(if ru {
-                            "На этот момент рекомендации ИИ не записаны"
-                        } else {
-                            "No AI recommendations recorded at this time"
+                                ui.weak(if ru {
+                                    "На этот момент рекомендации ИИ не записаны"
+                                } else {
+                                    "No AI recommendations recorded at this time"
+                                });
+                            }
                         });
-                    }
                 });
         });
         ui.separator();

@@ -138,13 +138,15 @@ impl Eligibility {
     }
 }
 
+// Four options are the target, but safety filtering and purchases can leave fewer.
+// Keep useful validated directions rather than discarding the whole plan.
 fn ready_directions(plan: &OverlayPlan) -> bool {
     plan.intents.len() >= 3
         && plan.intents.iter().all(|branch| {
             branch
                 .purpose
                 .is_some_and(|purpose| branch.id == purpose.key())
-                && branch.purchases.len() >= 4
+                && !branch.purchases.is_empty()
         })
         && plan
             .intents
@@ -837,7 +839,7 @@ impl Coach {
                         .map(|b| (b.id.clone(), b.purchases.clone()))
                         .collect();
                     prioritize_branches(&matchup, &mut intents, &shop, &queued);
-                    intents.retain(|branch| branch.purchases.len() >= 4);
+                    intents.retain(|branch| !branch.purchases.is_empty());
                     if intents.len() >= 3 {
                         let active = intents
                             .iter()
@@ -874,7 +876,7 @@ impl Coach {
                             .retain(|item, _| !work.avoid.contains(item) || queued.contains(item));
                         matchup.prioritize(purpose, &mut purchases, &alternatives, &queued);
                     }
-                    if purchases.len() >= 4 {
+                    if !purchases.is_empty() {
                         if let Some(branch) = next
                             .intents
                             .iter_mut()
@@ -1037,12 +1039,11 @@ impl Work {
             proposed.retain(|option| !picks.iter().any(|p| p.item == option.item));
             picks.extend(proposed);
             picks.truncate(4);
-            if picks.len() >= 4 {
+            if !picks.is_empty() {
                 outcome.purchases = Some(picks);
             } else {
                 outcome.error = Some(
-                    "The model did not return four eligible purchases with bilingual reasons."
-                        .into(),
+                    "The model did not return eligible purchases with bilingual reasons.".into(),
                 );
             }
         } else {
@@ -1059,7 +1060,7 @@ impl Work {
                     continue;
                 }
                 let purchases = Self::purchases(&value["purchases"], shop);
-                if purchases.len() < 4 {
+                if purchases.is_empty() {
                     continue;
                 }
                 intents.push(BuildIntent {

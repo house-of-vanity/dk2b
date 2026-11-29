@@ -1,15 +1,30 @@
 //! Native, non-activating tooltip surfaces for the external HUD.
 use eframe::egui::{self, RichText};
 
-pub fn show(ctx: &egui::Context, anchor: egui::Rect, mut content: impl FnMut(&mut egui::Ui)) {
+pub fn show(
+    ctx: &egui::Context,
+    anchor: egui::Rect,
+    mut content: impl FnMut(&mut egui::Ui),
+) -> Option<egui::Rect> {
     let origin = ctx.input(|i| i.viewport().inner_rect.map(|r| r.min));
-    let Some(origin) = origin else {
-        return;
-    };
-    // Position in desktop points; the tooltip has its own native clipping boundary.
-    let position = origin + egui::vec2(anchor.left(), anchor.bottom() + 5.);
     let id = egui::ViewportId::from_hash_of(("hud_native_tooltip", ctx.viewport_id()));
-    ctx.show_viewport_immediate(
+    if ctx.embed_viewports() || origin.is_none() {
+        // Embedded/backends without native viewport geometry still need a
+        // real anchored card, including its hoverable bounds.
+        return egui::Tooltip::always_open(
+            ctx.clone(),
+            egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hud_tooltip")),
+            egui::Id::new(("hud_tooltip", id)),
+            anchor,
+        )
+        .gap(3.0)
+        .show(|ui| content(ui))
+        .map(|response| response.response.rect);
+    }
+    // Position in desktop points; the tooltip has its own native clipping boundary.
+    let local_position = egui::pos2(anchor.left(), anchor.bottom() + 5.0);
+    let position = origin.unwrap() + local_position.to_vec2();
+    let size = ctx.show_viewport_immediate(
         id,
         egui::ViewportBuilder::default()
             .with_title("dk2b tooltip")
@@ -44,8 +59,10 @@ pub fn show(ctx: &egui::Context, anchor: egui::Rect, mut content: impl FnMut(&mu
                 196.,
                 panel.response.rect.height(),
             )));
+            panel.response.rect.size()
         },
     );
+    Some(egui::Rect::from_min_size(local_position, size))
 }
 
 pub trait Hover: Sized {

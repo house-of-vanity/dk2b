@@ -1,7 +1,20 @@
 [Desktop Entry]
+Version=1.0
 Type=Application
 Name=dk2b
-Comment=Dota 2 recorder and overlay
+GenericName=Dota 2 companion
+GenericName[ru]=Помощник для Dota 2
+GenericName[ja]=Dota 2 コンパニオン
+Comment=Record Dota 2 matches, review gameplay and use an in-game overlay
+Comment[ru]=Запись матчей Dota 2, просмотр игры и игровой оверлей
+Comment[ja]=Dota 2 の試合を記録・確認し、ゲーム内オーバーレイを利用
 Exec=dk2b
+TryExec=dk2b
+Icon=cy.hexor.dk2b
 Terminal=false
-Categories=Game;Utility;
+Categories=Game;
+Keywords=Dota;Dota 2;match;recorder;overlay;coach;
+Keywords[ru]=Dota;Dota 2;матч;запись;оверлей;помощник;
+Keywords[ja]=Dota;Dota 2;試合;記録;オーバーレイ;
+StartupWMClass=cy.hexor.dk2b
+StartupNotify=false

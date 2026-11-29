@@ -45,19 +45,7 @@ impl NativeTray {
             &items[3],
         ])?;
 
-        let mut rgba = Vec::with_capacity(32 * 32 * 4);
-        for y in 0..32 {
-            for x in 0..32 {
-                let mark = (8..12).contains(&x) && (7..25).contains(&y)
-                    || (12..21).contains(&x) && ((7..11).contains(&y) || (21..25).contains(&y))
-                    || (21..25).contains(&x) && (11..21).contains(&y);
-                rgba.extend_from_slice(if mark {
-                    &[104, 221, 170, 255]
-                } else {
-                    &[18, 24, 33, 255]
-                });
-            }
-        }
+        let rgba = crate::app_icon::rgba(32).into_raw();
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip(tooltip(language))

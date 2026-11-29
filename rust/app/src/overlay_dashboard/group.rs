@@ -467,9 +467,9 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
         label
     };
     let timer = painter.layout_no_wrap(label, FontId::monospace(10.), color);
-    // Always budget the coin and a three-digit clock, even while this player is alive.
-    let timer_width = if compact { 35. } else { 25. };
-    let tp_width = 22.;
+    // Always budget the coin and a minutes-and-seconds respawn clock, even while this player is alive.
+    let timer_width = if compact { 45. } else { 25. };
+    let tp_width = if compact { 27. } else { 22. };
     let timer_rect = Rect::from_min_max(
         egui::pos2(row_rect.right() - timer_width - tp_width, row_rect.top()),
         egui::pos2(row_rect.right() - tp_width, row_rect.bottom()),
@@ -603,9 +603,7 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
         timer_rect.right() - timer.size().x,
         mid - timer.size().y * 0.5,
     );
-    if timer.text() != "—" {
-        ui.painter_at(timer_rect).galley(text_at, timer, color);
-    }
+    ui.painter_at(timer_rect).galley(text_at, timer, color);
     let mut timer_hover = timer_rect;
     if let Some(MiniState::Dead(death)) = mini {
         timer_hover.min.x = timer_rect.left() + BUYBACK_SPACE;

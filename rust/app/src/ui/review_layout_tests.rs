@@ -133,6 +133,46 @@ struct Label {
     clip: Rect,
 }
 
+#[test]
+fn desktop_version_stays_beside_title_and_header_controls_fit() {
+    for width in [640.0, 1120.0] {
+        for language in [Language::English, Language::Russian, Language::Japanese] {
+            let (mut app, _commands, _directory) = archived_app();
+            app.tab = Tab::Settings;
+            let ctx = egui::Context::default();
+            app.apply_language(&ctx, language);
+            let size = egui::vec2(width, 480.0);
+            let mut labels = Vec::new();
+            for _ in 0..2 {
+                labels = frame_labels(ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::TopBottomPanel::top("header").show(ctx, |ui| app.top_bar(ui));
+                    },
+                ));
+            }
+            let title = visible(&labels, "DK2B", size);
+            let version = visible(&labels, concat!("v", env!("CARGO_PKG_VERSION")), size);
+            assert!(version.rect.left() > title.rect.right());
+            assert!((version.rect.center().y - title.rect.center().y).abs() < 5.0);
+            for label in &labels {
+                assert!(
+                    label
+                        .clip
+                        .intersect(Rect::from_min_size(Pos2::ZERO, size))
+                        .expand(1.0)
+                        .contains_rect(label.rect),
+                    "Header label clipped: {} in {width}px",
+                    label.text
+                );
+            }
+        }
+    }
+}
+
 fn frame(
     ctx: &egui::Context,
     app: &mut BuddyApp,
@@ -371,12 +411,27 @@ fn overlay_drag_starts_on_dashboard_text_empty_space_and_frame_padding() {
     let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
     snapshot.live = Some(snapshot.selected.as_ref().unwrap().latest.clone());
     snapshot.live_match_id = Some(MATCH);
+    snapshot.party.nickname = "Test".into();
     app.interactive = true;
     let ctx = egui::Context::default();
-    let labels = overlay_frame(&ctx, &mut app, vec![]).0;
-    let farm = visible(&labels, "dk2b", OVERLAY_SIZE).rect.center();
-    let margin = egui::pos2(4.0, farm.y);
-    let empty = egui::pos2(85.0, farm.y);
+    let layout = overlay_layout(&ctx, &mut app, OVERLAY_SIZE, vec![]);
+    // The current dashboard paints the player's nickname, not a dk2b title.
+    // Derive all hit points from what is actually drawn rather than the old header.
+    let farm = visible(&layout.labels, "Test", OVERLAY_SIZE).rect.center();
+    let panel = layout
+        .rectangles
+        .iter()
+        .find(|rect| rect.left() < 3.0 && rect.top() < 3.0 && rect.contains(farm))
+        .expect("Missing painted overlay frame");
+    let margin = egui::pos2(panel.left() + 1.0, farm.y);
+    let empty = panel.center();
+    assert!(panel.contains(margin) && panel.contains(empty));
+    assert!(
+        layout
+            .labels
+            .iter()
+            .all(|label| !label.rect.contains(empty))
+    );
     for from in [farm, margin, empty] {
         assert_eq!(
             overlay_gesture(&ctx, &mut app, Primary, from, from + egui::vec2(15.0, 8.0)),
@@ -863,6 +918,88 @@ fn archive_snapshot_stays_above_scrollable_chat_and_sends_at_selected_time() {
     let labels = frame(&ctx, &mut app, size, vec![]);
     visible(&labels, "Ask about this match…", size);
     visible(&labels, "N", size);
+}
+
+#[test]
+fn recorded_purchase_popover_preserves_archive_controls_and_updates_at_the_cursor() {
+    use crate::model::{OverlayPlan, PurchaseOption};
+    for size in [egui::vec2(640.0, 480.0), egui::vec2(1200.0, 820.0)] {
+        let (mut app, commands, _directory) = archived_app();
+        let plan = |reason: &str| OverlayPlan {
+            purchases: vec![PurchaseOption {
+                item: "blink".into(),
+                cost: 2250,
+                reason: reason.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
+            .selected
+            .as_mut()
+            .unwrap()
+            .replay
+            .recorded = Some(plan("Recorded purchase"));
+        let ctx = egui::Context::default();
+        install_font(&ctx);
+        frame(&ctx, &mut app, size, vec![]);
+        let baseline = frame(&ctx, &mut app, size, vec![]);
+        let names = [
+            "AI recommendations at this time",
+            "HP",
+            "AI",
+            "Ask about this match…",
+        ];
+        let expected: Vec<_> = names
+            .iter()
+            .map(|name| visible(&baseline, name, size).rect)
+            .collect();
+        click(&ctx, &mut app, size, expected[0].center());
+        frame(&ctx, &mut app, size, vec![]);
+        let opened = frame(&ctx, &mut app, size, vec![]);
+        visible(&opened, "blink · 2250 — Recorded purchase", size);
+        for (name, rect) in names.iter().zip(&expected) {
+            assert_eq!(visible(&opened, name, size).rect, *rect);
+        }
+        // The open surface follows the selected recording state without
+        // allocating room in the snapshot/transcript beneath its anchor.
+        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
+            .selected
+            .as_mut()
+            .unwrap()
+            .replay
+            .recorded = Some(plan("Purchase at another cursor"));
+        let updated = frame(&ctx, &mut app, size, vec![]);
+        visible(&updated, "blink · 2250 — Purchase at another cursor", size);
+        for (name, rect) in names.iter().zip(&expected) {
+            assert_eq!(visible(&updated, name, size).rect, *rect);
+        }
+        frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        let closed = frame(&ctx, &mut app, size, vec![]);
+        assert!(
+            !closed
+                .iter()
+                .any(|label| label.text.contains("Purchase at another cursor"))
+        );
+        for (name, rect) in names.iter().zip(&expected) {
+            assert_eq!(visible(&closed, name, size).rect, *rect);
+        }
+        assert!(
+            commands.try_recv().is_err(),
+            "Opening recorded advice must not contact AI"
+        );
+    }
 }
 
 #[test]

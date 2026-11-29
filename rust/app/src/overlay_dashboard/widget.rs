@@ -410,15 +410,15 @@ fn refresh_icon(
         .collect();
     let end = *points.last().unwrap();
     ui.painter()
-        .add(egui::Shape::line(points, egui::Stroke::new(1.2, color)));
+        .add(egui::Shape::line(points, egui::Stroke::new(1.2_f32, color)));
     let tangent = egui::Vec2::angled(angle + 4.8 + std::f32::consts::FRAC_PI_2);
     ui.painter().line_segment(
         [end, end - tangent.rot90() * 2.5 - tangent * 2.5],
-        egui::Stroke::new(1.2, color),
+        egui::Stroke::new(1.2_f32, color),
     );
     ui.painter().line_segment(
         [end, end + tangent.rot90() * 2.5 - tangent * 2.5],
-        egui::Stroke::new(1.2, color),
+        egui::Stroke::new(1.2_f32, color),
     );
     if spinning || clicked {
         ui.ctx()

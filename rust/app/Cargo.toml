@@ -3,6 +3,9 @@ name = "dk2b"
 version = "0.1.0-rc2"
 edition = "2024"
 
+[build-dependencies]
+winresource = "0.1.34"
+
 [dependencies]
 dk2b-locales = { path = "../locales" }
 dk2b-ai-provider = { path = "../ai-provider" }
@@ -44,5 +47,5 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 
 [target.'cfg(windows)'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 

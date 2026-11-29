@@ -83,22 +83,30 @@ explains optional RC destinations, allowed epochs, and limits.
 
 ## Outputs and installation
 
-Each GitHub Release contains a Windows EXE, portable ZIP, Arch `.pkg.tar.zst`,
-and SHA256SUMS. The ZIP includes README and the embedded Phosphor font license.
+Each GitHub Release contains a Windows installer (`dk2b-setup-VERSION-x86_64.exe`),
+a standalone EXE, portable ZIP, Arch `.pkg.tar.zst`, and SHA256SUMS.
+The ZIP and installer include README and both embedded fonts' license notices.
 There is no root application license yet; WinGet says `License not specified`.
 
-The Arch package installs `/usr/bin/dk2b` and a desktop launcher with GTK, tray,
-X11, Wayland and xdotool dependencies. Arch version `0.1.0rc1` sorts before
-`0.1.0`; the application retains `0.1.0-rc1`. Stable and RC packages share the
-configured repository by default. A future-version RC can become the latest
-package. Use a separate authorized testing destination in the registry if needed.
+The Windows installer installs per user without elevation, registers dk2b in
+Start menu search and Installed apps, and provides a proper uninstaller.
+The optional desktop shortcut, Start menu entry, EXE, application window and tray
+share the same application icon and `cy.hexor.dk2b` identity. The desktop header
+shows `v` plus Cargo's package version beside the application name.
+
+The Arch package installs `/usr/bin/dk2b`, a localized
+`cy.hexor.dk2b.desktop` launcher, scalable and raster hicolor icons, and AppStream
+metadata. Window identity matches the launcher for X11/Wayland grouping.
+Arch version `0.1.0rc2` sorts before `0.1.0`; the application retains `0.1.0-rc2`.
+dk2b prereleases are routed to `hexor-pacman-rc`; stable releases go to
+`hexor-pacman`.
 
 After trusting the repository signing key, add to `/etc/pacman.conf`:
 
 ```ini
-[hexor-pacman]
+[hexor-pacman-rc]
 SigLevel = Required
-Server = https://repo.hexor.cy/repos/hexor-pacman/os/$arch
+Server = https://repo.hexor.cy/repos/hexor-pacman-rc/os/$arch
 ```
 
 For Windows, follow the certificate trust instructions in the
@@ -109,6 +117,19 @@ then run:
 winget install --source hexor --id Hexor.Dk2b --exact
 ```
 
+The shared publisher uses the Inno Setup package from rc2 onward. Its exact-tag
+override preserves the historical rc1 portable manifest. If WinGet cannot upgrade
+an existing rc1 portable installation across installer types, close dk2b using
+the tray's Quit command, uninstall that portable package, and install rc2:
+
+```powershell
+winget uninstall --source hexor --id Hexor.Dk2b --exact
+winget install --source hexor --id Hexor.Dk2b --exact --version 0.1.0-rc2
+```
+
+The application data directory is outside the installation directory and is not
+deleted by the new uninstaller.
+
 ## Retry and verification
 
 Published files are immutable. Reruns preserve release assets and accept an
@@ -116,6 +137,11 @@ existing OpenArtifact package only when its bytes match. Receipts are written
 after both platforms are verified. Partial publication is retried without
 deleting other packages or dropping earlier WinGet manifests. One shared
 publisher serializes catalog updates across projects.
+
+Both platform builds run the desktop regression tests before publishing. Windows
+also verifies a real per-user install, Start menu registration, executable metadata
+and uninstall on the disposable runner; Arch installs the built package and
+validates its desktop launcher and AppStream metadata.
 
 Local checks cover release metadata, publisher fixtures and script syntax.
 The publisher PR also builds and verifies a signed test WinGet source on Windows
