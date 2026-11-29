@@ -117,7 +117,7 @@ fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
         saved_prefs: OverlayPrefs::default(),
         prefs_path: directory.path().join("ui.json"),
         prefs_checked: Instant::now(),
-        overlay_controls: false,
+        pause_review: Default::default(),
         overlay_chat: false,
         overlay_size: egui::vec2(360.0, 300.0),
         visual_proof: false,
@@ -394,229 +394,6 @@ fn overlay_drag_starts_on_dashboard_text_empty_space_and_frame_padding() {
         overlay_gesture(&ctx, &mut app, Primary, farm, margin),
         [false; 3]
     );
-}
-
-#[test]
-fn overlay_drag_respects_buttons_opacity_slider_and_chat_input() {
-    use egui::PointerButton::Primary;
-    let (mut app, _commands, _directory) = archived_app();
-    app.interactive = true;
-    let ctx = egui::Context::default();
-    let labels = overlay_frame(&ctx, &mut app, vec![]).0;
-    let settings = visible(&labels, crate::phosphor::glyph("gear"), OVERLAY_SIZE)
-        .rect
-        .center();
-    // Moving off a pressed button must not hand the gesture to the window.
-    assert_eq!(
-        overlay_gesture(
-            &ctx,
-            &mut app,
-            Primary,
-            settings,
-            settings - egui::vec2(100.0, 0.0)
-        ),
-        [false; 3]
-    );
-    assert!(!app.overlay_controls);
-    assert_eq!(
-        overlay_gesture(&ctx, &mut app, Primary, settings, settings),
-        [false; 3]
-    );
-    assert!(app.overlay_controls);
-    overlay_frame(&ctx, &mut app, vec![]);
-    let menu = overlay_layout(&ctx, &mut app, OVERLAY_SIZE, vec![]);
-    let track = visible(&menu.labels, "22%", OVERLAY_SIZE).rect;
-    let previous_opacity = app.prefs.opacity;
-    assert_eq!(
-        overlay_gesture(
-            &ctx,
-            &mut app,
-            Primary,
-            track.lerp_inside(egui::vec2(0.1, 0.5)),
-            track.lerp_inside(egui::vec2(
-                if previous_opacity > 0.5 { 0.95 } else { 0.05 },
-                0.5
-            ))
-        ),
-        [false; 3]
-    );
-    assert!((previous_opacity - app.prefs.opacity).abs() > 0.1);
-
-    assert!(
-        app.overlay_controls,
-        "Slider interaction dismissed the menu"
-    );
-    overlay_gesture(&ctx, &mut app, Primary, settings, settings);
-    assert!(
-        !app.overlay_controls,
-        "The menu button must also dismiss the menu"
-    );
-    let labels = overlay_frame(&ctx, &mut app, vec![]).0;
-    let chat = visible(&labels, crate::phosphor::glyph("chat-circle"), OVERLAY_SIZE)
-        .rect
-        .center();
-    assert_eq!(
-        overlay_gesture(&ctx, &mut app, Primary, chat, chat),
-        [false; 3]
-    );
-    assert!(app.overlay_chat);
-    let labels = overlay_frame(&ctx, &mut app, vec![]).0;
-    let transcript = visible(&labels, "Ask about this match", OVERLAY_SIZE)
-        .rect
-        .center();
-    assert_eq!(
-        overlay_gesture(
-            &ctx,
-            &mut app,
-            Primary,
-            transcript,
-            transcript + egui::vec2(12.0, 4.0)
-        ),
-        [true, false, false]
-    );
-    let composer = visible(&labels, "Ask about this match…", OVERLAY_SIZE)
-        .rect
-        .center();
-    assert_eq!(
-        overlay_gesture(&ctx, &mut app, Primary, composer, composer),
-        [false; 3]
-    );
-    overlay_frame(&ctx, &mut app, vec![egui::Event::Text("hello".into())]);
-    assert_eq!(app.question, "hello");
-}
-
-#[test]
-fn overlay_options_anchor_below_settings_without_reflowing_and_close_on_dismissal() {
-    let (mut app, _commands, _dir) = archived_app();
-    let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
-    snapshot.live = Some(snapshot.selected.as_ref().unwrap().latest.clone());
-    snapshot.live_match_id = Some(MATCH);
-    app.interactive = true;
-    let ctx = egui::Context::default();
-    let size = OVERLAY_SIZE;
-    let base = overlay_layout(&ctx, &mut app, size, vec![]);
-    let trigger = visible(&base.labels, crate::phosphor::glyph("gear"), size).rect;
-    let farm = visible(&base.labels, "dk2b", size).rect;
-    let open = |app: &mut BuddyApp| {
-        click_overlay_at(&ctx, app, size, trigger.center());
-        overlay_layout(&ctx, app, size, vec![]);
-        assert!(app.overlay_controls);
-        overlay_layout(&ctx, app, size, vec![])
-    };
-    let menu = open(&mut app);
-    assert_eq!(
-        menu.height, base.height,
-        "Options resized the native overlay"
-    );
-    assert_eq!(visible(&menu.labels, "dk2b", size).rect, farm);
-    let action = overlay_menu_action(&menu.labels, "Return mouse to game", size);
-    let popup = menu
-        .rectangles
-        .iter()
-        .filter(|area| area.contains_rect(action) && !area.contains(trigger.center()))
-        .max_by(|a, b| a.area().total_cmp(&b.area()))
-        .expect("The menu must have its own background");
-    assert!(popup.top() >= trigger.bottom() - 1.);
-    assert!(
-        (popup.right() - trigger.right()).abs() < 35.,
-        "Popup {popup:?}, trigger {trigger:?}"
-    );
-    assert!(popup.left() > 0. && popup.left() < trigger.left());
-
-    overlay_frame(
-        &ctx,
-        &mut app,
-        vec![egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }],
-    );
-    assert!(!app.overlay_controls, "Escape left the menu open");
-    assert!(app.interactive);
-    open(&mut app);
-    let outside = egui::pos2(popup.left() * 0.5, action.center().y);
-    assert!(!popup.contains(outside));
-    click_overlay_at(&ctx, &mut app, size, outside);
-    assert!(!app.overlay_controls, "Clicking outside left the menu open");
-    assert!(app.interactive);
-}
-
-fn click_overlay_at(ctx: &egui::Context, app: &mut BuddyApp, size: Vec2, at: Pos2) {
-    for pressed in [true, false] {
-        overlay_layout(
-            ctx,
-            app,
-            size,
-            vec![
-                egui::Event::PointerMoved(at),
-                egui::Event::PointerButton {
-                    pos: at,
-                    pressed,
-                    button: egui::PointerButton::Primary,
-                    modifiers: Default::default(),
-                },
-            ],
-        );
-    }
-}
-
-fn overlay_menu_action(labels: &[Label], name: &str, size: Vec2) -> Rect {
-    let label = labels
-        .iter()
-        .find(|label| label.text.contains(name))
-        .unwrap_or_else(|| panic!("Missing menu action {name:?}"));
-    assert!(
-        label
-            .clip
-            .intersect(Rect::from_min_size(Pos2::ZERO, size))
-            .expand(1.)
-            .contains_rect(label.rect),
-        "{:?} at {:?} clipped to {:?} with screen {:?}",
-        label.text,
-        label.rect,
-        label.clip,
-        size
-    );
-    label.rect
-}
-
-#[test]
-fn overlay_menu_returns_input_in_both_languages_and_stays_closed_after_alt_i() {
-    for (language, action, size) in [
-        (Language::English, "Return mouse to game", OVERLAY_SIZE),
-        (
-            Language::Russian,
-            "Вернуть мышь в игру",
-            egui::vec2(304., 200.),
-        ),
-    ] {
-        let (mut app, _commands, _dir) = archived_app();
-        app.interactive = true;
-        app.overlay = true;
-        let ctx = egui::Context::default();
-        app.apply_language(&ctx, language);
-        let page = overlay_layout(&ctx, &mut app, size, vec![]);
-        let trigger = visible(&page.labels, crate::phosphor::glyph("gear"), size)
-            .rect
-            .center();
-        click_overlay_at(&ctx, &mut app, size, trigger);
-        overlay_layout(&ctx, &mut app, size, vec![]);
-        let menu = overlay_layout(&ctx, &mut app, size, vec![]);
-        let button = overlay_menu_action(&menu.labels, action, size);
-        assert!(app.interactive && app.overlay_controls);
-        click_overlay_at(&ctx, &mut app, size, button.center());
-        assert!(app.overlay && !app.interactive && !app.overlay_controls);
-        let passive = overlay_layout(&ctx, &mut app, size, vec![]);
-        overlay_menu_action(&passive.labels, "Alt+I", size);
-        app.toggle_overlay_input();
-        let interactive = overlay_layout(&ctx, &mut app, size, vec![]);
-        visible(&interactive.labels, crate::phosphor::glyph("gear"), size);
-        assert!(app.interactive && !app.overlay_controls);
-        assert!(!interactive.labels.iter().any(|l| l.text.contains(action)));
-    }
 }
 
 #[test]
@@ -1510,4 +1287,30 @@ fn sending_report_from_history_freezes_the_displayed_packet_and_chat_choice() {
         assert_eq!(draft.comment, "Why this item?");
         assert_eq!(draft.include_chat, include_chat);
     }
+}
+
+#[test]
+fn pause_review_dismisses_for_this_pause_and_rearms_after_resume() {
+    let (mut app, _commands, _directory) = archived_app();
+    let ctx = egui::Context::default();
+    let mut snapshot = app.snapshot.take().unwrap();
+    let set_pause = |snapshot: &mut std::sync::Arc<UiSnapshot>, paused| {
+        let state = std::sync::Arc::make_mut(snapshot);
+        state.live_match_id = Some(MATCH);
+        state.live = Some(
+            json!({"map":{"paused":paused,"clock_time":420},"player":{"kills":2,"deaths":1,"assists":3}}),
+        );
+    };
+    let mut state = pause_review::PauseReview::default();
+    set_pause(&mut snapshot, true);
+    state.observe(&snapshot, &ctx, &app.chat_text);
+    assert!(state.test_wait_for_review());
+    state.test_dismiss();
+    state.observe(&snapshot, &ctx, &app.chat_text);
+    assert!(!state.test_wait_for_review());
+    set_pause(&mut snapshot, false);
+    state.observe(&snapshot, &ctx, &app.chat_text);
+    set_pause(&mut snapshot, true);
+    state.observe(&snapshot, &ctx, &app.chat_text);
+    assert!(state.test_wait_for_review());
 }

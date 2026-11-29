@@ -1,6 +1,6 @@
 # CI copies the tagged source tree next to this PKGBUILD.
 pkgname=dk2b
-pkgver=0.1.0
+pkgver=0.1.0rc1
 pkgrel=1
 pkgdesc='Dota 2 recorder, desktop manager and external overlay'
 arch=('x86_64')

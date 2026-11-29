@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b-ai-provider"
-version = "0.1.0"
+version = "0.1.0-rc1"
 dependencies = [
  "anyhow",
  "serde",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b-dota-assets"
-version = "0.1.0"
+version = "0.1.0-rc1"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1142,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b-locales"
-version = "0.1.0"
+version = "0.1.0-rc1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b-report-types"
-version = "0.1.0"
+version = "0.1.0-rc1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b-report-wire"
-version = "0.1.0"
+version = "0.1.0-rc1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1173,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b-reports"
-version = "0.1.0"
+version = "0.1.0-rc1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b-reports-web"
-version = "0.1.0"
+version = "0.1.0-rc1"
 dependencies = [
  "dk2b-locales",
  "dk2b-report-types",

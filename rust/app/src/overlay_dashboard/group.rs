@@ -1,4 +1,5 @@
 use super::*;
+use crate::overlay_tooltip::Hover as _;
 use crate::{
     history_row::{clock_label, hero_name},
     overlay_metrics::{GroupRange, PlayerMetrics, group_range},
@@ -186,31 +187,6 @@ pub(super) fn show(
     if rows.is_empty() {
         return;
     }
-    ui.separator();
-    ui.horizontal(|ui| {
-        section(ui, tr(ui, "Fight readiness"));
-        let nearby: Vec<_> = rows
-            .iter()
-            .filter(|r| {
-                matches!(
-                    r.range,
-                    None | Some(GroupRange::Nearby | GroupRange::SameLane)
-                )
-            })
-            .collect();
-        if nearby.len() > 1 {
-            let ready = nearby
-                .iter()
-                .filter(|r| !r.stale && matches!(r.timing.timer, Timer::Ready))
-                .count();
-            ui.label(
-                RichText::new(format!("{ready}/{}", nearby.len()))
-                    .size(12.)
-                    .color(MUTED),
-            )
-            .on_hover_text(tr(ui, "Players ready on your lane or within 2,000 units"));
-        }
-    });
     for row in &rows {
         ui.push_id(
             row.raw["player"]["steamid"]
@@ -314,7 +290,7 @@ fn player_hint(
     knowledge: &ChatText,
 ) {
     let language = lang(ui);
-    ui.set_max_width(if compact { 165. } else { 250. });
+    ui.set_max_width(186.);
     let hero = hero_name(row.hero(), knowledge, language);
     ui.add(
         egui::Label::new(RichText::new(format!("{} · {hero}", row.nickname)).strong()).truncate(),
@@ -352,6 +328,9 @@ fn player_hint(
                     None => format!("{label} · {n:.0}"),
                 });
             }
+        }
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+            return;
         }
         for slot in 0..6 {
             if let Some(id) = row.raw["items"][format!("slot{slot}")]["name"]
@@ -424,18 +403,21 @@ fn draw_teleport(
             .map(|t| (t, if row.stale { MUTED } else { Color32::WHITE })),
         "sign-out",
     );
-    let label = match state {
-        readiness::State::Cooldown(s) => super::layout::clock(s),
-        readiness::State::Ready => "✓".into(),
-        _ => "—".into(),
-    };
-    ui.painter().rect_filled(
-        Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 11.), rect.max),
-        1.,
-        Color32::from_black_alpha(190),
-    );
-    super::layout::numeric(ui, rect, &label, 10., Color32::WHITE);
-    ui.interact(rect, id, Sense::hover()).on_hover_text(format!(
+    // Leave the scroll art visible. Only an active cooldown needs a badge.
+    if let readiness::State::Cooldown(seconds) = state {
+        let label = super::layout::clock(seconds);
+        let text = ui
+            .painter()
+            .layout_no_wrap(label, FontId::monospace(8.), GOLD);
+        let pos = rect.right_bottom() - text.size();
+        ui.painter_at(rect).rect_filled(
+            Rect::from_min_size(pos, text.size()),
+            2.,
+            Color32::from_black_alpha(200),
+        );
+        ui.painter_at(rect).galley(pos, text, GOLD);
+    }
+    ui.interact(rect, id, Sense::hover()).hud_hover(format!(
         "{} · {}",
         display_name(knowledge, "items", name, name),
         state.text(lang(ui))
@@ -466,7 +448,7 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
     let (height, max_icon, avatar_side, _font) = if compact {
         (24., 20., 18., 18.)
     } else {
-        (36., 29., 24., 22.)
+        (25., 21., 18., 17.)
     };
     let width = ui.available_width().max(1.);
     let (bounds, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
@@ -484,21 +466,17 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
     } else {
         label
     };
-    let timer = painter.layout_no_wrap(
-        label,
-        FontId::monospace(if compact { 13. } else { 14. }),
-        color,
-    );
+    let timer = painter.layout_no_wrap(label, FontId::monospace(10.), color);
     // Always budget the coin and a three-digit clock, even while this player is alive.
-    let timer_width = 61.;
-    let tp_width = 27.;
+    let timer_width = if compact { 35. } else { 25. };
+    let tp_width = 22.;
     let timer_rect = Rect::from_min_max(
         egui::pos2(row_rect.right() - timer_width - tp_width, row_rect.top()),
         egui::pos2(row_rect.right() - tp_width, row_rect.bottom()),
     );
     let count = row.timing.slots.len().min(8);
-    let gap = 3.;
-    let fixed_name = if compact { 0. } else { 78. };
+    let gap = 1.;
+    let fixed_name = if compact { 42. } else { 51. };
     let area =
         timer_rect.left() - row_rect.left() - avatar_side - fixed_name - gap * (count as f32 + 1.);
     let side = if count == 0 {
@@ -519,21 +497,21 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
             egui::pos2(x, row_rect.top()),
             egui::pos2(x + name_width - gap, row_rect.bottom()),
         );
-        let title = Rect::from_min_size(name_rect.min, egui::vec2(name_rect.width(), 13.));
+        let title = Rect::from_min_size(name_rect.min, egui::vec2(name_rect.width(), 9.));
         super::layout::text(
             ui,
             title,
             response.id.with("nickname"),
             row.nickname,
-            10.5,
+            8.5,
             Color32::WHITE,
         );
         for (i, field, maximum, tint) in [
-            (0, "health", "max_health", MINT),
+            (0, "health", "max_health", Color32::from_rgb(250, 118, 118)),
             (1, "mana", "max_mana", BLUE),
         ] {
             let line = Rect::from_min_size(
-                name_rect.min + egui::vec2(0., 15. + i as f32 * 9.),
+                name_rect.min + egui::vec2(0., 9. + i as f32 * 8.),
                 egui::vec2(name_rect.width(), 8.),
             );
             let value = (!row.stale)
@@ -558,13 +536,13 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
                     tint,
                 );
             }
-            super::layout::numeric(ui, line, &super::layout::number(value), 8.5, MUTED);
+            super::layout::numeric(ui, line, &super::layout::number(value), 8., tint);
         }
         identity = identity.union(name_rect);
         x += name_width;
     }
     ui.interact(identity, response.id.with("player"), Sense::hover())
-        .on_hover_ui(|ui| player_hint(ui, row, hint, color, compact, icons, knowledge));
+        .hud_hover_ui(|ui| player_hint(ui, row, hint, color, compact, icons, knowledge));
     for (index, slot) in row.timing.slots.iter().take(8).enumerate() {
         let rect = Rect::from_min_size(egui::pos2(x, mid - side / 2.), egui::Vec2::splat(side));
         let state = if unconfirmed_spells {
@@ -586,9 +564,9 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
                 .and_then(|s| s.strip_prefix('_'))
                 .unwrap_or(slot.name);
             let title = display_name(knowledge, "abilities", slot.name, fallback);
-            response.on_hover_ui(|ui| {
+            response.hud_hover_ui(|ui| {
                 ui.set_max_width(170.);
-                ui.strong(title);
+                ui.strong(&title);
                 ui.colored_label(
                     tint,
                     if unconfirmed_spells {
@@ -617,15 +595,17 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
         x += side + gap;
     }
     let tp = Rect::from_min_size(
-        egui::pos2(row_rect.right() - 24., mid - 12.),
-        egui::vec2(24., 24.),
+        egui::pos2(row_rect.right() - 21., mid - 8.),
+        egui::vec2(21., 16.),
     );
     draw_teleport(ui, row, tp, response.id.with("tp"), icons, knowledge);
     let text_at = egui::pos2(
         timer_rect.right() - timer.size().x,
         mid - timer.size().y * 0.5,
     );
-    painter.galley(text_at, timer, color);
+    if timer.text() != "—" {
+        ui.painter_at(timer_rect).galley(text_at, timer, color);
+    }
     let mut timer_hover = timer_rect;
     if let Some(MiniState::Dead(death)) = mini {
         timer_hover.min.x = timer_rect.left() + BUYBACK_SPACE;
@@ -646,10 +626,10 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
             coin,
         );
         ui.interact(buyback_rect, response.id.with("buyback"), Sense::hover())
-            .on_hover_text(hint);
+            .hud_hover(hint);
     }
     ui.interact(timer_hover, response.id.with("time"), Sense::hover())
-        .on_hover_ui(|ui| player_hint(ui, row, hint, color, compact, icons, knowledge));
+        .hud_hover_ui(|ui| player_hint(ui, row, hint, color, compact, icons, knowledge));
 }
 
 #[cfg(test)]

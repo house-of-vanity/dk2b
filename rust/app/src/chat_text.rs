@@ -147,6 +147,9 @@ impl ChatText {
         cache.entries.insert(key, cached.clone());
         cached
     }
+    pub(crate) fn shared_catalog(&self) -> Arc<RwLock<Catalog>> {
+        self.catalog.clone()
+    }
     pub fn purchase_progress(
         &self,
         raw: &serde_json::Value,
@@ -255,6 +258,20 @@ impl ChatText {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(100));
+        if viewport != egui::ViewportId::ROOT && on_source {
+            crate::overlay_tooltip::show(ctx, card.anchor, |ui| {
+                if let Ok(catalog) = self.catalog.read() {
+                    crate::entity_tooltip::show(ui, icons, &catalog, &card.entity);
+                }
+                if let Some((text, color)) = &card.status {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(text).size(10.).color(*color)).wrap(),
+                    );
+                }
+            });
+            self.active.borrow_mut().insert(viewport, card);
+            return;
+        }
         let result = egui::Tooltip::always_open(
             ctx.clone(),
             card.layer,

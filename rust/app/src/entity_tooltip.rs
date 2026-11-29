@@ -33,7 +33,7 @@ struct Card {
 }
 
 pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &Entity) {
-    ui.set_width(316.0);
+    ui.set_width(160.0);
     ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
     let definition = catalog.definition(entity);
     let title = definition
@@ -44,113 +44,31 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
             "heroes" => crate::entities::hero_title(&entity.name),
             _ => human(&entity.name),
         });
-    ui.horizontal(|ui| {
-        // An interactive child lets egui retain this tooltip while the pointer enters it.
-        ui.add(egui::Label::new(icon("book-open")).sense(egui::Sense::click()))
-            .on_hover_text(tr(ui, "Cached reference data"));
-        if let Some(texture) = icons.get(ui.ctx(), &entity.kind, &entity.name) {
-            ui.add(egui::Image::new(&texture).fit_to_exact_size(egui::vec2(45.0, 32.0)));
-        }
-        ui.add(egui::Label::new(RichText::new(&title).strong().size(16.0)).truncate())
-            .on_hover_text(&title);
-    });
+    ui.add(egui::Label::new(RichText::new(&title).strong().size(10.0)).truncate());
     let Some(d) = definition else {
-        ui.weak(tr(ui, "No cached data"));
         return;
     };
     let card = card(entity, d, lang(ui));
-    ui.horizontal(|ui| {
-        ui.set_height(24.0);
-        if let Some(cost) = card.cost {
-            ui.label(
-                RichText::new(format!("{} {cost}", icon("coins")))
-                    .color(GOLD)
-                    .size(12.0),
-            )
-            .on_hover_text(tr(ui, "Purchase cost"));
-        } else {
-            ui.weak(match entity.kind.as_str() {
-                "heroes" => tr(ui, "HERO"),
-                "abilities" => tr(ui, "ABILITY"),
-                _ => tr(ui, "ITEM"),
-            });
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let mut flags: Vec<_> = card
-                .flags
-                .iter()
-                .filter(|f| f.value != "Unknown" && !f.value.is_empty())
-                .collect();
-            flags.sort_by_key(|flag| flag_order(flag.title));
-            for flag in flags.into_iter().rev() {
-                paint_flag(ui, flag);
-            }
-        });
-    });
-    if !card.stats.is_empty() {
-        ui.separator();
-        for row in card.stats.chunks(2) {
-            ui.columns(2, |cols| {
-                for (col, stat) in cols.iter_mut().zip(row) {
-                    egui::Frame::new()
-                        .fill(Color32::from_rgb(20, 30, 41))
-                        .corner_radius(3)
-                        .inner_margin(egui::vec2(6.0, 3.0))
-                        .show(col, |ui| {
-                            ui.set_width(140.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!("{} {}", icon(stat.glyph), stat.label))
-                                        .size(10.0)
-                                        .color(MUTED),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&stat.label);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&stat.value)
-                                        .size(if stat.value.chars().count() > 20 {
-                                            10.0
-                                        } else {
-                                            12.0
-                                        })
-                                        .strong(),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&stat.value);
-                        });
-                }
-            });
-        }
+    let mut values = Vec::new();
+    if let Some(cost) = card.cost {
+        values.push(format!("{} {cost}", icon("coins")));
     }
-    if !card.mana.is_empty() || !card.cooldown.is_empty() {
-        ui.separator();
-        ui.horizontal(|ui| {
-            if !card.mana.is_empty() {
-                ui.label(
-                    RichText::new(format!("{} {}", icon("drop"), card.mana))
-                        .color(BLUE)
-                        .size(12.0),
-                )
-                .on_hover_text(tr(ui, "Mana cost by level"));
-            }
-            if !card.cooldown.is_empty() {
-                ui.label(
-                    RichText::new(format!(
-                        "{} {} {}",
-                        icon("timer"),
-                        card.cooldown,
-                        tr(ui, "s")
-                    ))
-                    .color(MUTED)
-                    .size(12.0),
-                )
-                .on_hover_text(tr(ui, "Cooldown by level"));
-            }
-        });
+    if !card.mana.is_empty() {
+        values.push(format!("{} {}", icon("drop"), card.mana));
     }
+    if !card.cooldown.is_empty() {
+        values.push(format!("{} {}", icon("timer"), card.cooldown));
+    }
+    if !values.is_empty() {
+        ui.add(egui::Label::new(RichText::new(values.join(" · ")).size(9.0)).truncate());
+    }
+    for stat in card.stats.iter().take(2) {
+        ui.add(
+            egui::Label::new(RichText::new(format!("{}: {}", stat.label, stat.value)).size(9.0))
+                .truncate(),
+        );
+    }
+    let _ = icons;
 }
 fn flag_order(title: &str) -> u8 {
     match title {

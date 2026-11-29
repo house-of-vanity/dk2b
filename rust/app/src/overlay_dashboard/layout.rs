@@ -1,4 +1,5 @@
-//! Shared bounded fields: changing content must never negotiate widget geometry.
+use crate::overlay_tooltip::Hover as _;
+// Shared bounded fields: changing content must never negotiate widget geometry.
 use eframe::egui::{self, Color32, FontId, Rect, Sense, Ui};
 
 pub(super) fn number(value: Option<f64>) -> String {
@@ -63,7 +64,7 @@ pub(super) fn text(ui: &mut Ui, rect: Rect, id: egui::Id, text: &str, size: f32,
         color,
     );
     if overflow > 0. {
-        response.on_hover_text(text);
+        response.hud_hover(text);
     }
 }
 

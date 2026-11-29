@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "doka-stats-rs"
-version = "0.1.0"
+version = "0.1.0-rc1"
 dependencies = [
  "napi",
  "napi-build",

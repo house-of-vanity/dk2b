@@ -144,7 +144,7 @@ fn ready_directions(plan: &OverlayPlan) -> bool {
             branch
                 .purpose
                 .is_some_and(|purpose| branch.id == purpose.key())
-                && branch.purchases.len() >= 2
+                && branch.purchases.len() >= 4
         })
         && plan
             .intents
@@ -314,7 +314,7 @@ fn keep_queued(
     let mut retained: Vec<_> = previous
         .iter()
         .filter(|p| queued.contains(&p.item))
-        .take(3)
+        .take(4)
         .cloned()
         .collect();
     if retained.is_empty() {
@@ -322,7 +322,7 @@ fn keep_queued(
     }
     alternatives.retain(|p| !retained.iter().any(|r| r.item == p.item));
     retained.append(alternatives);
-    retained.truncate(3);
+    retained.truncate(4);
     *alternatives = retained;
 }
 
@@ -711,7 +711,7 @@ impl Coach {
             })
             .cloned()
             .collect();
-        if keep.len() == 3 && self.combo_selected {
+        if keep.len() == 4 && self.combo_selected {
             return Ok(None);
         }
         let avoid = if intent.is_some() && !roster_review && !replay {
@@ -837,7 +837,7 @@ impl Coach {
                         .map(|b| (b.id.clone(), b.purchases.clone()))
                         .collect();
                     prioritize_branches(&matchup, &mut intents, &shop, &queued);
-                    intents.retain(|branch| branch.purchases.len() >= 2);
+                    intents.retain(|branch| branch.purchases.len() >= 4);
                     if intents.len() >= 3 {
                         let active = intents
                             .iter()
@@ -874,7 +874,7 @@ impl Coach {
                             .retain(|item, _| !work.avoid.contains(item) || queued.contains(item));
                         matchup.prioritize(purpose, &mut purchases, &alternatives, &queued);
                     }
-                    if purchases.len() >= 2 {
+                    if purchases.len() >= 4 {
                         if let Some(branch) = next
                             .intents
                             .iter_mut()
@@ -987,12 +987,12 @@ impl Work {
         } else if self.intent.is_some() {
             r#"Find alternative purchases for the player's selected_intent. The player explicitly chose this style. Retained quickbuy items are already included. Return {"purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}."#
         } else {
-            r#"Choose 3 or 4 distinct purposes from allowed_purposes for this hero and match, most useful first. Use each key once. Farm means clearing waves and camps; attack_damage means fighting heroes with regular attacks. Give each purpose exactly 3 realistic current item alternatives that support it. Return {"intents":[{"purpose":"pickoff","purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}]}. Produce all branches now."#
+            r#"Choose 3 or 4 distinct purposes from allowed_purposes for this hero and match, most useful first. Use each key once. Farm means clearing waves and camps; attack_damage means fighting heroes with regular attacks. Give each purpose exactly 4 realistic current item alternatives that support it. Return {"intents":[{"purpose":"pickoff","purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}]}. Produce all branches now."#
         };
         let messages = [
             json!({"role":"system","content":format!("dk2b_overlay_plan. {instruction} \
                 Choose only IDs from eligible_purchases. For each purpose consider observed opponents, allied coverage, attack type, abilities and inventory. \
-                Items in observed.expected_completed_items are already more than half assembled: treat them as completed for planning the next current purchase, never recommend them again. Choose one primary current purchase and two alternatives, not sequential future purchases. \
+                Items in observed.expected_completed_items are already more than half assembled: treat them as completed for planning the next current purchase, never recommend them again. Return exactly four distinct current purchases including retained quickbuy items; choose one primary current purchase and three alternatives, not sequential future purchases. \
                 Use observed.teammates to account for allied equipment, saves and spell availability. Missing or stale observations leave current availability unknown. \
                 Consult matchup and enemy_reference. Evasion matters for a right-click build; magic, saves and protecting channels have different needs. \
                 A known losing opponent normally calls for an optional counter. Explain an exception concretely. Missing scores are unknown. \
@@ -1036,12 +1036,12 @@ impl Work {
             let mut proposed = Self::purchases(&answer["purchases"], shop);
             proposed.retain(|option| !picks.iter().any(|p| p.item == option.item));
             picks.extend(proposed);
-            picks.truncate(3);
-            if picks.len() >= 2 {
+            picks.truncate(4);
+            if picks.len() >= 4 {
                 outcome.purchases = Some(picks);
             } else {
                 outcome.error = Some(
-                    "The model did not return two eligible purchases with bilingual reasons."
+                    "The model did not return four eligible purchases with bilingual reasons."
                         .into(),
                 );
             }
@@ -1059,7 +1059,7 @@ impl Work {
                     continue;
                 }
                 let purchases = Self::purchases(&value["purchases"], shop);
-                if purchases.len() < 2 {
+                if purchases.len() < 4 {
                     continue;
                 }
                 intents.push(BuildIntent {
@@ -1125,7 +1125,7 @@ impl Work {
                     })
                     .unwrap_or_default(),
             });
-            if valid.len() == 3 {
+            if valid.len() == 4 {
                 break;
             }
         }

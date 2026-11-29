@@ -2,6 +2,7 @@ use super::{GREEN, MUTED};
 use crate::i18n::{diagnostic, lang, tr};
 use crate::icons::Icons;
 use crate::model::{PartyCommand, PartyPeer, PartySnapshot, now_ms};
+use crate::overlay_tooltip::Hover as _;
 use crate::phosphor::glyph;
 use eframe::egui::{self, Button, Color32, RichText, Ui};
 use std::time::{Duration, Instant};
@@ -114,7 +115,7 @@ fn member_chip(
         .galley(origin - egui::vec2(0., label.size().y / 2.), label, color);
     let title = format!("{name} · {status}");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &title));
-    response.on_hover_text(title);
+    response.hud_hover(title);
 }
 
 impl PartyUi {
@@ -190,7 +191,7 @@ impl PartyUi {
                     };
                     let open = ui
                         .add(Button::new(add).min_size(egui::vec2(25., 20.)))
-                        .on_hover_text(if party.incoming.is_empty() {
+                        .hud_hover(if party.incoming.is_empty() {
                             language.text("Contacts and invitations")
                         } else {
                             language.text("Incoming invitation")
@@ -207,7 +208,7 @@ impl PartyUi {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .small_button(glyph("sign-out"))
-                                .on_hover_text(language.text("Leave party"))
+                                .hud_hover(language.text("Leave party"))
                                 .clicked()
                             {
                                 command = Some(PartyCommand::Leave);
@@ -319,7 +320,7 @@ impl PartyUi {
                         } else {
                             if ui
                                 .small_button(glyph("x"))
-                                .on_hover_text(language.text("Forget contact"))
+                                .hud_hover(language.text("Forget contact"))
                                 .clicked()
                             {
                                 *command =
@@ -354,7 +355,7 @@ impl PartyUi {
         };
         if ui
             .add_enabled(!party.endpoint_id.is_empty(), Button::new(label).small())
-            .on_hover_text(&party.endpoint_id)
+            .hud_hover(&party.endpoint_id)
             .clicked()
         {
             ui.ctx().copy_text(party.endpoint_id.clone());
@@ -415,7 +416,7 @@ impl PartyUi {
         ui.horizontal_wrapped(|ui| {
             ui.label("ID");
             ui.monospace(short_id(&party.endpoint_id))
-                .on_hover_text(&party.endpoint_id);
+                .hud_hover(&party.endpoint_id);
             self.copy_id(ui, party);
             if ui
                 .add_enabled(
@@ -497,12 +498,15 @@ fn ping_button(ui: &mut Ui, peer: &PartyPeer) -> bool {
             format!("{} {}", language.text("Ping"), peer_name(peer)),
         )
     });
-    if peer.probe.is_some() && response.contains_pointer() {
+    if ui.ctx().viewport_id() == egui::ViewportId::ROOT
+        && peer.probe.is_some()
+        && response.contains_pointer()
+    {
         // Keep the result visible when the pointer stays on the button after
         // clicking. Ordinary egui hover tips wait for a new pointer movement.
         egui::Tooltip::for_widget(&response).show(|ui| ui.label(hint));
     } else {
-        response.clone().on_hover_text(hint);
+        response.clone().hud_hover(hint);
     }
     response.clicked()
 }
@@ -527,7 +531,7 @@ fn peer_row(ui: &mut Ui, icons: &mut Icons, peer: &PartyPeer, actions: impl FnOn
             } else {
                 language.text("Offline")
             };
-            response.on_hover_text(status);
+            response.hud_hover(status);
             let width = (ui.available_width() - 163.).max(30.);
             ui.allocate_ui_with_layout(
                 egui::vec2(width, 28.),
@@ -536,7 +540,7 @@ fn peer_row(ui: &mut Ui, icons: &mut Icons, peer: &PartyPeer, actions: impl FnOn
                     ui.set_width(width);
                     ui.spacing_mut().item_spacing.y = 0.;
                     ui.add(egui::Label::new(name).truncate())
-                        .on_hover_text(&peer.endpoint_id);
+                        .hud_hover(&peer.endpoint_id);
                     ui.label(RichText::new(status).size(10.).color(if peer.online {
                         GREEN
                     } else {

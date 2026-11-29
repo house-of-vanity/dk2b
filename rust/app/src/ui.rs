@@ -14,6 +14,7 @@ macro_rules! localized_format {
 
 mod archive_overlay;
 mod mini_overlay;
+mod pause_review;
 mod reports;
 use crate::history_row::{clock_label, hero_name};
 use crate::model::{
@@ -45,15 +46,15 @@ impl Default for OverlayPrefs {
 
 impl OverlayPrefs {
     fn scale(&self) -> f32 {
-        self.scale_percent[self.compact as usize].clamp(90, 150) as f32 / 100.
+        self.scale_percent[self.compact as usize].clamp(60, 250) as f32 / 100.
     }
 
     fn overlay_width(&self) -> f32 {
-        if self.compact { 244.0 } else { 304.0 }
+        if self.compact { 198.0 } else { 212.0 }
     }
 
     fn panel_margin(&self) -> f32 {
-        if self.compact { 5.0 } else { 8.0 }
+        if self.compact { 2.0 } else { 3.0 }
     }
 }
 
@@ -117,7 +118,7 @@ struct BuddyApp {
     saved_prefs: OverlayPrefs,
     prefs_path: PathBuf,
     prefs_checked: Instant,
-    overlay_controls: bool,
+    pause_review: pause_review::PauseReview,
     overlay_chat: bool,
     overlay_size: egui::Vec2,
     visual_proof: bool,
@@ -312,7 +313,7 @@ impl BuddyApp {
             prefs,
             prefs_path,
             prefs_checked: Instant::now(),
-            overlay_controls: false,
+            pause_review: Default::default(),
             overlay_chat: false,
             overlay_size,
             visual_proof,
@@ -387,7 +388,9 @@ impl BuddyApp {
                         .into(),
                 );
             }
-            self.snapshot = Some(std::sync::Arc::new(snapshot));
+            let snapshot = std::sync::Arc::new(snapshot);
+            self.pause_review.observe(&snapshot, ctx, &self.chat_text);
+            self.snapshot = Some(snapshot);
         }
         if let (Some(update), Some(current)) = (batch.team, &mut self.snapshot)
             && update.match_id == current.live_match_id
@@ -425,7 +428,6 @@ impl BuddyApp {
     fn toggle_overlay_input(&mut self) {
         self.overlay = true;
         self.interactive = !self.interactive;
-        self.overlay_controls = false;
     }
 
     fn native_events(&mut self, ctx: &egui::Context) {
@@ -1120,72 +1122,11 @@ impl BuddyApp {
 
     fn overlay_input_control(&mut self, ui: &mut egui::Ui) {
         let response = ui.checkbox(&mut self.interactive, tr(ui, "Use mouse in overlay"));
-        if response.changed() {
-            self.overlay_controls = false;
-        }
+
         response.on_hover_text(tr(
             ui,
             "Turn off to use the mouse in Dota. Alt+I switches between game and overlay.",
         ));
-    }
-
-    fn overlay_controls_popup(&mut self, ui: &mut egui::Ui) {
-        let anchor = ui
-            .small_button(crate::phosphor::glyph("gear"))
-            .on_hover_text(tr(ui, "Overlay settings"));
-        if anchor.clicked() {
-            self.overlay_controls = !self.overlay_controls;
-        }
-        let anchor_id = anchor.id.with("fixed_anchor");
-        let global = egui::PopupAnchor::from(&anchor);
-        if anchor.clicked() || !self.overlay_controls {
-            ui.ctx().data_mut(|d| d.insert_temp(anchor_id, global));
-        }
-        let fixed_anchor = ui
-            .ctx()
-            .data_mut(|d| d.get_temp::<egui::PopupAnchor>(anchor_id))
-            .unwrap_or(global);
-        let popup = egui::Popup::from_response(&anchor)
-            .anchor(fixed_anchor)
-            .id(anchor.id.with("overlay_settings"))
-            .open_bool(&mut self.overlay_controls)
-            .align(egui::emath::RectAlign::BOTTOM_END)
-            .layout(egui::Layout::top_down(egui::Align::Min))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .gap(2.0)
-            .frame(egui::Frame::popup(ui.style()).inner_margin(5))
-            .width(196.0)
-            .show(|ui| {
-                ui.set_width(196.0);
-                ui.spacing_mut().slider_width = 78.0;
-                Self::opacity_control(ui, &mut self.prefs.opacity);
-                ui.horizontal(|ui| {
-                    ui.label(crate::phosphor::glyph("arrows-out"))
-                        .on_hover_text(tr(ui, "Overlay scale · drag or type"));
-                    ui.add(
-                        egui::DragValue::new(
-                            &mut self.prefs.scale_percent[self.prefs.compact as usize],
-                        )
-                        .range(90..=150)
-                        .speed(1.)
-                        .suffix("%"),
-                    );
-                    if ui.small_button("100%").clicked() {
-                        self.prefs.scale_percent[self.prefs.compact as usize] = 100;
-                    }
-                });
-                ui.add(
-                    egui::Button::new(tr(ui, "Return mouse to game"))
-                        .shortcut_text("Alt+I")
-                        .min_size(egui::vec2(ui.available_width(), 19.0)),
-                )
-                .clicked()
-            });
-        if popup.is_some_and(|p| p.inner) {
-            self.interactive = false;
-            self.overlay_controls = false;
-            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-        }
     }
 
     fn persist_prefs(&mut self) {
@@ -1207,6 +1148,37 @@ impl BuddyApp {
     }
 
     fn overlay_panel(&mut self, ctx: &egui::Context) -> f32 {
+        let widget_bounds = ctx.content_rect();
+        // Consume before child fields can interpret the same wheel as text scrolling.
+        if self.interactive {
+            let delta = ctx.input_mut(|i| {
+                if (i.modifiers.ctrl || i.modifiers.shift)
+                    && i.pointer
+                        .hover_pos()
+                        .is_some_and(|p| widget_bounds.contains(p))
+                {
+                    let delta = i.raw_scroll_delta.y + i.raw_scroll_delta.x;
+                    i.raw_scroll_delta = egui::Vec2::ZERO;
+                    i.smooth_scroll_delta = egui::Vec2::ZERO;
+                    delta
+                } else {
+                    0.
+                }
+            });
+            if delta != 0. {
+                if ctx.input(|i| i.modifiers.ctrl) {
+                    let index = self.prefs.compact as usize;
+                    self.prefs.scale_percent[index] = (self.prefs.scale_percent[index]
+                        + if delta > 0. { 5 } else { -5 })
+                    .clamp(60, 250);
+                } else {
+                    self.prefs.opacity = (self.prefs.opacity
+                        + if delta > 0. { 0.05 } else { -0.05 })
+                    .clamp(0.35, 1.0);
+                }
+                ctx.request_repaint();
+            }
+        }
         let opacity = crate::native_overlay::paint_opacity(self.prefs.opacity);
         let content_width = self.prefs.overlay_width() - 2.0 * self.prefs.panel_margin() - 1.4;
         let scale = self.prefs.scale();
@@ -1236,7 +1208,12 @@ impl BuddyApp {
                         ui.set_width(content_width);
                         ui.style_mut().interaction.selectable_labels = false;
                         let top = ui.cursor().top();
-                        if self.prefs.compact {
+                        let fade = self.pause_review.transition(ui);
+                        ui.set_opacity((2. * fade - 1.).abs());
+                        if fade >= 0.5 {
+                            self.pause_review
+                                .draw(ui, self.interactive, &mut self.icons);
+                        } else if self.prefs.compact {
                             self.compact_overlay(ui);
                         } else {
                             self.overlay_content(ui);
@@ -1246,7 +1223,6 @@ impl BuddyApp {
                     .inner
             });
         if self.interactive
-            && !self.overlay_controls
             && let Some(pos) = ctx.input(|i| {
                 (i.pointer.primary_pressed() && i.pointer.primary_down())
                     .then(|| i.pointer.press_origin())
@@ -1272,48 +1248,7 @@ impl BuddyApp {
 
     fn overlay_content(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
-        if !self.interactive {
-            self.overlay_controls = false;
-        }
-        let title_text = "dk2b";
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(title_text).size(12.0).color(GREEN).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.interactive {
-                    if ui
-                        .small_button("×")
-                        .on_hover_text(tr(ui, "Hide · Alt+D"))
-                        .clicked()
-                    {
-                        self.overlay = false;
-                    }
-                    self.overlay_controls_popup(ui);
-                    self.overlay_size_button(ui);
-                    if ui
-                        .small_button(if self.overlay_chat {
-                            tr(ui, "Dashboard")
-                        } else {
-                            crate::phosphor::glyph("chat-circle")
-                        })
-                        .on_hover_text(if self.overlay_chat {
-                            tr(ui, "Return to match dashboard")
-                        } else {
-                            tr(ui, "Open match chat")
-                        })
-                        .clicked()
-                    {
-                        self.overlay_chat = !self.overlay_chat;
-                    }
-                } else {
-                    ui.label(
-                        RichText::new(tr(ui, "Alt+I · Use overlay"))
-                            .size(10.0)
-                            .color(MUTED),
-                    );
-                }
-            });
-        });
-        ui.add_space(2.0);
+
         if self.overlay_chat {
             self.chat_panel(ui, self.live_chat_match, true, None);
         } else {
@@ -1502,7 +1437,6 @@ impl eframe::App for BuddyApp {
                 self.interactive = false;
             }
             self.overlay_viewport = None;
-            self.overlay_controls = false;
             self.native_opacity = Default::default();
         }
         if self.prefs_checked.elapsed() > Duration::from_millis(600)
