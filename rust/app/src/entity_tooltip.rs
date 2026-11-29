@@ -7,6 +7,7 @@ use crate::{
 };
 use eframe::egui::{self, Color32, RichText};
 use serde_json::Value;
+#[path = "entity_tooltip/terms.rs"]
 mod terms;
 const MUTED: Color32 = Color32::from_rgb(145, 163, 182);
 const GREEN: Color32 = Color32::from_rgb(111, 222, 172);

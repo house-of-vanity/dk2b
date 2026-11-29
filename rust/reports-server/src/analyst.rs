@@ -22,7 +22,9 @@ pub async fn launch(
     question: &str,
     language: &str,
     workdir: &Path,
+    settings: dk2b_report_types::AnalystSettings,
 ) -> Result<i64> {
+    let config = selected_config(&settings)?;
     let question = question.trim();
     ensure!(
         !question.is_empty() && question.len() <= 16_000,
@@ -62,6 +64,7 @@ pub async fn launch(
         question: question.to_owned(),
         russian: language.to_ascii_lowercase().starts_with("ru"),
         workdir: workdir.to_owned(),
+        config,
     };
     tokio::spawn(job.complete());
     Ok(seq)
@@ -92,6 +95,7 @@ struct Job {
     question: String,
     russian: bool,
     workdir: PathBuf,
+    config: AiConfig,
 }
 
 impl Job {
@@ -123,7 +127,7 @@ impl Job {
     }
 
     async fn generate(&self) -> Result<String> {
-        let config = config()?;
+        let config = &self.config;
         let context =
             facts::Context::load(&self.db, &self.id, self.packet_id, self.requested_clock).await?;
         let language = if self.russian { "Russian" } else { "English" };
@@ -179,28 +183,78 @@ impl Job {
     }
 }
 
-fn config() -> Result<AiConfig> {
+pub fn defaults() -> dk2b_report_types::AnalystSettings {
     let get = |name| std::env::var(name).unwrap_or_default();
-    let provider = match get("DK2B_AI_PROVIDER").to_ascii_lowercase().as_str() {
+    dk2b_report_types::AnalystSettings {
+        provider: get("DK2B_AI_PROVIDER"),
+        model: get("DK2B_AI_MODEL"),
+        base_url: get("DK2B_AI_BASE_URL"),
+        api_key: String::new(),
+    }
+}
+
+fn selected_config(settings: &dk2b_report_types::AnalystSettings) -> Result<AiConfig> {
+    config_with_env(settings, |name| std::env::var(name).unwrap_or_default())
+}
+
+fn config_with_env(
+    settings: &dk2b_report_types::AnalystSettings,
+    get: impl Fn(&str) -> String,
+) -> Result<AiConfig> {
+    let default_provider = get("DK2B_AI_PROVIDER").to_ascii_lowercase();
+    let selected = if settings.provider.is_empty() {
+        default_provider.as_str()
+    } else {
+        settings.provider.as_str()
+    };
+    let provider = match selected {
         "" | "openai" => AiProvider::Openai,
         "claude" => AiProvider::Claude,
         "codex" => AiProvider::Codex,
         _ => anyhow::bail!("DK2B_AI_PROVIDER must be openai, claude or codex"),
     };
-    let model = get("DK2B_AI_MODEL");
+    let same_provider =
+        selected == default_provider || (selected == "openai" && default_provider.is_empty());
+    let model = if !settings.model.trim().is_empty() {
+        settings.model.trim().to_owned()
+    } else if same_provider {
+        get("DK2B_AI_MODEL")
+    } else {
+        String::new()
+    };
+    ensure!(
+        model.len() <= 200 && settings.base_url.len() <= 2048 && settings.api_key.len() <= 8192,
+        "AI settings too long"
+    );
     let mut config = AiConfig {
         provider,
         model: model.clone(),
         codex_model: model.clone(),
         claude_model: model,
-        api_key: get("DK2B_AI_API_KEY"),
+        api_key: if !settings.api_key.is_empty() {
+            settings.api_key.clone()
+        } else if same_provider && settings.base_url.trim().is_empty() {
+            get("DK2B_AI_API_KEY")
+        } else {
+            String::new()
+        },
         enabled: true,
         ..Default::default()
     };
-    if let Ok(base) = std::env::var("DK2B_AI_BASE_URL") {
+    let base = get("DK2B_AI_BASE_URL");
+    if !base.is_empty() {
         config.base_url = base;
     }
-    if let Ok(path) = std::env::var("DK2B_AI_CLI") {
+    if !settings.base_url.trim().is_empty() {
+        let url = reqwest::Url::parse(settings.base_url.trim()).context("Invalid AI server URL")?;
+        ensure!(
+            matches!(url.scheme(), "http" | "https"),
+            "AI server URL must use HTTP or HTTPS"
+        );
+        config.base_url = url.to_string();
+    }
+    let path = get("DK2B_AI_CLI");
+    if same_provider && !path.is_empty() {
         config.claude_path.clone_from(&path);
         config.codex_path = path;
     }
@@ -209,4 +263,63 @@ fn config() -> Result<AiConfig> {
         "Set DK2B_AI_MODEL for the OpenAI-compatible provider"
     );
     Ok(config)
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use dk2b_report_types::AnalystSettings;
+
+    fn environment(name: &str) -> String {
+        match name {
+            "DK2B_AI_PROVIDER" => "codex",
+            "DK2B_AI_MODEL" => "server-model",
+            "DK2B_AI_CLI" => "/opt/bin/codex",
+            "DK2B_AI_API_KEY" => "server-secret",
+            _ => "",
+        }
+        .into()
+    }
+    #[test]
+    fn selection_reaches_the_shared_provider_without_reusing_another_cli_or_key() {
+        let default = config_with_env(&AnalystSettings::default(), environment).unwrap();
+        assert_eq!(default.provider, AiProvider::Codex);
+        assert_eq!(default.codex_path, "/opt/bin/codex");
+        let claude = config_with_env(
+            &AnalystSettings {
+                provider: "claude".into(),
+                model: "opus".into(),
+                ..Default::default()
+            },
+            environment,
+        )
+        .unwrap();
+        assert_eq!(claude.provider, AiProvider::Claude);
+        assert_eq!(claude.claude_path, "claude");
+        assert_eq!(claude.claude_model, "opus");
+        assert!(claude.api_key.is_empty());
+        let api = config_with_env(
+            &AnalystSettings {
+                provider: "openai".into(),
+                model: "local".into(),
+                base_url: "http://localhost:1234/v1".into(),
+                ..Default::default()
+            },
+            environment,
+        )
+        .unwrap();
+        assert_eq!(api.provider, AiProvider::Openai);
+        assert_eq!(api.model, "local");
+        assert!(api.api_key.is_empty());
+        assert!(
+            config_with_env(
+                &AnalystSettings {
+                    provider: "unknown".into(),
+                    ..Default::default()
+                },
+                environment
+            )
+            .is_err()
+        );
+    }
 }

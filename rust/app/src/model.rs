@@ -100,31 +100,7 @@ pub struct MatchDetail {
     pub timeline: ArchiveTimeline,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ArchiveTimeline {
-    pub events: Vec<LocalCombatEvent>,
-    pub tavern: Vec<TavernInterval>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LocalCombatKind {
-    Kill,
-    Death,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LocalCombatEvent {
-    pub clock: f64,
-    pub kind: LocalCombatKind,
-    pub other_slot: Option<i64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TavernInterval {
-    pub start: f64,
-    pub end: f64,
-}
+pub use dk2b_report_types::{ArchiveTimeline, LocalCombatEvent, LocalCombatKind, TavernInterval};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ReviewCursor {
@@ -156,6 +132,9 @@ pub struct ReportDelivery {
     pub draft: ReportDraft,
     pub endpoint: String,
     pub status: ReportStatus,
+    /// Compressed bytes queued to QUIC and total payload size.
+    #[serde(default)]
+    pub progress: Option<(usize, usize)>,
     pub error: Option<String>,
 }
 

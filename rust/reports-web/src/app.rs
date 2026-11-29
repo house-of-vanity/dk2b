@@ -1,9 +1,15 @@
 use crate::{net, review::Review, view};
+use dk2b_report_types::AnalystSettings;
 use dk2b_report_types::{Cursor, PeerObservation, Report};
 use egui::{Color32, Context, RichText, TextureHandle, Ui};
 use serde::Deserialize;
 use serde_json::json;
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 use wasm_bindgen::{JsCast, closure::Closure};
 
 pub const MINT: Color32 = Color32::from_rgb(116, 223, 190);
@@ -59,14 +65,37 @@ pub enum Event {
     Chat(String, Result<Vec<Message>, String>),
     Sent(String, Result<(), String>),
     Icon(String, Option<egui::ColorImage>),
+    Reference(Result<HashMap<String, serde_json::Value>, String>),
+    Defaults(Result<AnalystSettings, String>),
+    Deleted(Vec<String>, Result<(), String>),
 }
 pub type Inbox = Rc<RefCell<Vec<Event>>>;
 
-#[derive(Default)]
 pub struct Icons {
     entries: HashMap<String, Option<TextureHandle>>,
+    pub inbox: Inbox,
+    pub catalog: Rc<crate::entities::Catalog>,
+    pub paragraphs: HashMap<u64, (String, std::sync::Arc<crate::chat_layout::MessageLayout>)>,
+}
+impl Default for Icons {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            inbox: Default::default(),
+            catalog: Rc::new(crate::entities::Catalog::from_datasets(HashMap::new())),
+            paragraphs: HashMap::new(),
+        }
+    }
 }
 impl Icons {
+    pub fn get(&mut self, ctx: &Context, kind: &str, key: &str) -> Option<TextureHandle> {
+        let path = format!("{kind}/{key}");
+        if crate::assets::valid(kind, key) && !self.entries.contains_key(&path) {
+            self.entries.insert(path.clone(), None);
+            net::icon(ctx, &self.inbox, kind, key);
+        }
+        self.entries.get(&path).and_then(Clone::clone)
+    }
     pub fn draw(
         &mut self,
         ui: &mut Ui,
@@ -76,6 +105,7 @@ impl Icons {
         size: egui::Vec2,
         label: &str,
     ) {
+        self.inbox = inbox.clone();
         let valid = !key.is_empty()
             && key.len() <= 120
             && key
@@ -110,7 +140,19 @@ impl Icons {
                 MUTED,
             );
         }
-        response.on_hover_text(label);
+        let catalog = self.catalog.clone();
+        response.on_hover_ui(|ui| {
+            crate::entity_tooltip::show(
+                ui,
+                self,
+                &catalog,
+                &crate::entities::Entity {
+                    kind: kind.into(),
+                    name: key.into(),
+                },
+            );
+            ui.weak(label);
+        });
     }
 }
 
@@ -144,6 +186,16 @@ pub struct Reports {
     chat_error: Option<String>,
     tab: Tab,
     lang: Lang,
+    settings_open: bool,
+    ai: AnalystSettings,
+    ai_edit: AnalystSettings,
+    defaults: Option<AnalystSettings>,
+    settings_notice: Option<f64>,
+    reference_error: Option<String>,
+    checked: HashSet<String>,
+    deleting: bool,
+    confirm_delete: bool,
+    delete_notice: Option<f64>,
 }
 
 fn hash() -> String {
@@ -168,6 +220,9 @@ impl Reports {
         visuals.weak_text_color = Some(MUTED);
         visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(215, 225, 232);
         ctx.set_visuals(visuals);
+        let mut fonts = egui::FontDefinitions::default();
+        crate::phosphor::install(&mut fonts);
+        ctx.set_fonts(fonts);
         ctx.style_mut(|style| {
             style
                 .text_styles
@@ -205,6 +260,22 @@ impl Reports {
             detail_error: None,
             chat_error: None,
             tab: Tab::Match,
+            settings_open: false,
+            ai_edit: Default::default(),
+            ai: window
+                .local_storage()
+                .ok()
+                .flatten()
+                .and_then(|s| s.get_item("dk2b-report-ai").ok().flatten())
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default(),
+            defaults: None,
+            settings_notice: None,
+            reference_error: None,
+            checked: HashSet::new(),
+            deleting: false,
+            confirm_delete: false,
+            delete_notice: None,
             lang: if preferred.starts_with("ru") {
                 Lang::Ru
             } else {
@@ -212,6 +283,8 @@ impl Reports {
             },
         };
         app.list(ctx);
+        net::get(ctx, &app.inbox, "/api/ai/defaults".into(), Event::Defaults);
+        net::get(ctx, &app.inbox, "/api/reference".into(), Event::Reference);
         app.sync_hash(ctx);
         app
     }
@@ -281,10 +354,39 @@ impl Reports {
         let events = std::mem::take(&mut *self.inbox.borrow_mut());
         for event in events {
             match event {
+                Event::Deleted(ids, result) => {
+                    self.deleting = false;
+                    match result {
+                        Ok(()) => {
+                            self.entries.retain(|entry| !ids.contains(&entry.id));
+                            self.checked.retain(|id| !ids.contains(id));
+                            if ids.contains(&self.selected) {
+                                self.navigate(ctx, String::new());
+                            }
+                            self.delete_notice = Some(ctx.input(|i| i.time) + 3.);
+                        }
+                        Err(e) => self.list_error = Some(e),
+                    }
+                }
+                Event::Reference(result) => match result {
+                    Ok(data) if !data.is_empty() => {
+                        self.icons.paragraphs.clear();
+                        self.icons.catalog = Rc::new(crate::entities::Catalog::from_datasets(data));
+                        self.reference_error = None;
+                    }
+                    _ => self.reference_error = Some("Reference data unavailable".into()),
+                },
+                Event::Defaults(result) => match result {
+                    Ok(defaults) => self.defaults = Some(defaults),
+                    Err(e) => self.chat_error = Some(e),
+                },
                 Event::List(result) => {
                     self.list_loading = false;
                     match result {
-                        Ok(v) => self.entries = v,
+                        Ok(v) => {
+                            self.checked.retain(|id| v.iter().any(|e| &e.id == id));
+                            self.entries = v;
+                        }
                         Err(e) => self.list_error = Some(e),
                     }
                 }
@@ -366,6 +468,18 @@ impl eframe::App for Reports {
         self.sync_hash(ctx);
         self.events(ctx);
         let lang = self.lang;
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("reference-language"),
+                if lang == Lang::Ru {
+                    crate::i18n::Language::Russian
+                } else {
+                    crate::i18n::Language::English
+                },
+            )
+        });
+        self.settings(ctx);
+        self.delete_confirmation(ctx);
         let wide = ctx.content_rect().width() >= 780.;
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -379,6 +493,12 @@ impl eframe::App for Reports {
                     ui.label(RichText::new(lang.t("Match reports", "Отчёты о матчах")).strong());
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(lang.t("Settings", "Настройки")).clicked() {
+                        self.settings_open = !self.settings_open;
+                        if self.settings_open {
+                            self.ai_edit = self.ai.clone();
+                        }
+                    }
                     if ui
                         .small_button(lang.t("RU", "EN"))
                         .on_hover_text(lang.t("Русский", "English"))
@@ -416,11 +536,43 @@ impl eframe::App for Reports {
                 }
             });
             ui.separator();
+            ui.add_enabled_ui(!self.deleting, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let mut all =
+                        !self.entries.is_empty() && self.checked.len() == self.entries.len();
+                    if ui.checkbox(&mut all, lang.t("All", "Все")).changed() {
+                        self.confirm_delete = false;
+                        self.checked = if all {
+                            self.entries.iter().map(|e| e.id.clone()).collect()
+                        } else {
+                            HashSet::new()
+                        };
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.checked.is_empty(),
+                            egui::Button::new(format!(
+                                "{} ({})",
+                                lang.t("Delete", "Удалить"),
+                                self.checked.len()
+                            )),
+                        )
+                        .clicked()
+                    {
+                        self.confirm_delete = true;
+                    }
+                });
+            });
+            ui.allocate_ui(egui::vec2(ui.available_width(), 18.), |ui| {
+                if self.deleting {
+                    ui.weak(lang.t("Deleting…", "Удаление…"));
+                }
+            });
             if let Some(e) = &self.list_error {
                 ui.colored_label(Color32::LIGHT_RED, e);
             }
             if self.list_loading && self.entries.is_empty() {
-                ui.spinner();
+                view::skeleton(ui, lang.t("Loading reports…", "Загрузка отчётов…"), 4);
             } else if self.entries.is_empty() && self.list_error.is_none() {
                 ui.weak(lang.t("No reports yet", "Пока нет отчётов"));
             }
@@ -429,15 +581,34 @@ impl eframe::App for Reports {
                 .show_rows(ui, 53., self.entries.len(), |ui, range| {
                     for index in range {
                         let item = &self.entries[index];
-                        if view::row(
-                            ui,
-                            item,
-                            item.id == self.selected,
-                            &mut self.icons,
-                            &self.inbox,
-                        ) {
-                            selected = Some(item.id.clone());
-                        }
+                        ui.push_id(&item.id, |ui| {
+                            ui.horizontal(|ui| {
+                                let mut checked = self.checked.contains(&item.id);
+                                if ui
+                                    .add_enabled(
+                                        !self.deleting,
+                                        egui::Checkbox::without_text(&mut checked),
+                                    )
+                                    .changed()
+                                {
+                                    self.confirm_delete = false;
+                                    if checked {
+                                        self.checked.insert(item.id.clone());
+                                    } else {
+                                        self.checked.remove(&item.id);
+                                    }
+                                }
+                                if view::row(
+                                    ui,
+                                    item,
+                                    item.id == self.selected,
+                                    &mut self.icons,
+                                    &self.inbox,
+                                ) {
+                                    selected = Some(item.id.clone());
+                                }
+                            });
+                        });
                     }
                 });
         };
@@ -463,7 +634,7 @@ impl eframe::App for Reports {
         let mut reopen = false;
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.detail_loading {
-                ui.spinner();
+                view::skeleton(ui, lang.t("Loading match…", "Загрузка матча…"), 5);
                 return;
             }
             if let Some(err) = &self.detail_error {
@@ -509,7 +680,7 @@ impl eframe::App for Reports {
             ui.separator();
             match self.tab {
                 Tab::Match => view::snapshot(ui, detail, lang, &mut self.icons, &self.inbox),
-                Tab::Player => view::player_chat(ui, detail, lang),
+                Tab::Player => view::player_chat(ui, detail, lang, &mut self.icons, &self.inbox),
                 Tab::Analyst => {
                     if let Some(e) = &self.chat_error {
                         ui.colored_label(Color32::LIGHT_RED, e);
@@ -528,6 +699,8 @@ impl eframe::App for Reports {
                         sending,
                         self.chat_loading,
                         lang,
+                        &mut self.icons,
+                        &self.inbox,
                     );
                 }
             }
@@ -572,7 +745,7 @@ impl eframe::App for Reports {
             if ask && !self.draft.trim().is_empty() {
                 self.sending = true;
                 let body = json!({"question":self.draft.trim(),"packet_id":r.cursor.packet_id,
-                    "requested_clock":r.clock(),"language":lang.t("en","ru")})
+                    "requested_clock":r.clock(),"language":lang.t("en","ru"),"ai":self.ai})
                 .to_string();
                 net::ask(ctx, &self.inbox, self.selected.clone(), body);
             }
@@ -591,6 +764,146 @@ impl Drop for Reports {
     fn drop(&mut self) {
         if let Some(window) = web_sys::window() {
             window.set_onhashchange(None);
+        }
+    }
+}
+
+impl Reports {
+    fn settings(&mut self, ctx: &Context) {
+        let lang = self.lang;
+        let mut open = self.settings_open;
+        let mut saved = false;
+        egui::Window::new(lang.t("Analyst settings", "Настройки аналитика"))
+            .id(egui::Id::new("ai_settings")).open(&mut open)
+            .default_width(370.).max_width((ctx.content_rect().width() - 32.).max(120.))
+            .resizable(false).collapsible(false).show(ctx, |ui| {
+                ui.set_max_width((ctx.content_rect().width() - 64.).clamp(120., 370.));
+                ui.label(lang.t("Provider", "Провайдер"));
+                let previous = self.ai_edit.provider.clone();
+                egui::ComboBox::from_id_salt("ai_provider").width(ui.available_width())
+                    .selected_text(provider_label(&self.ai_edit.provider, lang)).show_ui(ui, |ui| {
+                        for key in ["", "openai", "codex", "claude"] {
+                            ui.selectable_value(&mut self.ai_edit.provider, key.into(), provider_label(key, lang));
+                        }
+                    });
+                if previous != self.ai_edit.provider {
+                    self.ai_edit.model.clear(); self.ai_edit.base_url.clear(); self.ai_edit.api_key.clear();
+                }
+                if self.ai_edit.provider.is_empty() {
+                    if let Some(defaults) = &self.defaults {
+                        ui.weak(format!("{} · {}", provider_label(&defaults.provider, lang), defaults.model));
+                    }
+                } else {
+                    ui.label(lang.t("Model (empty = provider default)", "Модель (пусто = по умолчанию)"));
+                    ui.add(egui::TextEdit::singleline(&mut self.ai_edit.model).desired_width(f32::INFINITY).char_limit(200));
+                    if self.ai_edit.provider == "openai" {
+                        ui.label(lang.t("API base URL (empty = receiver setting)", "Адрес API (пусто = настройка приёмника)"));
+                        ui.add(egui::TextEdit::singleline(&mut self.ai_edit.base_url).desired_width(f32::INFINITY).char_limit(2048)
+                            .hint_text("http://127.0.0.1:1234/v1"));
+                        ui.label(lang.t("API key", "Ключ API"));
+                        ui.add(egui::TextEdit::singleline(&mut self.ai_edit.api_key).password(true).desired_width(f32::INFINITY).char_limit(8192));
+                        ui.small(lang.t("The key stays in this tab's memory and is sent only to the receiver for analysis.",
+                            "Ключ хранится в памяти вкладки и передаётся приёмнику только для анализа."));
+                    } else {
+                        ui.small(lang.t("Runs the same CLI as the desktop agent, on the receiver. Its CLI must be installed and signed in there.",
+                            "Использует тот же CLI, что и агент, на приёмнике. CLI должен быть установлен и авторизован там."));
+                    }
+                }
+                ui.separator();
+                if self.reference_error.is_some() {
+                    ui.weak(lang.t("Reference data unavailable", "Справочник недоступен"));
+                    if ui.button(lang.t("Reload reference", "Загрузить справочник")).clicked() {
+                        net::get(ctx, &self.inbox, "/api/reference".into(), Event::Reference);
+                    }
+                }
+                if ui.button(lang.t("Save settings", "Сохранить настройки")).clicked() {
+                    self.ai = self.ai_edit.clone();
+                    let mut stored = self.ai.clone(); stored.api_key.clear();
+                    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+                        let _ = storage.set_item("dk2b-report-ai", &serde_json::to_string(&stored).unwrap_or_default());
+                    }
+                    self.settings_notice = Some(ctx.input(|i| i.time) + 3.);
+                    saved = true;
+                }
+            });
+        self.settings_open = open && !saved;
+        if self
+            .settings_notice
+            .is_some_and(|until| ctx.input(|i| i.time) < until)
+        {
+            egui::Area::new(egui::Id::new("settings_toast"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, [-16., -16.])
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.colored_label(MINT, lang.t("Settings saved", "Настройки сохранены"));
+                    });
+                });
+            ctx.request_repaint_after(Duration::from_secs(3));
+        }
+    }
+}
+fn provider_label(key: &str, lang: Lang) -> &'static str {
+    match key {
+        "openai" => lang.t("OpenAI-compatible API", "OpenAI-совместимый API"),
+        "codex" => "Codex CLI",
+        "claude" => "Claude CLI",
+        _ => lang.t("Receiver default", "Настройки приёмника"),
+    }
+}
+
+impl Reports {
+    fn delete_confirmation(&mut self, ctx: &Context) {
+        let lang = self.lang;
+        let mut open = self.confirm_delete;
+        egui::Window::new(lang.t("Delete selected reports?", "Удалить выбранные отчёты?"))
+            .id(egui::Id::new("delete_reports"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .max_width((ctx.content_rect().width() - 40.).max(120.))
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "{}: {}",
+                    lang.t("Selected reports", "Выбрано отчётов"),
+                    self.checked.len()
+                ));
+                ui.label(lang.t(
+                    "The recording and conversations will be deleted from the receiver.",
+                    "Запись и переписка будут удалены с приёмника.",
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.checked.is_empty() && !self.deleting,
+                            egui::Button::new(lang.t("Delete permanently", "Удалить навсегда")),
+                        )
+                        .clicked()
+                    {
+                        self.deleting = true;
+                        self.list_error = None;
+                        net::delete(ctx, &self.inbox, self.checked.iter().cloned().collect());
+                        self.confirm_delete = false;
+                    }
+                    if ui.button(lang.t("Cancel", "Отмена")).clicked() {
+                        self.confirm_delete = false;
+                    }
+                });
+            });
+        self.confirm_delete &= open;
+        if self
+            .delete_notice
+            .is_some_and(|until| ctx.input(|i| i.time) < until)
+        {
+            egui::Area::new(egui::Id::new("delete_toast"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, [-16., -16.])
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.colored_label(MINT, lang.t("Reports deleted", "Отчёты удалены"));
+                    });
+                });
+            ctx.request_repaint_after(Duration::from_secs(3));
         }
     }
 }

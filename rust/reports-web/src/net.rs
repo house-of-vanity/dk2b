@@ -77,6 +77,20 @@ pub fn ask(ctx: &Context, inbox: &Inbox, id: String, body: String) {
     });
 }
 
+pub fn delete(ctx: &Context, inbox: &Inbox, ids: Vec<String>) {
+    let (ctx, inbox) = (ctx.clone(), inbox.clone());
+    spawn_local(async move {
+        let result = request(
+            "/api/reports/delete",
+            Some(serde_json::json!({"ids":ids}).to_string()),
+        )
+        .await
+        .map(|_| ());
+        inbox.borrow_mut().push(Event::Deleted(ids, result));
+        ctx.request_repaint();
+    });
+}
+
 pub fn icon(ctx: &Context, inbox: &Inbox, kind: &str, key: &str) {
     let (ctx, inbox) = (ctx.clone(), inbox.clone());
     let path = format!("{kind}/{key}");

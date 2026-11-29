@@ -10,6 +10,7 @@ pub struct Review {
     pub formatted: Option<String>,
     pub failed_frame: bool,
     pub loading: Option<Cursor>,
+    pub timeline: dk2b_report_types::ArchiveTimeline,
 }
 
 impl Review {
@@ -24,6 +25,7 @@ impl Review {
             .collect();
         times.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         Ok(Self {
+            timeline: serde_json::from_value(report.timeline.clone()).unwrap_or_default(),
             cursor: report.cursor,
             report,
             times,
@@ -61,6 +63,7 @@ impl Review {
         }
     }
 
+    #[cfg(test)]
     pub fn slider(&mut self, ui: &mut egui::Ui, low: f64, high: f64) -> egui::Response {
         let mut clock = self.clock().unwrap_or(low);
         ui.spacing_mut().slider_width = (ui.available_width() - 1.).max(1.);
@@ -155,6 +158,7 @@ mod tests {
             ], "plans":[],"teammates":[],"chat":null,"timeline":{}
         })).unwrap();
         let mut view = Review::new(r).unwrap();
+        assert!(view.timeline.events.is_empty());
         let _ = egui::Context::default().run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| view.slider(ui, 90., 120.));
         });

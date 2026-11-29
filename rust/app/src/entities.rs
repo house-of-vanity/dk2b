@@ -93,6 +93,24 @@ impl Catalog {
         &CATALOG
     }
     pub fn load(directory: &Path) -> Self {
+        let data = ["heroes", "items", "abilities"]
+            .into_iter()
+            .filter_map(|kind| {
+                let path = directory.join(format!("{kind}.json"));
+                if directory.as_os_str().is_empty()
+                    || !std::fs::metadata(&path).is_ok_and(|m| m.len() <= 16 * 1024 * 1024)
+                {
+                    return None;
+                }
+                let value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+                Some((kind.to_owned(), value))
+            })
+            .collect();
+        Self::from_datasets(data)
+    }
+
+    /// Same catalog and aliases for cached desktop data and browser API data.
+    pub fn from_datasets(datasets: HashMap<String, Value>) -> Self {
         let mut terms = HashMap::new();
         let mut definitions = HashMap::new();
         let mut add = |kind: &str, name: &str, alias: &str| {
@@ -121,14 +139,7 @@ impl Catalog {
             }
         };
         for kind in ["heroes", "items", "abilities"] {
-            if directory.as_os_str().is_empty() {
-                continue;
-            }
-            let path = directory.join(format!("{kind}.json"));
-            if std::fs::metadata(&path).is_ok_and(|m| m.len() <= 16 * 1024 * 1024)
-                && let Ok(bytes) = std::fs::read(path)
-                && let Ok(Value::Object(data)) = serde_json::from_slice::<Value>(&bytes)
-            {
+            if let Some(Value::Object(data)) = datasets.get(kind) {
                 for (id, value) in data {
                     let name = value
                         .get("name")

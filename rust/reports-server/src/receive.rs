@@ -10,7 +10,7 @@ use std::{
     io::{self, Write},
     path::Path,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{sync::Semaphore, time::timeout};
 
@@ -69,6 +69,7 @@ pub async fn serve(endpoint: Endpoint, pool: PgPool) {
     let permits = Arc::new(Semaphore::new(2));
     while let Some(incoming) = endpoint.accept().await {
         let Ok(permit) = permits.clone().try_acquire_owned() else {
+            eprintln!("Report connection refused: receiver busy");
             incoming.refuse();
             continue;
         };
@@ -77,7 +78,11 @@ pub async fn serve(endpoint: Endpoint, pool: PgPool) {
             let _permit = permit;
             let result = timeout(Duration::from_secs(310), async {
                 let conn = timeout(Duration::from_secs(20), incoming).await??;
-                receive_one(conn, db).await
+                let sender = conn.remote_id();
+                eprintln!("Report connection accepted sender={sender}");
+                receive_one(conn, db)
+                    .await
+                    .with_context(|| format!("sender={sender}"))
             })
             .await;
             match result {
@@ -91,17 +96,30 @@ pub async fn serve(endpoint: Endpoint, pool: PgPool) {
 
 async fn receive_one(conn: Connection, db: PgPool) -> Result<()> {
     let sender = conn.remote_id().to_string();
+    let started = Instant::now();
     let (mut reply, mut input) = conn.accept_bi().await?;
     let bytes = input.read_to_end(MAX_COMPRESSED).await?;
+    let size = bytes.len();
+    eprintln!(
+        "Report payload received sender={sender} compressed_bytes={size} elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
     let result = async {
         let (report, digest) = tokio::task::spawn_blocking(move || -> Result<_> {
             let digest = blake3::hash(&bytes).to_hex().to_string();
             Ok((dk2b_report_wire::decode(&bytes)?, digest))
         })
         .await??;
+        eprintln!(
+            "Report decoded sender={sender} nickname={:?} id={} match={:?} hero={:?} agent={:?} packets={} plans={} teammates={} chat_turns={} comment_bytes={} digest={digest} elapsed_ms={}",
+            report.nickname, report.id, report.summary.dota_match_id, report.summary.hero, report.agent_version,
+            report.packets.len(), report.plans.len(), report.teammates.len(),
+            report.chat.as_ref().map_or(0, Vec::len), report.comment.len(), started.elapsed().as_millis()
+        );
         let id = crate::db::import(&db, &sender, &digest, report)
             .await
             .context("Could not store report")?;
+        eprintln!("Report stored sender={sender} id={id} compressed_bytes={size} elapsed_ms={}", started.elapsed().as_millis());
         Ok::<_, anyhow::Error>(Receipt {
             id,
             digest,
@@ -110,7 +128,10 @@ async fn receive_one(conn: Connection, db: PgPool) -> Result<()> {
     }
     .await;
     let result = result.unwrap_or_else(|e| {
-        eprintln!("Rejected report: {e:#}");
+        eprintln!(
+            "Rejected report sender={sender} compressed_bytes={size} elapsed_ms={}: {e:#}",
+            started.elapsed().as_millis()
+        );
         Receipt {
             id: String::new(),
             digest: String::new(),
@@ -119,6 +140,12 @@ async fn receive_one(conn: Connection, db: PgPool) -> Result<()> {
     });
     reply.write_all(&serde_json::to_vec(&result)?).await?;
     reply.finish()?;
+    eprintln!(
+        "Report receipt sent sender={sender} id={} accepted={} elapsed_ms={}",
+        result.id,
+        result.error.is_none(),
+        started.elapsed().as_millis()
+    );
     let _ = timeout(Duration::from_secs(10), reply.stopped()).await;
     Ok(())
 }

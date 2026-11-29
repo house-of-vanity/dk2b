@@ -83,6 +83,15 @@ class Collector:
         self.base = f"http://127.0.0.1:{self.port}"
         self.directory = root / "receiver"
         self.directory.mkdir()
+        knowledge = self.directory / "analysis" / "knowledge"
+        knowledge.mkdir(parents=True)
+        fixtures = {
+            "heroes": {"1": {"name":"npc_dota_hero_sniper", "localized_name":"Sniper", "primary_attr":"agi", "attack_type":"Ranged", "base_agi":27}},
+            "items": {"blink": {"dname":"Blink Dagger", "cost":2250, "cd":15, "abilities":[{"type":"active", "title":"Blink"}]}},
+            "abilities": {"sniper_shrapnel": {"dname":"Shrapnel", "behavior":"Point Target", "mc":75, "cd":35}},
+        }
+        for kind, value in fixtures.items():
+            (knowledge / (kind + ".json")).write_text(json.dumps(value), encoding="utf-8")
         self.env = {**os.environ, "DATABASE_URL": database,
                     "DK2B_REPORT_LISTEN": f"127.0.0.1:{self.port}",
                     "DK2B_REPORT_DATA_DIR": str(self.directory),
@@ -160,6 +169,8 @@ def exercise(args, root, collector, model):
         agent.ingest(sample(CLOCK, 835))
         question = "Was my purchase reasonable at this point?"
         with closing(WebSocket(agent.port)) as ws:
+            ws.send("party", {"action":"set_nickname", "value":"Smoke Reviewer"})
+            wait_ws(ws, lambda m: True if (m.get("party") or {}).get("nickname") == "Smoke Reviewer" else None)
             ws.send("set_report_endpoint", server_id)
             wait_ws(ws, lambda m: True if m.get("report_endpoint") == server_id else None)
             ws.send("seek_match", {"match_id": match, "clock_seconds": CLOCK})
@@ -194,10 +205,13 @@ def exercise(args, root, collector, model):
             submit(ws, draft)
             full_path = "/api/reports/" + draft["report_id"]
             manifest = http(collector.base, full_path)
+            require(manifest["nickname"] == "Smoke Reviewer", "Reporter nickname was not exported")
+            require(next(r for r in http(collector.base, "/api/reports") if r["id"] == draft["report_id"])["nickname"] == "Smoke Reviewer", "Listing lost the reporter nickname")
             require(manifest["cursor"] == anchor and manifest["comment"] == draft["comment"], "Report anchor or comment changed")
             require(any(t["question"] == question and t["answer"] == original_reply for t in manifest["chat"]),
                     "The included player conversation is missing")
-            http(collector.base, full_path + "/chat", {**anchor, "question": ANALYST_QUESTION, "language":"en"})
+            http(collector.base, full_path + "/chat", {**anchor, "question": ANALYST_QUESTION, "language":"en",
+                "ai":{"provider":"openai", "model":"reviewer-selected-model"}})
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 turns = http(collector.base, full_path + "/chat")
@@ -213,6 +227,8 @@ def exercise(args, root, collector, model):
                 raise RuntimeError("Analyst AI did not finish")
             messages = next(r["body"]["messages"] for r in model.requests if
                             r["body"]["messages"][-1].get("content") == ANALYST_QUESTION)
+            require(any(r["body"].get("model") == "reviewer-selected-model" for r in model.requests),
+                    "Reviewer provider settings did not reach the model")
             evidence = next(m["content"] for m in messages if m["content"].startswith("Report evidence (JSON): "))
             selected = json.loads(evidence.split(": ",1)[1])["selected"]
             require(selected["packet_id"] == anchor["packet_id"] and selected["state"]["player"]["gold"] == 835,
@@ -259,10 +275,23 @@ def exercise(args, root, collector, model):
         require(http(collector.base, full_path + "/chat")[0]["status"] == "completed",
                 "Analyst chat did not survive PostgreSQL reload")
         if args.browser:
+            screenshots = []
+            if args.screenshots:
+                args.screenshots.mkdir(parents=True, exist_ok=True)
+                screenshots = ["--screenshots", str(args.screenshots.resolve())]
             subprocess.run(["node", str(ROOT / "rust/reports-web/browser_smoke.mjs"),
                             "--url", collector.base + "/#" + draft["report_id"], "--packet-id", str(anchor["packet_id"]),
-                            "--hero", "sniper", "--clock", str(CLOCK)], check=True, timeout=120)
+                            "--hero", "sniper", "--clock", str(CLOCK), *screenshots], check=True, timeout=120)
+        defaults = http(collector.base, "/api/ai/defaults")
+        require(defaults["provider"] == "openai" and not defaults.get("api_key"), "Provider defaults leaked a key or lost provider")
+        require("items" in http(collector.base, "/api/reference"), "Browser reference data missing")
+        ids = [draft["report_id"], private["report_id"]]
+        require(http(collector.base, "/api/reports/delete", {"ids":ids})["deleted"] == 2, "Bulk delete lost reports")
+        require(http(collector.base, "/api/reports") == [], "Deleted reports remain in listing")
+        require(http(collector.base, full_path + "/chat") == [], "Deleted report conversation survived")
+        require(http(collector.base, "/api/reports/delete", {"ids":ids})["deleted"] == 0, "Repeated delete is not idempotent")
         print("PASS: iroh upload, exact snapshot on a repeated game-clock second, optional chat, "
+              "nickname, reviewer model selection, reference data, bulk deletion, "
               "durable PostgreSQL reports and idempotent retry after receiver restart.", flush=True)
     finally:
         agent.stop(hard=True)
@@ -277,6 +306,7 @@ def main():
     parser.add_argument("--pg-bin", default=os.environ.get("PG_BIN"))
     parser.add_argument("--database-url", help="An isolated, disposable test database (default: temporary local PostgreSQL)")
     parser.add_argument("--browser", action="store_true", help="Also open the exact report in headless Chromium")
+    parser.add_argument("--screenshots", type=Path, help="Save browser QA images at wide and narrow sizes")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="dk2b-reports-") as tmp, closing(MockAi(fixture_reply)) as model:
         model.release.set()

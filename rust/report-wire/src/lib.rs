@@ -15,7 +15,7 @@ const MAX_JSON: u64 = 768 * 1024 * 1024;
 
 pub fn encode(report: &Report) -> Result<Vec<u8>> {
     report.validate().map_err(anyhow::Error::msg)?;
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
     serde_json::to_writer(&mut encoder, report)?;
     let bytes = encoder.finish()?;
     ensure!(
@@ -56,6 +56,17 @@ pub async fn upload(
     bytes: &[u8],
     report_id: &str,
 ) -> Result<()> {
+    upload_with_progress(endpoint, server, bytes, report_id, |_| {}).await
+}
+
+/// Progress counts bytes queued to QUIC; delivery requires the final receipt.
+pub async fn upload_with_progress(
+    endpoint: &Endpoint,
+    server: EndpointId,
+    bytes: &[u8],
+    report_id: &str,
+    mut progress: impl FnMut(usize) + Send,
+) -> Result<()> {
     ensure!(
         bytes.len() <= MAX_COMPRESSED,
         "Compressed report exceeds 96 MiB"
@@ -65,7 +76,10 @@ pub async fn upload(
         .context("Report endpoint connection timed out")??;
     tokio::time::timeout(Duration::from_secs(300), async {
         let (mut outgoing, mut incoming) = connection.open_bi().await?;
-        outgoing.write_all(bytes).await?;
+        for (index, chunk) in bytes.chunks(64 * 1024).enumerate() {
+            outgoing.write_all(chunk).await?;
+            progress(index * 64 * 1024 + chunk.len());
+        }
         outgoing.finish()?;
         let reply: Receipt = serde_json::from_slice(&incoming.read_to_end(4096).await?)?;
         if let Some(reason) = reply.error {

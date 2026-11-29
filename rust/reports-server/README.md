@@ -44,6 +44,26 @@ both the requested clock and the exact source packet ID, including during
 pauses. Opening a report displays the original recommendation. Sending a new
 analyst question explicitly runs the server's provider at the selected moment.
 
+The browser's **Settings** select the receiver default, an OpenAI-compatible
+API, Codex CLI or Claude CLI. Each analyst question carries that selection to
+the same provider module used by the desktop agent. Model and API URL are
+remembered in this browser; API keys remain in tab memory and are never saved
+in browser storage or report history. CLI executables and their login live on
+the receiver. Switching CLI providers uses their own default executable, rather
+than the other provider's `DK2B_AI_CLI` override.
+
+Reports include the sender's configured party nickname. Older reports fall
+back to a shortened sender ID. Select reports using the sidebar checkboxes
+and **Delete** to remove their recordings, observations and conversations in
+one database operation. A confirmation shows the selected count.
+
+The web page displays a skeleton before WASM loads and reports download bytes.
+The web build emits precompressed gzip files, served through content negotiation.
+The timeline, entity matching, inline paragraph layout and localized reference
+cards reuse desktop code. Reference datasets load independently of reports and
+use the receiver's Dota constants cache; current reference data may differ from
+a recorded match's historical patch.
+
 ## Build
 
 Build the collector image from the repository root:

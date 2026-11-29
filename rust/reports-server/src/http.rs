@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use dk2b_report_types::{Packet, PeerObservation, Report};
 use serde::{Deserialize, Serialize};
@@ -24,12 +24,15 @@ pub struct Service {
 pub fn router(state: Service, web: PathBuf) -> Router {
     Router::new()
         .route("/api/status", get(status))
+        .route("/api/ai/defaults", get(ai_defaults))
+        .route("/api/reference", get(reference))
         .route("/api/reports", get(list))
+        .route("/api/reports/delete", post(delete_reports))
         .route("/api/reports/{id}", get(detail))
         .route("/api/reports/{id}/packets/{packet}", get(packet))
         .route("/api/reports/{id}/chat", get(chat).post(ask))
         .route("/api/icons/{kind}/{key}", get(icon))
-        .fallback_service(ServeDir::new(web))
+        .fallback_service(ServeDir::new(web).precompressed_gzip())
         .with_state(state)
 }
 
@@ -58,8 +61,78 @@ fn absent() -> Error {
 async fn status(State(s): State<Service>) -> Json<Value> {
     Json(json!({"endpoint_id":s.endpoint_id,"format":dk2b_report_types::VERSION}))
 }
+
+async fn ai_defaults() -> Json<dk2b_report_types::AnalystSettings> {
+    Json(analyst::defaults())
+}
+
+async fn reference(State(s): State<Service>) -> Result<Response, Error> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(anyhow::Error::from)?;
+    let directory = s.workdir.join("knowledge");
+    let mut data = serde_json::Map::new();
+    let (heroes, items, abilities) = tokio::join!(
+        dk2b_dota_assets::knowledge::load_dataset(&client, &directory, "heroes"),
+        dk2b_dota_assets::knowledge::load_dataset(&client, &directory, "items"),
+        dk2b_dota_assets::knowledge::load_dataset(&client, &directory, "abilities"),
+    );
+    for (kind, result) in [
+        ("heroes", heroes),
+        ("items", items),
+        ("abilities", abilities),
+    ] {
+        match result {
+            Ok((value, _)) => {
+                data.insert(kind.into(), value);
+            }
+            Err(e) => eprintln!("Reference dataset {kind}: {e:#}"),
+        }
+    }
+    let complete = data.len() == 3;
+    Ok((
+        [(
+            header::CACHE_CONTROL,
+            if complete {
+                "private, max-age=3600"
+            } else {
+                "no-store"
+            },
+        )],
+        Json(Value::Object(data)),
+    )
+        .into_response())
+}
 async fn list(State(s): State<Service>) -> Result<Json<Vec<Value>>, Error> {
     Ok(Json(db::listing(&s.db).await?))
+}
+
+#[derive(Deserialize)]
+struct DeleteReports {
+    ids: Vec<String>,
+}
+async fn delete_reports(
+    State(s): State<Service>,
+    Json(request): Json<DeleteReports>,
+) -> Result<Json<Value>, Error> {
+    if request.ids.is_empty()
+        || request
+            .ids
+            .iter()
+            .any(|id| uuid::Uuid::parse_str(id).is_err())
+    {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "Select valid reports".into(),
+        ));
+    }
+    let removed = db::delete(&s.db, &request.ids).await?;
+    eprintln!(
+        "Reviewer deleted reports count={removed} ids={:?}",
+        request.ids
+    );
+    Ok(Json(json!({"deleted":removed})))
 }
 async fn detail(State(s): State<Service>, Path(id): Path<String>) -> Result<Json<Report>, Error> {
     Ok(Json(db::manifest(&s.db, &id).await?.ok_or_else(absent)?))
@@ -97,6 +170,8 @@ struct Ask {
     packet_id: i64,
     requested_clock: Option<f64>,
     language: String,
+    #[serde(default)]
+    ai: dk2b_report_types::AnalystSettings,
 }
 async fn ask(
     State(s): State<Service>,
@@ -122,6 +197,7 @@ async fn ask(
         question,
         &request.language,
         &s.workdir,
+        request.ai,
     )
     .await
     .map_err(|e| Error(StatusCode::CONFLICT, e.to_string()))?;

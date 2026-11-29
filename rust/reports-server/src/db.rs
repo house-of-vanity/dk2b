@@ -53,7 +53,7 @@ pub async fn import(db: &PgPool, sender: &str, digest: &str, mut report: Report)
 
 pub async fn listing(db: &PgPool) -> Result<Vec<Value>> {
     let rows = sqlx::query(
-        "SELECT r.id, left(r.sender,12) AS nickname, metadata->'summary'->>'hero' AS hero,
+        "SELECT r.id, coalesce(nullif(btrim(metadata->>'nickname'),''),left(r.sender,12)) AS nickname, metadata->'summary'->>'hero' AS hero,
         metadata->>'comment' AS comment, coalesce((metadata->'cursor'->>'requested_clock')::float8,p.clock) AS clock,
         (metadata->>'created_ms')::bigint AS created_ms FROM dk2b_reports r
         JOIN dk2b_report_packets p ON p.report_id=r.id AND p.id=(metadata->'cursor'->>'packet_id')::bigint
@@ -64,6 +64,15 @@ pub async fn listing(db: &PgPool) -> Result<Vec<Value>> {
     Ok(rows.iter().map(|r|json!({"id":r.get::<String,_>("id"),"nickname":r.get::<String,_>("nickname"),
         "hero":r.get::<String,_>("hero"),"comment":r.get::<String,_>("comment"),
         "created_ms":r.get::<i64,_>("created_ms"),"requested_clock":r.get::<Option<f64>,_>("clock")})).collect())
+}
+
+/// Foreign keys remove packets, peers and analyst conversations atomically.
+pub async fn delete(db: &PgPool, ids: &[String]) -> Result<u64> {
+    Ok(sqlx::query("DELETE FROM dk2b_reports WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(db)
+        .await?
+        .rows_affected())
 }
 
 pub async fn metadata(db: &PgPool, id: &str) -> Result<Option<Report>> {

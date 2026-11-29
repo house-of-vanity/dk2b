@@ -78,6 +78,7 @@ impl Reports {
             draft,
             endpoint: destination,
             status: ReportStatus::Preparing,
+            progress: None,
             error: None,
         };
         self.view.send_replace(Some(delivery.clone()));
@@ -113,11 +114,12 @@ impl Reports {
         app.team.flush(Some(delivery.draft.match_id)).await?;
         let db = self.db.clone();
         let archive = app.dir.join("matches.sqlite3");
+        let nickname = app.party.snapshot().nickname;
         let record = delivery.clone();
         let bytes = tokio::task::spawn_blocking(move || {
             prepare(&db, &record, || {
                 let draft = &record.draft;
-                let report = crate::report_export::export(
+                let mut report = crate::report_export::export(
                     &archive,
                     draft.match_id,
                     draft.cursor,
@@ -125,6 +127,7 @@ impl Reports {
                     &draft.comment,
                     draft.include_chat,
                 )?;
+                report.nickname = nickname;
                 dk2b_report_wire::encode(&report)
             })
         })
@@ -133,10 +136,28 @@ impl Reports {
         self.view.send_modify(|view| {
             if let Some(record) = view {
                 record.status = ReportStatus::Sending;
+                record.progress = Some((0, bytes.len()));
             }
         });
         let endpoint = app.party.report_endpoint().await?;
-        dk2b_report_wire::upload(&endpoint, target, &bytes, &delivery.draft.report_id).await?;
+        let mut last_update = std::time::Instant::now();
+        dk2b_report_wire::upload_with_progress(
+            &endpoint,
+            target,
+            &bytes,
+            &delivery.draft.report_id,
+            |sent| {
+                if sent == bytes.len() || last_update.elapsed() >= Duration::from_millis(100) {
+                    self.view.send_modify(|view| {
+                        if let Some(record) = view {
+                            record.progress = Some((sent, bytes.len()));
+                        }
+                    });
+                    last_update = std::time::Instant::now();
+                }
+            },
+        )
+        .await?;
         let db = self.db.clone();
         let id = delivery.draft.report_id.clone();
         tokio::task::spawn_blocking(move || acknowledge(&db, &id)).await?
@@ -161,6 +182,7 @@ fn load_latest(path: &Path) -> Result<Option<ReportDelivery>> {
         Ok(ReportDelivery {
             draft: serde_json::from_str(&json)?,
             endpoint,
+            progress: None,
             status: if sent {
                 ReportStatus::Sent
             } else {
@@ -254,6 +276,7 @@ mod tests {
             },
             endpoint: "reviewer".into(),
             status: ReportStatus::Preparing,
+            progress: None,
             error: None,
         };
         let bytes = vec![1, 2, 3];

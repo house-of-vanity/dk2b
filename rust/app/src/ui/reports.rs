@@ -193,6 +193,38 @@ impl BuddyApp {
                     "The full recorded match will be sent to the report server.",
                     "Вся запись матча будет отправлена на сервер отчётов.",
                 ));
+                // Reserve space so background progress does not move controls.
+                let (fraction, label) = if pending {
+                    match delivery.and_then(|r| r.progress) {
+                        Some((sent, total)) if sent == total => (
+                            1.0,
+                            l.pick("Waiting for receipt…", "Ожидание подтверждения…")
+                                .to_owned(),
+                        ),
+                        Some((sent, total)) => (
+                            sent as f32 / total.max(1) as f32,
+                            format!(
+                                "{} {:.0}% · {:.1}/{:.1} MiB",
+                                l.pick("Sending", "Отправка"),
+                                100.0 * sent as f64 / total.max(1) as f64,
+                                sent as f64 / 1048576.0,
+                                total as f64 / 1048576.0
+                            ),
+                        ),
+                        None => (
+                            0.0,
+                            l.pick("Preparing and compressing…", "Подготовка и сжатие…")
+                                .to_owned(),
+                        ),
+                    }
+                } else {
+                    (0.0, String::new())
+                };
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .desired_width(width)
+                        .text(label),
+                );
                 if let Some(error) = delivery.and_then(|r| r.error.as_deref()) {
                     ui.colored_label(egui::Color32::LIGHT_RED, diagnostic(l, error));
                 }

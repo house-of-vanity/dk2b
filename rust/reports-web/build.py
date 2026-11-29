@@ -1,5 +1,6 @@
 """Build the browser files served by dk2b-reports, on Linux, macOS or Windows."""
 import argparse
+import gzip
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,10 @@ def build():
                     "--out-dir", str(args.out),
                     str(target / "wasm32-unknown-unknown/release/dk2b_reports_web.wasm")], check=True)
     shutil.copyfile(Path(__file__).with_name("index.html"), args.out / "index.html")
+    # ServeDir negotiates these files; browsers decompress before WASM initialization.
+    for name in ("reports_bg.wasm", "reports.js", "index.html"):
+        path = args.out / name
+        path.with_name(name + ".gz").write_bytes(gzip.compress(path.read_bytes(), compresslevel=9, mtime=0))
 
 
 if __name__ == "__main__":

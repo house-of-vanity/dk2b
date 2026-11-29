@@ -5,11 +5,48 @@ use serde_json::{Value, value::RawValue};
 pub const VERSION: u32 = 1;
 pub const MAX_COMMENT_BYTES: usize = 8192;
 
+/// Per-reviewer selection. Empty provider uses the receiver's environment defaults.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnalystSettings {
+    pub provider: String,
+    pub model: String,
+    pub base_url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArchiveTimeline {
+    pub events: Vec<LocalCombatEvent>,
+    pub tavern: Vec<TavernInterval>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalCombatKind {
+    Kill,
+    Death,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LocalCombatEvent {
+    pub clock: f64,
+    pub kind: LocalCombatKind,
+    pub other_slot: Option<i64>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TavernInterval {
+    pub start: f64,
+    pub end: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
     pub version: u32,
     pub id: String,
     pub agent_version: String,
+    #[serde(default)]
+    pub nickname: String,
     pub comment: String,
     pub created_ms: i64,
     pub summary: Summary,

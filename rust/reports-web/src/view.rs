@@ -31,24 +31,27 @@ pub fn row(ui: &mut Ui, entry: &Entry, selected: bool, icons: &mut Icons, inbox:
     let key = entry.hero.trim_start_matches("npc_dota_hero_");
     let title = entity_name(key);
     icons.draw(&mut child, inbox, "heroes", key, vec2(40., 26.), &title);
+    let nickname = entry
+        .nickname
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&title);
     child.vertical(|ui| {
         ui.add(
             egui::Label::new(
-                RichText::new(format!("{}   {}", title, clock_text(entry.requested_clock)))
-                    .strong(),
+                RichText::new(format!(
+                    "{}   {}",
+                    nickname,
+                    clock_text(entry.requested_clock)
+                ))
+                .strong(),
             )
             .truncate(),
         );
-        let from = entry
-            .nickname
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|n| format!("{n} · "))
-            .unwrap_or_default();
         ui.add(
             egui::Label::new(
                 RichText::new(format!(
-                    "{from}{}",
+                    "{title} · {}",
                     entry.comment.lines().next().unwrap_or("")
                 ))
                 .color(MUTED),
@@ -56,7 +59,10 @@ pub fn row(ui: &mut Ui, entry: &Entry, selected: bool, icons: &mut Icons, inbox:
             .truncate(),
         );
     });
-    response.on_hover_text(&entry.comment).clicked()
+    // Register after children so labels and image hover areas cannot swallow clicks.
+    ui.interact(bounds, response.id.with("whole_card"), egui::Sense::click())
+        .on_hover_text(&entry.comment)
+        .clicked()
 }
 
 pub fn header(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, inbox: &Inbox) {
@@ -66,6 +72,9 @@ pub fn header(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, i
         let title = entity_name(key);
         icons.draw(ui, inbox, "heroes", key, vec2(53., 33.), &title);
         ui.vertical(|ui| {
+            if !review.report.nickname.trim().is_empty() {
+                ui.strong(&review.report.nickname);
+            }
             ui.label(RichText::new(title).size(21.).strong());
             ui.weak(format!(
                 "{}   ·   {}   ·   dk2b {}",
@@ -84,7 +93,7 @@ pub fn header(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, i
                 .id_salt(("comment", &review.report.id))
                 .max_height(64.)
                 .show(ui, |ui| {
-                    ui.label(&review.report.comment);
+                    text(ui, &review.report.comment, icons, inbox, lang);
                 });
         });
     ui.horizontal_wrapped(|ui| {
@@ -126,43 +135,15 @@ pub fn header(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, i
         }
     });
     if let Some((low, high)) = review.bounds() {
-        let slider = review.slider(ui, low, high);
-        if high > low {
-            let r = slider.rect;
-            let x =
-                |t: f64| egui::lerp(r.x_range(), ((t - low) / (high - low)).clamp(0., 1.) as f32);
-            for span in review.report.timeline["tavern"]
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                if let (Some(start), Some(end)) = (span["start"].as_f64(), span["end"].as_f64()) {
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(x(start), r.bottom()),
-                            egui::pos2(x(end), r.bottom()),
-                        ],
-                        egui::Stroke::new(2.0_f32, Color32::from_rgb(178, 91, 96)),
-                    );
-                }
-            }
-            for e in review.report.timeline["events"]
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                if let Some(c) = e["clock"].as_f64() {
-                    ui.painter().circle_filled(
-                        egui::pos2(x(c), r.bottom()),
-                        2.,
-                        if e["kind"] == "kill" {
-                            MINT
-                        } else {
-                            Color32::LIGHT_RED
-                        },
-                    );
-                }
-            }
+        let (seek, _) = crate::timeline::rail(
+            ui,
+            [low, high],
+            review.clock().unwrap_or(low),
+            &review.timeline,
+            ui.id().with("match_clock"),
+        );
+        if let Some(clock) = seek {
+            review.seek(clock);
         }
     }
     ui.small(
@@ -350,7 +331,7 @@ fn shop(ui: &mut Ui, review: &Review, lang: Lang, icons: &mut Icons, inbox: &Inb
                     .filter(|s| !s.is_empty())
                     .or(p["reason"].as_str())
                 {
-                    ui.label(reason);
+                    text(ui, reason, icons, inbox, lang);
                 }
             });
         });
@@ -369,7 +350,7 @@ pub fn snapshot(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons,
             ui.separator();
             let Some((raw, peers)) = &review.frame else {
                 if !review.failed_frame {
-                    ui.spinner();
+                    skeleton(ui, lang.t("Loading snapshot…", "Загрузка снимка…"), 3);
                 }
                 return;
             };
@@ -412,7 +393,7 @@ pub fn snapshot(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons,
         });
 }
 
-pub fn player_chat(ui: &mut Ui, review: &Review, lang: Lang) {
+pub fn player_chat(ui: &mut Ui, review: &Review, lang: Lang, icons: &mut Icons, inbox: &Inbox) {
     let turns = review.report.chat.as_deref().unwrap_or_default();
     if turns.is_empty() {
         ui.weak(lang.t("No messages in this match", "В этом матче переписка пуста"));
@@ -422,8 +403,8 @@ pub fn player_chat(ui: &mut Ui, review: &Review, lang: Lang) {
         .show(ui, |ui| {
             for t in turns {
                 ui.weak(clock_text(t.clock));
-                ui.colored_label(MINT, &t.question);
-                ui.label(&t.answer);
+                text(ui, &t.question, icons, inbox, lang);
+                text(ui, &t.answer, icons, inbox, lang);
                 ui.separator();
             }
         });
@@ -436,6 +417,8 @@ pub fn analyst_chat(
     sending: bool,
     loading: bool,
     lang: Lang,
+    icons: &mut Icons,
+    inbox: &Inbox,
 ) -> bool {
     let mut send = false;
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -464,9 +447,9 @@ pub fn analyst_chat(
                     }
                     for m in chat {
                         ui.weak(clock_text(m.requested_clock));
-                        ui.colored_label(MINT, &m.question);
+                        text(ui, &m.question, icons, inbox, lang);
                         if !m.answer.is_empty() {
-                            ui.label(&m.answer);
+                            text(ui, &m.answer, icons, inbox, lang);
                         }
                         if let Some(e) = &m.error {
                             ui.colored_label(Color32::LIGHT_RED, e);
@@ -480,4 +463,28 @@ pub fn analyst_chat(
             });
     });
     send
+}
+
+fn text(ui: &mut Ui, value: &str, icons: &mut Icons, inbox: &Inbox, lang: Lang) {
+    let catalog = icons.catalog.clone();
+    crate::rich_text::show(ui, value, &catalog, icons, inbox, lang);
+}
+
+pub fn skeleton(ui: &mut Ui, label: &str, rows: usize) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.weak(label);
+    });
+    let pulse = ui.input(|i| (i.time * 2.).sin() as f32 * 5. + 38.);
+    let width = ui.available_width();
+    for index in 0..rows {
+        let (rect, _) = ui.allocate_exact_size(
+            vec2(width, if index == 0 { 64. } else { 42. }),
+            egui::Sense::hover(),
+        );
+        ui.painter()
+            .rect_filled(rect, 5., Color32::from_gray(pulse as u8));
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(100));
 }

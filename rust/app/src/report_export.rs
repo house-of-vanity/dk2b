@@ -54,6 +54,7 @@ pub(crate) fn export(
         version: dk2b_report_types::VERSION,
         id: id.to_owned(),
         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
+        nickname: String::new(),
         comment: comment.to_owned(),
         created_ms: crate::model::now_ms(),
         summary,
