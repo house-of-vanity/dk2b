@@ -9,18 +9,22 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
 $appId = '{A8C6755D-5A84-4E86-9A72-0BB3D3C19A45}'
 $registry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${appId}_is1"
 $directory = Join-Path $env:RUNNER_TEMP "dk2b-install-$([guid]::NewGuid().ToString('N'))"
-$group = "dk2b CI $([guid]::NewGuid().ToString('N'))"
+# DisableProgramGroupPage=yes makes Inno ignore /GROUP. Verify the real
+# DefaultGroupName instead of asking for a temporary folder it will not use.
+$group = 'dk2b'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$group/dk2b.lnk"
 if (Test-Path $registry) { throw 'Refusing to replace an existing dk2b installation' }
+if (Test-Path $shortcut) { throw 'Refusing to replace an existing dk2b Start menu entry' }
 $installerPath = (Resolve-Path -LiteralPath $Installer).Path
 $log = Join-Path $env:RUNNER_TEMP 'dk2b-install.log'
 try {
     $arguments = @('/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
-        "/DIR=`"$directory`"", "/GROUP=`"$group`"", "/LOG=`"$log`"")
+        "/DIR=`"$directory`"", "/LOG=`"$log`"")
     $process = Start-Process -FilePath $installerPath -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
     $executable = Join-Path $directory 'dk2b.exe'
-    if (!(Test-Path $executable) -or !(Test-Path $shortcut)) { throw 'Missing installed executable or Start menu entry' }
+    if (!(Test-Path $executable)) { throw "Missing installed executable: $executable" }
+    if (!(Test-Path $shortcut)) { throw "Missing Start menu entry: $shortcut" }
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     if ($link.TargetPath -ne $executable -or $link.WorkingDirectory -ne $directory) { throw 'Start menu entry has the wrong target or working directory' }
     if ($link.IconLocation -notlike "$executable,*") { throw 'Start menu entry does not use the application icon' }
@@ -43,6 +47,12 @@ try {
     foreach ($license in @('phosphor-LICENSE', 'NotoSansJP-OFL.txt')) {
         if (!(Test-Path (Join-Path $directory "licenses/$license"))) { throw "Missing font license $license" }
     }
+} catch {
+    if (Test-Path -LiteralPath $log) {
+        Write-Host 'Inno Setup installation log:'
+        Get-Content -LiteralPath $log | Out-Host
+    }
+    throw
 } finally {
     $uninstaller = Join-Path $directory 'unins000.exe'
     if (Test-Path $uninstaller) {
