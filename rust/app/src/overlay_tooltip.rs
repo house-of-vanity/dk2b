@@ -1,14 +1,74 @@
 //! Native, non-activating tooltip surfaces for the external HUD.
 use eframe::egui::{self, RichText};
 
+/// Work in desktop points, including monitor origins left of or above the primary.
+fn placement(
+    anchor: egui::Rect,
+    natural: egui::Vec2,
+    bounds: egui::Rect,
+    hud: egui::Rect,
+) -> (egui::Rect, f32) {
+    let hud = egui::Rect::from_min_max(
+        hud.min.clamp(bounds.min, bounds.max),
+        hud.max.clamp(bounds.min, bounds.max),
+    );
+    let edge = (hud.width().min(hud.height()) * 0.08).clamp(0., 8.);
+    let protected = hud.shrink(edge);
+    // The card may cross a narrow outer rim of the HUD. Its center and
+    // controls stay visible even when the preferred side runs out of room.
+    let spaces = [
+        egui::Rect::from_min_max(egui::pos2(bounds.left(), protected.bottom()), bounds.max),
+        egui::Rect::from_min_max(bounds.min, egui::pos2(bounds.right(), protected.top())),
+        egui::Rect::from_min_max(egui::pos2(protected.right(), bounds.top()), bounds.max),
+        egui::Rect::from_min_max(bounds.min, egui::pos2(protected.left(), bounds.bottom())),
+    ];
+    let mut best = (egui::Rect::NOTHING, 0.);
+    let mut best_distance = f32::INFINITY;
+    let mut best_covers_anchor = true;
+    for (side, space) in spaces
+        .into_iter()
+        .enumerate()
+        .filter(|(_, r)| r.is_positive())
+    {
+        let scale = 1.0_f32
+            .min(space.width() / natural.x.max(1.))
+            .min(space.height() / natural.y.max(1.));
+        let size = (natural * scale).min(space.size());
+        let desired = match side {
+            0 => egui::pos2(anchor.left(), hud.bottom() + 5.),
+            1 => egui::pos2(anchor.left(), hud.top() - 5. - size.y),
+            2 => egui::pos2(hud.right() + 5., anchor.top()),
+            _ => egui::pos2(hud.left() - 5. - size.x, anchor.top()),
+        };
+        let pos = desired.clamp(space.min, (space.max - size).max(space.min));
+        let rect = egui::Rect::from_min_size(pos, size);
+        let covers_anchor = rect.intersects(anchor);
+        if side == 0 && scale == 1. && !covers_anchor {
+            return (rect, scale);
+        }
+        let distance = rect.distance_sq_to_pos(anchor.center());
+        if scale > best.1
+            || (scale == best.1
+                && ((!covers_anchor && best_covers_anchor)
+                    || (covers_anchor == best_covers_anchor && distance < best_distance)))
+        {
+            best = (rect, scale);
+            best_distance = distance;
+            best_covers_anchor = covers_anchor;
+        }
+    }
+    best
+}
+
 pub fn show(
     ctx: &egui::Context,
     anchor: egui::Rect,
+    source: egui::Id,
     mut content: impl FnMut(&mut egui::Ui),
 ) -> Option<egui::Rect> {
-    let origin = ctx.input(|i| i.viewport().inner_rect.map(|r| r.min));
+    let window = ctx.input(|i| i.viewport().inner_rect);
     let id = egui::ViewportId::from_hash_of(("hud_native_tooltip", ctx.viewport_id()));
-    if ctx.embed_viewports() || origin.is_none() {
+    if ctx.embed_viewports() || window.is_none() {
         // Embedded/backends without native viewport geometry still need a
         // real anchored card, including its hoverable bounds.
         return egui::Tooltip::always_open(
@@ -21,10 +81,26 @@ pub fn show(
         .show(|ui| content(ui))
         .map(|response| response.response.rect);
     }
-    // Position in desktop points; the tooltip has its own native clipping boundary.
-    let local_position = egui::pos2(anchor.left(), anchor.bottom() + 5.0);
-    let position = origin.unwrap() + local_position.to_vec2();
-    let size = ctx.show_viewport_immediate(
+    let window = window.unwrap();
+    let origin = window.min;
+    let hud_scale = crate::overlay_scale::factor(ctx);
+    let desktop_anchor = (anchor * hud_scale).translate(origin.to_vec2());
+    let bounds = crate::game_focus::tooltip_bounds(ctx, desktop_anchor);
+    if !bounds.is_positive() {
+        return None;
+    }
+    let bounds = if bounds.width().min(bounds.height()) > 10. {
+        bounds.shrink(3.)
+    } else {
+        bounds
+    };
+    let width = 196.0_f32.min(bounds.width()).max(12.);
+    let key = source.with(("tip_size", ctx.viewport_id()));
+    let previous = ctx.data(|d| d.get_temp::<egui::Vec2>(key));
+    let estimate = previous.unwrap_or(egui::vec2(width, 80.));
+    let (initial, scale) = placement(desktop_anchor, estimate, bounds, window);
+    crate::overlay_scale::configure(ctx, id, scale);
+    let measured = ctx.show_viewport_immediate(
         id,
         egui::ViewportBuilder::default()
             .with_title("dk2b tooltip")
@@ -35,18 +111,20 @@ pub fn show(
             .with_active(false)
             .with_taskbar(false)
             .with_mouse_passthrough(true)
-            .with_position(position)
-            .with_inner_size([196., 80.]),
+            .with_position(initial.min)
+            .with_inner_size(initial.size())
+            .with_visible(previous.is_some()),
         |tip, _| {
             let panel = egui::Area::new(egui::Id::new("tooltip_content"))
                 .fixed_pos(egui::Pos2::ZERO)
+                .constrain(false)
                 .show(tip, |ui| {
                     egui::Frame::new()
                         .fill(egui::Color32::from_rgb(16, 23, 32))
                         .inner_margin(5.)
                         .corner_radius(4)
                         .show(ui, |ui| {
-                            ui.set_width(186.);
+                            ui.set_width(width - 10.);
                             ui.style_mut().override_font_id = Some(egui::FontId::proportional(10.));
                             ui.spacing_mut().item_spacing = egui::vec2(3., 2.);
                             for font in ui.style_mut().text_styles.values_mut() {
@@ -55,19 +133,94 @@ pub fn show(
                             content(ui);
                         })
                 });
-            tip.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                196.,
-                panel.response.rect.height(),
-            )));
-            panel.response.rect.size()
+            let natural = panel.response.rect.size().ceil();
+            let (placed, fitted) = placement(desktop_anchor, natural, bounds, window);
+            if placed.min != initial.min {
+                tip.send_viewport_cmd(egui::ViewportCommand::OuterPosition(placed.min));
+            }
+            if placed.size() != initial.size() {
+                tip.send_viewport_cmd(egui::ViewportCommand::InnerSize(placed.size()));
+            }
+            let visible = (fitted - scale).abs() < 0.001;
+            if visible != previous.is_some() {
+                tip.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
+            }
+            natural
         },
     );
-    Some(egui::Rect::from_min_size(local_position, size))
+    if previous != Some(measured) {
+        ctx.data_mut(|d| d.insert_temp(key, measured));
+        ctx.request_repaint();
+    }
+    let (placed, _) = placement(desktop_anchor, measured, bounds, window);
+    Some(placed.translate(-origin.to_vec2()) / hud_scale)
 }
 
 pub trait Hover: Sized {
     fn hud_hover(self, text: impl ToString) -> Self;
     fn hud_hover_ui(self, content: impl FnMut(&mut egui::Ui)) -> Self;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measured_cards_fit_all_edges_corners_and_negative_monitor_origins() {
+        for origin in [egui::Pos2::ZERO, egui::pos2(-1600., -200.)] {
+            let bounds = egui::Rect::from_min_size(origin, egui::vec2(400., 320.));
+            for y in [10., 160., 310.] {
+                for x in [10., 200., 390.] {
+                    let anchor = egui::Rect::from_center_size(
+                        origin + egui::vec2(x, y),
+                        egui::vec2(18., 18.),
+                    );
+                    for size in [
+                        egui::vec2(196., 80.),
+                        egui::vec2(120., 240.),
+                        egui::vec2(600., 800.),
+                    ] {
+                        let (rect, zoom) = placement(anchor, size, bounds, anchor);
+                        assert!(bounds.expand(0.01).contains_rect(rect));
+                        assert!((rect.size() - size * zoom).length() < 0.01);
+                        if size.x <= 196. {
+                            assert_eq!(zoom, 1.);
+                            assert!(!rect.intersects(anchor), "{rect:?} overlaps {anchor:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bottom_farm_tooltip_moves_beside_the_hud_and_preserves_its_center() {
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
+        let hud =
+            egui::Rect::from_min_max(egui::pos2(290., 440.), bounds.max - egui::vec2(220., 0.));
+        for source in [
+            hud.left_bottom() + egui::vec2(20., -8.),
+            hud.center(),
+            hud.right_top() + egui::vec2(-8., 8.),
+        ] {
+            let anchor = egui::Rect::from_center_size(source, egui::vec2(14., 14.));
+            for size in [
+                egui::vec2(196., 70.),
+                egui::vec2(196., 300.),
+                egui::vec2(600., 900.),
+            ] {
+                let (card, zoom) = placement(anchor, size, bounds, hud);
+                assert!(bounds.expand(0.01).contains_rect(card));
+                assert!(!card.intersect(hud.shrink(8.)).is_positive());
+                if size.x == 196. {
+                    assert_eq!(zoom, 1.);
+                }
+                if size.x == 196. && source == hud.left_bottom() + egui::vec2(20., -8.) {
+                    assert!(card.right() <= hud.left() + 8.);
+                }
+            }
+        }
+    }
 }
 impl Hover for egui::Response {
     fn hud_hover_ui(self, mut content: impl FnMut(&mut egui::Ui)) -> Self {
@@ -79,7 +232,7 @@ impl Hover for egui::Response {
                 .ctx
                 .layer_transform_to_global(self.layer_id)
                 .map_or(self.rect, |t| t * self.rect);
-            show(&self.ctx, anchor, content);
+            show(&self.ctx, anchor, self.id, content);
         }
         self
     }
@@ -92,7 +245,7 @@ impl Hover for egui::Response {
                 .ctx
                 .layer_transform_to_global(self.layer_id)
                 .map_or(self.rect, |t| t * self.rect);
-            show(&self.ctx, anchor, |ui| {
+            show(&self.ctx, anchor, self.id, |ui| {
                 ui.add(egui::Label::new(RichText::new(text.to_string()).size(10.)).wrap());
             });
         }

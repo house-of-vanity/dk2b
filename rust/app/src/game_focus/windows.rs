@@ -153,6 +153,26 @@ pub(crate) fn game_bounds() -> Option<[i32; 4]> {
     client_bounds(game.hwnd)
 }
 
+pub(super) fn monitor_work_area(x: i32, y: i32) -> Option<[i32; 4]> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    };
+    let _pixels = ScreenPixels::enter().ok()?;
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the point is in virtual-screen pixels and info is a sized, writable MONITORINFO.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+    }
+    let r = info.rcWork;
+    Some([r.left, r.top, r.right, r.bottom])
+}
+
 fn client_bounds(hwnd: HWND) -> Option<[i32; 4]> {
     let mut rect = RECT::default();
     // SAFETY: only the size and screen coordinates of an identified window are queried.

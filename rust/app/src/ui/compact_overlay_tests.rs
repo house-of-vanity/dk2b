@@ -56,29 +56,64 @@ fn switch_sizes_refresh_and_stable_numeric_layout() {
 }
 
 #[test]
-fn scale_preserves_logical_geometry_and_transforms_only_overlay_layer() {
+fn zoom_rasterizes_at_monitor_density_and_keeps_logical_hit_targets() {
     for compact in [false, true] {
         let (mut app, _commands, _directory) = archived_app();
         app.interactive = true;
         app.prefs.compact = compact;
+        let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+        snapshot.live_match_id = Some(MATCH);
+        snapshot.live = Some(snapshot.selected.as_ref().unwrap().latest.clone());
+        app.overlay_spell_slots = 6;
         let ctx = egui::Context::default();
+        install_font(&ctx);
         let size = egui::vec2(600., 800.);
         let base = overlay_layout(&ctx, &mut app, size, vec![]);
 
-        for percent in [90, 101, 125, 150] {
+        for percent in [60, 100, 125, 150, 250] {
             app.prefs.scale_percent[compact as usize] = percent;
             let scaled = overlay_layout(&ctx, &mut app, size, vec![]);
-            assert!((scaled.height - base.height).abs() < 0.1);
-            let transform = ctx
-                .layer_transform_to_global(egui::LayerId::new(
-                    egui::Order::Middle,
-                    egui::Id::new("overlay_canvas"),
-                ))
-                .unwrap();
-            assert!((transform.scaling - percent as f32 / 100.).abs() < 0.001);
-            let bg = ctx.layer_transform_to_global(egui::LayerId::background());
-            assert!(bg.is_none_or(|t| t == egui::emath::TSTransform::IDENTITY));
+            assert!(
+                (scaled.height - base.height).abs() <= 2.,
+                "{compact} {percent}%: {} vs {}",
+                scaled.height,
+                base.height
+            );
+            let overlay = egui::ViewportId::from_hash_of("doka_overlay");
+            let zoom = app.prefs.scale();
+            for dpi in [1., 1.25, 2.] {
+                let at = egui::pos2(62., 35.);
+                let mut input = egui::RawInput {
+                    viewport_id: overlay,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size * zoom)),
+                    events: vec![egui::Event::PointerMoved(at * zoom)],
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .entry(overlay)
+                    .or_default()
+                    .native_pixels_per_point = Some(dpi);
+                let output = ctx.run(input, |ctx| {
+                    assert!(ctx.pointer_hover_pos().unwrap().distance(at) < 0.01);
+                    assert!((ctx.content_rect().size() - size).length() < 0.01);
+                    app.overlay_panel(ctx);
+                });
+                assert_eq!(output.pixels_per_point, dpi * zoom);
+                let stats = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.job.text.starts_with("GPM ") => Some(t),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(stats.galley.pixels_per_point, dpi * zoom);
+            }
         }
+        let _ = ctx.run(Default::default(), |ctx| {
+            assert_eq!(ctx.pixels_per_point(), 1.)
+        });
     }
 }
 
@@ -89,4 +124,7 @@ fn existing_preferences_default_to_full_size() {
     assert!(!old.compact);
     assert_eq!(old.position, [41., 95.]);
     assert_eq!(old.opacity, 0.52);
+    assert_eq!(old.scale_percent, [150, 150]);
+    let saved: OverlayPrefs = serde_json::from_value(json!({"scale_percent":[95,125]})).unwrap();
+    assert_eq!(saved.scale_percent, [95, 125]);
 }

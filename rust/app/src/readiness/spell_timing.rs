@@ -61,6 +61,7 @@ pub(crate) enum Reason {
     Disarmed,
     ManaCost,
     ManaUnknown,
+    InsufficientMana,
     RegenUnknown,
     NoRegen,
     ConflictingMana,
@@ -69,6 +70,17 @@ pub(crate) enum Reason {
 }
 
 impl Reason {
+    pub(crate) fn mana_shortage(self) -> bool {
+        matches!(
+            self,
+            Self::InsufficientMana
+                | Self::RegenUnknown
+                | Self::NoRegen
+                | Self::ConflictingMana
+                | Self::ManaCapacity
+        )
+    }
+
     pub(crate) fn text(self, language: Language) -> &'static str {
         use Reason::*;
         let en = match self {
@@ -83,6 +95,7 @@ impl Reason {
             Disarmed => "Disarmed",
             ManaCost => "Mana cost unknown",
             ManaUnknown => "Current mana unknown",
+            InsufficientMana => "Not enough mana",
             RegenUnknown => "Mana recovery unknown",
             NoRegen => "Mana is not regenerating",
             ConflictingMana => "Game reports insufficient mana",
@@ -149,14 +162,21 @@ fn mana_wait(
     if affordable == Some(true) {
         return Ok(0.0);
     }
-    let cost = cost.ok_or(Reason::ManaCost)?;
+    let missing = |reason| {
+        if affordable == Some(false) {
+            Reason::InsufficientMana
+        } else {
+            reason
+        }
+    };
+    let cost = cost.ok_or_else(|| missing(Reason::ManaCost))?;
     if cost == 0.0 && affordable != Some(false) {
         return Ok(0.0);
     }
     let mana = hero["mana"]
         .as_f64()
         .filter(|v| *v >= 0.0)
-        .ok_or(Reason::ManaUnknown)?;
+        .ok_or_else(|| missing(Reason::ManaUnknown))?;
     if cost <= mana {
         return if affordable == Some(false) {
             Err(Reason::ConflictingMana)
@@ -200,15 +220,19 @@ fn observed_wait(
         // These do not participate in the timer.
         State::Unlearned | State::Passive | State::Dead => unreachable!(),
     }
+    let mana = mana_wait(ability, hero, cost, regen)?;
     let cd = ability["cooldown"]
         .as_f64()
         .filter(|v| *v >= 0.0)
-        .ok_or(Reason::CooldownUnknown)?;
+        .ok_or(if mana > 0. {
+            Reason::InsufficientMana
+        } else {
+            Reason::CooldownUnknown
+        })?;
     let cooldown = match observed {
         State::Cooldown(charge_or_spell) => cd.max(*charge_or_spell),
         _ => cd,
     };
-    let mana = mana_wait(ability, hero, cost, regen)?;
     if matches!(observed, State::Unknown) && cooldown == 0.0 && mana == 0.0 {
         // A zero cooldown does not confirm that the engine allows the cast.
         return Err(Reason::AvailabilityUnknown);
@@ -245,7 +269,9 @@ fn project_with<'a>(
             }
             match wait {
                 Err(reason) => {
-                    unconfirmed.get_or_insert(reason);
+                    if unconfirmed.is_none() || reason.mana_shortage() {
+                        unconfirmed = Some(reason);
+                    }
                 }
                 Ok(wait) => {
                     let cooldown = (wait.cooldown - age).max(0.0);
@@ -267,9 +293,7 @@ fn project_with<'a>(
             state,
         });
     }
-    let mana = longest.mana.ceil();
-    let cooldown = longest.cooldown.ceil();
-    let seconds = mana.max(cooldown);
+    let seconds = longest.mana.max(longest.cooldown).ceil();
     let timer = if dead {
         Timer::Dead
     } else if slots.is_empty() {
@@ -283,7 +307,9 @@ fn project_with<'a>(
     } else if seconds > 0.0 {
         Timer::Wait {
             seconds: seconds as u32,
-            mana_limited: mana > cooldown,
+            // Choose the color at the instant cooldowns finish. Rounding two
+            // different deadlines to the same display second hides a shortage.
+            mana_limited: longest.mana > longest.cooldown,
         }
     } else if expired {
         Timer::Unknown(Reason::Expired)
@@ -407,6 +433,9 @@ mod tests {
         assert_eq!(projection(&raw, Some(2.), 0.).timer, expected(130, true));
         raw["abilities"]["ability1"]["mana_cost"] = json!(355.5);
         assert_eq!(projection(&raw, Some(2.), 0.).timer, expected(128, false));
+        raw["abilities"]["ability0"]["cooldown"] = json!(127.5);
+        assert_eq!(projection(&raw, Some(2.), 0.).timer, expected(128, true));
+        assert_eq!(projection(&raw, Some(2.), 126.).timer, expected(2, true));
     }
 
     #[test]

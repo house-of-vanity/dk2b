@@ -22,6 +22,7 @@ use crate::history_row::{clock_label, hero_name};
 use crate::model::{
     AiConfig, ClientCommand, MatchDetail, MatchSelection, ReviewCursor, UiSnapshot,
 };
+use crate::overlay_tooltip::Hover as _;
 use eframe::egui::{self, Color32, RichText};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -43,7 +44,7 @@ impl Default for OverlayPrefs {
             opacity: 0.78,
             position: [30.0, 70.0],
             compact: false,
-            scale_percent: [100, 100],
+            scale_percent: [150, 150],
         }
     }
 }
@@ -53,8 +54,9 @@ impl OverlayPrefs {
         self.scale_percent[self.compact as usize].clamp(60, 250) as f32 / 100.
     }
 
-    fn overlay_width(&self) -> f32 {
-        if self.compact { 190.0 } else { 198.0 }
+    fn overlay_width(&self, spells: usize) -> f32 {
+        let row = crate::overlay_dashboard::row_width(self.compact, spells.max(4));
+        (row + 2. * self.panel_margin() + 1.4).ceil()
     }
 
     fn panel_margin(&self) -> f32 {
@@ -121,6 +123,7 @@ struct BuddyApp {
     pause_review: pause_review::PauseReview,
     overlay_chat: bool,
     overlay_size: egui::Vec2,
+    overlay_spell_slots: usize,
     visual_proof: bool,
     test_preview: bool,
     native_opacity: crate::native_overlay::Opacity,
@@ -259,9 +262,9 @@ impl BuddyApp {
             }));
         }
         let overlay_size = egui::vec2(
-            prefs.overlay_width(),
-            if prefs.compact { 80.0 } else { 300.0 },
-        );
+            prefs.overlay_width(4),
+            if prefs.shop_expanded { 100. } else { 54. },
+        ) * prefs.scale();
         Self {
             rx,
             tx,
@@ -302,6 +305,7 @@ impl BuddyApp {
             pause_review: Default::default(),
             overlay_chat: false,
             overlay_size,
+            overlay_spell_slots: 4,
             visual_proof,
             test_preview,
             native_opacity: Default::default(),
@@ -316,6 +320,8 @@ impl BuddyApp {
 
     fn receive(&mut self, ctx: &egui::Context) {
         let batch = self.rx.take();
+        let changed = batch.snapshot.is_some() || batch.live.is_some() || batch.team.is_some();
+        let previous_match = self.snapshot.as_ref().and_then(|s| s.live_match_id);
         if let Some(snapshot) = batch.snapshot {
             self.report_updates(&snapshot, ctx);
             self.settings_ui.observe_save(&snapshot);
@@ -395,6 +401,25 @@ impl BuddyApp {
             current.metrics = update.metrics;
             current.farm = update.farm;
             current.overlay_plan = update.plan;
+        }
+        if changed && let Some(current) = self.snapshot.as_deref() {
+            if previous_match != current.live_match_id {
+                self.overlay_spell_slots = 4;
+            }
+            if current.live_match_id.is_some() {
+                // Reserve extra slots when a hero first needs them. Intermittent
+                // party packets, deaths and shop updates must not shrink the HUD.
+                for raw in current.live.iter().chain(
+                    current
+                        .teammates
+                        .iter()
+                        .filter(|p| !p.stale)
+                        .map(|p| &p.frame.state),
+                ) {
+                    let slots = crate::readiness::spell_timing::visible_slots(&raw["abilities"]);
+                    self.overlay_spell_slots = self.overlay_spell_slots.max(slots.len());
+                }
+            }
         }
         if let Some(error) = self
             .snapshot
@@ -1048,7 +1073,7 @@ impl BuddyApp {
                     .prefix(format!("{}  ", crate::phosphor::glyph(icon)))
                     .suffix("%"),
             )
-            .on_hover_text(tr(ui, label))
+            .hud_hover(tr(ui, label))
         })
         .inner
     }
@@ -1056,7 +1081,7 @@ impl BuddyApp {
     fn overlay_input_control(&mut self, ui: &mut egui::Ui) {
         let response = ui.checkbox(&mut self.interactive, tr(ui, "Use mouse in overlay"));
 
-        response.on_hover_text(tr(
+        response.hud_hover(tr(
             ui,
             "Turn off to use the mouse in Dota. Alt+I switches between game and overlay.",
         ));
@@ -1133,22 +1158,17 @@ impl BuddyApp {
             }
         }
         let opacity = crate::native_overlay::paint_opacity(self.prefs.opacity);
-        let content_width = self.prefs.overlay_width() - 2.0 * self.prefs.panel_margin() - 1.4;
-        let scale = self.prefs.scale();
+        let content_width = self.prefs.overlay_width(self.overlay_spell_slots)
+            - 2.0 * self.prefs.panel_margin()
+            - 1.4;
         let id = egui::Id::new("overlay_canvas");
-        ctx.set_transform_layer(
-            egui::LayerId::new(egui::Order::Middle, id),
-            egui::emath::TSTransform::from_scaling(scale),
-        );
         let panel = egui::Area::new(id)
             .fixed_pos(egui::Pos2::ZERO)
             .movable(false)
             .sense(egui::Sense::hover())
             .constrain(false)
             .show(ctx, |ui| {
-                ui.set_clip_rect(
-                    egui::emath::TSTransform::from_scaling(1. / scale) * ctx.content_rect(),
-                );
+                ui.set_clip_rect(ctx.content_rect());
                 egui::Frame::new()
                     .fill(crate::hud::tint([12, 19, 28], opacity))
                     .stroke(egui::Stroke::new(
@@ -1179,7 +1199,7 @@ impl BuddyApp {
         // its antialiased corners; the native region supplies the outer silhouette.
         #[cfg(windows)]
         ctx.layer_painter(egui::LayerId::background()).rect_filled(
-            egui::emath::TSTransform::from_scaling(scale) * panel.response.rect,
+            panel.response.rect,
             0.,
             Color32::from_rgb(12, 19, 28),
         );
@@ -1189,7 +1209,7 @@ impl BuddyApp {
                     .then(|| i.pointer.press_origin())
                     .flatten()
             })
-            && (egui::emath::TSTransform::from_scaling(scale) * panel.response.rect).contains(pos)
+            && panel.response.rect.contains(pos)
             && ctx.layer_id_at(pos) == Some(panel.response.layer_id)
             && !ctx.is_using_pointer()
         {
@@ -1345,11 +1365,14 @@ impl eframe::App for BuddyApp {
                 }
             };
             if self.overlay_viewport != Some(viewport) {
+                self.overlay_size.x =
+                    self.prefs.overlay_width(self.overlay_spell_slots) * self.prefs.scale();
                 builder = builder
                     .with_position(self.prefs.position)
                     .with_inner_size(self.overlay_size);
                 self.overlay_viewport = Some(viewport);
             }
+            crate::overlay_scale::configure(ctx, viewport, self.prefs.scale());
             ctx.show_viewport_immediate(viewport, builder, |ctx, _| {
                 hotkeys::focused(
                     ctx,
@@ -1359,7 +1382,7 @@ impl eframe::App for BuddyApp {
                 );
                 let compact = self.prefs.compact;
                 let panel_size = self.overlay_panel(ctx);
-                let panel_pixels = self.prefs.scale() * ctx.pixels_per_point();
+                let panel_pixels = ctx.pixels_per_point();
                 if let Err(e) =
                     self.native_opacity
                         .apply(self.prefs.opacity, panel_pixels, panel_size)
@@ -1390,7 +1413,8 @@ impl eframe::App for BuddyApp {
                     };
                     let height = panel_size.y.ceil().clamp(min_height, 850.0);
                     let mut target =
-                        egui::vec2(self.prefs.overlay_width(), height) * self.prefs.scale();
+                        egui::vec2(self.prefs.overlay_width(self.overlay_spell_slots), height)
+                            * self.prefs.scale();
                     // A shrinking native window must not push the active popup under the cursor.
                     // Rendering follows the drag immediately; shrink the surface on release.
                     if ctx.input(|i| i.pointer.any_down()) {

@@ -112,7 +112,10 @@ fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
             ..Default::default()
         }),
         chat_text: crate::chat_text::ChatText::new(directory.path().into()),
-        prefs: OverlayPrefs::default(),
+        prefs: OverlayPrefs {
+            scale_percent: [100, 100],
+            ..Default::default()
+        },
         saved_prefs: OverlayPrefs::default(),
         prefs_path: directory.path().join("ui.json"),
         prefs_checked: Instant::now(),
@@ -120,6 +123,7 @@ fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
         pause_review: Default::default(),
         overlay_chat: false,
         overlay_size: egui::vec2(360.0, 300.0),
+        overlay_spell_slots: 4,
         visual_proof: false,
         test_preview: false,
         native_opacity: Default::default(),
@@ -490,6 +494,7 @@ fn overlay_layout(
     events: Vec<egui::Event>,
 ) -> OverlayLayout {
     let overlay = egui::ViewportId::from_hash_of("doka_overlay");
+    crate::overlay_scale::configure(ctx, overlay, app.prefs.scale());
     let mut input = egui::RawInput {
         viewport_id: overlay,
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
@@ -633,7 +638,12 @@ fn overlay_drag_starts_on_dashboard_text_empty_space_and_frame_padding() {
         .find(|rect| rect.left() < 3.0 && rect.top() < 3.0 && rect.contains(farm))
         .expect("Missing painted overlay frame");
     let margin = egui::pos2(panel.left() + 1.0, farm.y);
-    let empty = panel.center();
+    let stats = layout
+        .labels
+        .iter()
+        .find(|l| l.text.starts_with("GPM "))
+        .unwrap();
+    let empty = egui::pos2(panel.center().x, stats.rect.top() - 7.);
     assert!(panel.contains(margin) && panel.contains(empty));
     assert!(
         layout

@@ -4,6 +4,7 @@ use crate::{
     i18n::{Language, diagnostic, lang, tr},
     icons::Icons,
     model::{Health, now_ms, text_at},
+    overlay_tooltip::Hover as _,
 };
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Stroke};
 use serde_json::Value;
@@ -99,7 +100,7 @@ fn archive_summary(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &
                     ))
                     .size(10.0),
                 )
-                .on_hover_text(tr(ui, "Radiant : Dire"));
+                .hud_hover(tr(ui, "Radiant : Dire"));
             });
         });
         ui.vertical(|ui| bars(ui, v, 1.0, 14.0));
@@ -420,7 +421,7 @@ fn footer(ui: &mut egui::Ui, v: &Value, health: Option<&Health>) {
         (tr(ui, "● PAUSE").into(), GOLD)
     };
     ui.label(RichText::new(label).color(color).size(10.0))
-        .on_hover_text(
+        .hud_hover(
             health
                 .map(|h| diagnostic(lang(ui), &h.message))
                 .unwrap_or_default(),
@@ -446,7 +447,7 @@ fn footer(ui: &mut egui::Ui, v: &Value, health: Option<&Health>) {
             .color(MUTED)
             .size(10.0),
         )
-        .on_hover_text(tr(ui, "Buyback cost / remaining cooldown"));
+        .hud_hover(tr(ui, "Buyback cost / remaining cooldown"));
     }
     ui.label(
         RichText::new(format!("{} {}", tr(ui, "XPM"), num(v, "/player/xpm")))

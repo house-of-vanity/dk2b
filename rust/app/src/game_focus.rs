@@ -130,22 +130,63 @@ impl GameFocus {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn confine_viewport(ctx: &egui::Context) {
+fn game_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = ctx;
+        None
+    }
     #[cfg(target_os = "macos")]
-    let game = macos::game_rect().map(|rect| rect / ctx.zoom_factor());
+    {
+        macos::game_rect().map(|rect| rect / ctx.zoom_factor())
+    }
+    #[cfg(windows)]
+    let raw = windows::game_bounds();
     #[cfg(target_os = "linux")]
-    let game = linux::game_bounds().map(|[left, top, right, bottom]| {
+    let raw = linux::game_bounds();
+    #[cfg(any(windows, target_os = "linux"))]
+    raw.map(|[left, top, right, bottom]| {
         egui::Rect::from_min_max(
             egui::pos2(left as f32, top as f32),
             egui::pos2(right as f32, bottom as f32),
-        ) / ctx.pixels_per_point()
-    });
+        ) / (ctx.pixels_per_point() / crate::overlay_scale::factor(ctx))
+    })
+}
+
+pub(crate) fn tooltip_bounds(ctx: &egui::Context, anchor: egui::Rect) -> egui::Rect {
+    let game = game_rect(ctx);
+    #[cfg(windows)]
+    {
+        let ppp = ctx.pixels_per_point() / crate::overlay_scale::factor(ctx);
+        let point = anchor.center() * ppp;
+        if let Some([l, t, r, b]) =
+            windows::monitor_work_area(point.x.round() as i32, point.y.round() as i32)
+        {
+            let monitor = egui::Rect::from_min_max(
+                egui::pos2(l as f32, t as f32),
+                egui::pos2(r as f32, b as f32),
+            ) / ppp;
+            return game
+                .map(|g| g.intersect(monitor))
+                .filter(|g| g.is_positive() && g.intersects(anchor))
+                .unwrap_or(monitor);
+        }
+    }
+    game.or_else(|| ctx.input(|i| i.viewport().inner_rect))
+        .unwrap_or(anchor)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn confine_viewport(ctx: &egui::Context) {
+    let game = game_rect(ctx);
     if let Some((game, hud)) = game.zip(ctx.input(|i| i.viewport().outer_rect)) {
         let position = hud
             .min
             .clamp(game.min, (game.max - hud.size()).max(game.min));
-        if (position - hud.min).abs().max_elem() * ctx.pixels_per_point() >= 1.0 {
+        if (position - hud.min).abs().max_elem() * ctx.pixels_per_point()
+            / crate::overlay_scale::factor(ctx)
+            >= 1.0
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
         }
     }

@@ -31,6 +31,7 @@ mod observed_enemies;
 mod overlay_coach;
 mod overlay_dashboard;
 mod overlay_metrics;
+mod overlay_scale;
 mod overlay_tooltip;
 mod party;
 mod party_avatar;

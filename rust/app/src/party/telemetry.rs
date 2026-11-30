@@ -42,6 +42,8 @@ pub(super) struct Scope {
     team: String,
     #[serde(default)]
     cooldown_lengths: bool,
+    #[serde(default)]
+    teleport_cooldown_length: bool,
 }
 impl Scope {
     fn for_player(frame: &TeamFrame) -> Self {
@@ -51,6 +53,7 @@ impl Scope {
             account: frame.account_id.clone(),
             team: frame.team.clone(),
             cooldown_lengths: true,
+            teleport_cooldown_length: true,
         }
     }
     fn describes(&self, frame: &TeamFrame) -> bool {
@@ -65,20 +68,26 @@ impl Scope {
     // Older recorders validate all incoming keys against their local projection.
     // Keep their acknowledged delta baseline in the format they actually received.
     fn outbound(&self, frame: &Arc<TeamFrame>) -> Arc<TeamFrame> {
-        if self.cooldown_lengths {
+        if self.cooldown_lengths && self.teleport_cooldown_length {
             return frame.clone();
         }
         let mut legacy = frame.as_ref().clone();
-        if let Some(abilities) = legacy
-            .state
-            .get_mut("abilities")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            for slot in abilities
-                .values_mut()
-                .filter_map(serde_json::Value::as_object_mut)
+        for (field, supported) in [
+            ("abilities", self.cooldown_lengths),
+            ("items", self.teleport_cooldown_length),
+        ] {
+            if !supported
+                && let Some(slots) = legacy
+                    .state
+                    .get_mut(field)
+                    .and_then(serde_json::Value::as_object_mut)
             {
-                slot.remove("max_cooldown");
+                for slot in slots
+                    .values_mut()
+                    .filter_map(serde_json::Value::as_object_mut)
+                {
+                    slot.remove("max_cooldown");
+                }
             }
         }
         Arc::new(legacy)
@@ -413,10 +422,34 @@ mod tests {
         let mut source = frame("42");
         source.state["abilities"] =
             json!({"ability0":{"name":"enigma_black_hole","cooldown":60,"max_cooldown":180}});
+        source.state["items"] =
+            json!({"teleport0":{"name":"item_tpscroll","cooldown":20,"max_cooldown":40}});
         let source = Arc::new(source);
         assert!(source.valid());
         let current = Scope::for_player(&source);
         let mut old_wire = serde_json::to_value(&current).unwrap();
+        old_wire
+            .as_object_mut()
+            .unwrap()
+            .remove("teleport_cooldown_length");
+        let spell_only: Scope = serde_json::from_value(old_wire.clone()).unwrap();
+        let spell_only = spell_only.outbound(&source);
+        assert!(spell_only.valid());
+        assert_eq!(
+            spell_only.state["abilities"]["ability0"]["max_cooldown"],
+            180
+        );
+        assert!(
+            spell_only
+                .state
+                .pointer("/items/teleport0/max_cooldown")
+                .is_none()
+        );
+        assert_eq!(spell_only.state["items"]["teleport0"]["cooldown"], 20);
+        assert_eq!(
+            current.outbound(&source).state["items"]["teleport0"]["max_cooldown"],
+            40
+        );
         old_wire.as_object_mut().unwrap().remove("cooldown_lengths");
         let old: Scope = serde_json::from_value(old_wire).unwrap();
         let baseline = old.outbound(&source);
@@ -433,6 +466,7 @@ mod tests {
         );
         let mut next = (*source).clone();
         next.state["abilities"]["ability0"]["cooldown"] = 59.into();
+        next.state["items"]["teleport0"]["cooldown"] = 19.into();
         let next = old.outbound(&Arc::new(next));
         assert_eq!(
             TeamDelta::between(&baseline, &next)

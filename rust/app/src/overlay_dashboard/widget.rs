@@ -2,6 +2,9 @@ use super::*;
 use crate::model::BuildPurpose;
 use crate::overlay_tooltip::Hover as _;
 
+const PICK_ROW: f32 = 22.;
+const SHOP_HEIGHT: f32 = PICK_ROW * 2.;
+
 /// A bounded purchase area and footer shared by both external overlay sizes.
 pub(crate) fn show(
     ui: &mut Ui,
@@ -24,7 +27,19 @@ pub(crate) fn show(
         .as_ref()
         .filter(|_| snapshot.live_match_id.is_some());
     let origin = ui.next_widget_position();
-    let toggle = Rect::from_min_size(origin, egui::vec2(11., 10.));
+    if let Some(raw) = raw {
+        group::show_live(ui, snapshot, raw, icons, knowledge, compact);
+    }
+    // The chevron straddles the section divider under the portrait column.
+    let seam = ui.next_widget_position();
+    let y = seam.y.max(origin.y + 4.);
+    let toggle = Rect::from_center_size(egui::pos2(seam.x + 9., y), egui::vec2(16., 8.));
+    ui.add_space(toggle.bottom() - seam.y);
+    ui.painter().hline(
+        (toggle.right() + 1.)..=ui.max_rect().right(),
+        y,
+        egui::Stroke::new(0.5_f32, Color32::from_white_alpha(28)),
+    );
     let response = ui.interact(
         toggle,
         ui.id().with("shop_toggle"),
@@ -65,14 +80,6 @@ pub(crate) fn show(
             "Show item suggestions"
         },
     ));
-    ui.allocate_space(egui::vec2(ui.available_width(), 10.));
-    if let Some(raw) = raw {
-        if compact {
-            group::show_compact(ui, snapshot, raw, icons, knowledge);
-        } else {
-            group::show(ui, snapshot, raw, icons, knowledge, None);
-        }
-    }
     let hero = raw
         .and_then(|r| r["hero"]["name"].as_str())
         .unwrap_or("")
@@ -94,13 +101,13 @@ pub(crate) fn show(
         .ctx()
         .animate_bool_with_time(ui.id().with("shop_open"), *expanded, 0.14);
     let (area, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 52. * fraction),
+        egui::vec2(ui.available_width(), SHOP_HEIGHT * fraction),
         Sense::hover(),
     );
-    let mut shop_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_size(area.min, egui::vec2(area.width(), 52.))),
-    );
+    let mut shop_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
+        area.min,
+        egui::vec2(area.width(), SHOP_HEIGHT),
+    )));
     shop_ui.set_clip_rect(ui.clip_rect().intersect(area));
     if !*expanded {
         shop_ui.disable();
@@ -121,7 +128,7 @@ pub(crate) fn show(
             let mut child =
                 shop_ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
                     area.min + egui::vec2(2., 2.),
-                    egui::vec2(area.width() - 4., 48.),
+                    egui::vec2(area.width() - 4., SHOP_HEIGHT - 4.),
                 )));
             child.add(egui::Label::new(RichText::new(message).size(9.).color(MUTED)).wrap());
         }
@@ -130,9 +137,9 @@ pub(crate) fn show(
                 area.min
                     + egui::vec2(
                         (index % 2) as f32 * (cell_width + 2.),
-                        (index / 2) as f32 * 26.,
+                        (index / 2) as f32 * PICK_ROW,
                     ),
-                egui::vec2(cell_width, 25.),
+                egui::vec2(cell_width, PICK_ROW - 1.),
             );
             if let Some(pick) = picks.get(index) {
                 item(&mut shop_ui, rect, pick, icons, knowledge, raw);
@@ -150,43 +157,57 @@ pub(crate) fn show(
     }
     let (controls, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.), Sense::hover());
+    let stack_stats = controls.width() < 80. + BuildPurpose::SHOP_FOCUSES.len() as f32 * 15. + 30.;
+    let stats_width = if stack_stats { 41. } else { 80. };
     let mut command = refresh_icon(
         ui,
-        Rect::from_min_max(controls.min, controls.max - egui::vec2(18., 0.)),
+        Rect::from_min_max(controls.min, controls.max - egui::vec2(11., 0.)),
         snapshot,
         interactive && *expanded,
         busy,
     );
-    if let Some(plan) = plan {
-        let rect = Rect::from_min_size(
-            controls.min + egui::vec2(81., 0.),
-            egui::vec2((controls.width() - 119.).max(24.), 18.),
-        );
-        if let Some(id) = focus_picker(ui, rect, plan, interactive, true) {
-            command = snapshot
-                .live_match_id
-                .map(|match_id| ClientCommand::SelectBuildIntent {
-                    match_id,
-                    intent_id: id,
-                });
-        }
+    let rect = Rect::from_min_max(
+        controls.min + egui::vec2(stats_width + 1., 1.),
+        egui::pos2(controls.right() - 30., controls.bottom() - 1.),
+    );
+    let current = plan.map_or(BuildPurpose::SelfBuild.key(), |p| {
+        p.selected_intent.as_str()
+    });
+    if let Some(purpose) = focus_icons(ui, rect, current, interactive && plan.is_some()) {
+        command = snapshot
+            .live_match_id
+            .map(|match_id| ClientCommand::SelectBuildIntent {
+                match_id,
+                intent_id: purpose.key().into(),
+            });
     }
     let footer = controls;
-    ui.painter().hline(
-        footer.x_range(),
-        footer.top(),
-        egui::Stroke::new(0.5_f32, Color32::from_white_alpha(30)),
-    );
+    if fraction > 0.01 {
+        ui.painter().hline(
+            footer.x_range(),
+            footer.top(),
+            egui::Stroke::new(0.5_f32, Color32::from_white_alpha(30)),
+        );
+    }
     let gpm = raw.and(snapshot.metrics.gpm.or(snapshot.farm.gpm));
     let xpm = raw.and(snapshot.metrics.xpm);
-    let stats_rect = Rect::from_min_size(footer.min, egui::vec2(80., 18.));
+    let stats_rect = Rect::from_min_size(footer.min, egui::vec2(stats_width, footer.height()));
     let ru = lang(ui) == Language::Russian;
     for (index, (unit, value, tint)) in [("GPM", gpm, GOLD), ("XPM", xpm, BLUE)]
         .into_iter()
         .enumerate()
     {
-        let pos = stats_rect.min + egui::vec2(index as f32 * 40., 0.);
-        let cell = Rect::from_min_size(pos, egui::vec2(39., 18.));
+        let cell = if stack_stats {
+            Rect::from_min_size(
+                stats_rect.min + egui::vec2(0., index as f32 * 10.),
+                egui::vec2(stats_width, 10.),
+            )
+        } else {
+            Rect::from_min_size(
+                stats_rect.min + egui::vec2(index as f32 * 40., 0.),
+                egui::vec2(39., 20.),
+            )
+        };
         ui.painter_at(cell).text(
             cell.left_center(),
             Align2::LEFT_CENTER,
@@ -300,8 +321,8 @@ pub(crate) fn show(
         hint.push_str(&format!("\n{}", diagnostic(lang(ui), error)));
     }
     let indicator = Rect::from_center_size(
-        egui::pos2(footer.right() - 9., footer.center().y),
-        egui::vec2(18., 18.),
+        egui::pos2(footer.right() - 5.5, footer.center().y),
+        egui::vec2(11., 18.),
     );
     let phase = ui.input(|i| i.time) * std::f64::consts::TAU / 4.;
     let brightness = 0.75 + 0.15 * phase.sin() as f32;
@@ -323,7 +344,10 @@ fn item(
     knowledge: &ChatText,
     raw: Option<&Value>,
 ) {
-    let art_box = Rect::from_min_size(rect.min + egui::vec2(0., 4.), egui::vec2(20., 16.));
+    let art_box = Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - 8.),
+        egui::vec2(20., 16.),
+    );
     if let Some(texture) = icons.get(ui.ctx(), "items", &pick.item) {
         let size = texture.size_vec2();
         let fitted = size * (art_box.width() / size.x).min(art_box.height() / size.y);
@@ -340,7 +364,7 @@ fn item(
         ui,
         Rect::from_min_max(
             egui::pos2(left, rect.top()),
-            egui::pos2(rect.right(), rect.top() + 12.),
+            egui::pos2(rect.right(), rect.center().y),
         ),
         ui.id().with(("pick_name", &pick.item)),
         &title,
@@ -348,18 +372,17 @@ fn item(
         Color32::WHITE,
     );
     let cost = format!("{} {}", glyph("coins"), pick.cost);
-    let mid = (left
+    let price_end = (left
         + ui.painter()
             .layout_no_wrap(cost.clone(), FontId::proportional(8.), GOLD)
             .size()
-            .x
-        + 3.)
-        .min(rect.right() - 24.);
+            .x)
+        .min(rect.right());
     layout::text(
         ui,
         Rect::from_min_max(
-            egui::pos2(left, rect.top() + 12.),
-            egui::pos2(mid, rect.bottom()),
+            egui::pos2(left, rect.center().y),
+            egui::pos2(price_end, rect.bottom()),
         ),
         ui.id().with(("cost", &pick.item)),
         &cost,
@@ -386,7 +409,10 @@ fn item(
         .unwrap_or_else(|| "—".into());
     layout::text(
         ui,
-        Rect::from_min_max(egui::pos2(mid + 2., rect.top() + 12.), rect.max),
+        Rect::from_min_max(
+            egui::pos2((price_end + 2.).min(rect.right()), rect.center().y),
+            rect.max,
+        ),
         ui.id().with(("missing", &pick.item)),
         &deficit,
         8.,
@@ -499,47 +525,66 @@ pub(super) fn refresh_icon(
     }
 }
 
-/// Anchored popup keeps all focuses reachable without reflowing the tiny HUD.
-pub(super) fn focus_picker(
+/// Every focus is one click away, including in the collapsed external HUD.
+pub(super) fn focus_icons(
     ui: &mut Ui,
     rect: Rect,
-    plan: &crate::model::OverlayPlan,
+    current: &str,
     interactive: bool,
-    compact: bool,
-) -> Option<String> {
-    let mut selected = None;
+) -> Option<BuildPurpose> {
+    let purposes = BuildPurpose::SHOP_FOCUSES;
+    let slot_width = rect.width() / purposes.len() as f32;
+    let font = FontId::proportional((rect.height() * 0.66).min(slot_width));
     let language = lang(ui);
-    let title = plan
-        .intents
-        .iter()
-        .find(|i| i.id == plan.selected_intent)
-        .and_then(|i| i.purpose)
-        .map_or("Self", |p| p.label(language));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    child.add_enabled_ui(interactive, |ui| {
-        egui::ComboBox::from_id_salt("purchase_focus")
-            .width(rect.width())
-            .truncate()
-            .selected_text(RichText::new(title).size(if compact { 8. } else { 11. }))
-            .show_ui(ui, |ui| {
-                for &purpose in BuildPurpose::SHOP_FOCUSES {
-                    if ui
-                        .selectable_label(
-                            plan.selected_intent == purpose.key(),
-                            purpose.label(language),
-                        )
-                        .on_hover_text(format!(
-                            "{} {}",
-                            glyph(purpose.icon()),
-                            purpose.description(language)
-                        ))
-                        .clicked()
-                    {
-                        selected = Some(purpose.key().into());
-                    }
-                }
-            });
-    });
+    let mut selected = None;
+    for (i, &purpose) in purposes.iter().enumerate() {
+        let slot = Rect::from_min_size(
+            rect.min + egui::vec2(i as f32 * slot_width, 0.),
+            egui::vec2(slot_width, rect.height()),
+        );
+        let response = ui.interact(
+            slot,
+            ui.id().with(("focus", purpose.key())),
+            if interactive {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let active = current == purpose.key() || response.is_pointer_button_down_on();
+        let color = if active {
+            MINT
+        } else if response.hovered() {
+            Color32::WHITE
+        } else {
+            MUTED
+        };
+        ui.painter().text(
+            slot.center(),
+            Align2::CENTER_CENTER,
+            glyph(purpose.icon()),
+            font.clone(),
+            color,
+        );
+        if active {
+            let x = slot.center().x;
+            ui.painter().hline(
+                (x - 3.)..=(x + 3.),
+                slot.bottom() - 0.5,
+                egui::Stroke::new(1.0_f32, color),
+            );
+        }
+        if response
+            .hud_hover(format!(
+                "{}\n{}",
+                purpose.label(language),
+                purpose.description(language)
+            ))
+            .clicked()
+        {
+            selected = Some(purpose);
+        }
+    }
     selected
 }
 
@@ -611,6 +656,10 @@ mod collapse_tests {
                 (toggle, height, hero, action)
             };
             let open = frame(vec![]);
+            assert!(
+                (open.0.center().y - open.2.y - 24.).abs() < 3.,
+                "The toggle should sit immediately below the hero"
+            );
             let press = |at, pressed| egui::Event::PointerButton {
                 pos: at,
                 button: egui::PointerButton::Primary,
@@ -630,7 +679,7 @@ mod collapse_tests {
             assert_eq!(open.0, closed.0);
             assert_eq!(open.2, closed.2);
             assert!(
-                (open.1 - closed.1 - 52.).abs() < 1.,
+                (open.1 - closed.1 - SHOP_HEIGHT).abs() < 1.,
                 "Unexpected height change at {width}: {} -> {}",
                 open.1,
                 closed.1

@@ -121,7 +121,9 @@ fn slots(raw: &Value, prefixes: &[&str]) -> Option<Value> {
             continue;
         };
         let mut data = fields(entry, SLOT_NUM, SLOT_BOOL);
-        if slot.starts_with("ability") && entry["max_cooldown"].is_number() {
+        if (slot.starts_with("ability") || name == "item_tpscroll")
+            && entry["max_cooldown"].is_number()
+        {
             data.insert("max_cooldown".into(), entry["max_cooldown"].clone());
         }
         data.insert("name".into(), json!(name));

@@ -100,14 +100,15 @@ pub(crate) fn show(
     let bar = Rect::from_min_max(egui::pos2(area.left(), area.bottom() - TOOLBAR), area.max);
     let mut command = widget::refresh_icon(ui, bar, snapshot, interactive && ready, busy);
     if let Some(plan) = plan {
-        let picker = Rect::from_min_size(bar.min, egui::vec2((bar.width() - 32.).min(220.), 22.));
-        if let Some(intent_id) = widget::focus_picker(ui, picker, plan, interactive && ready, false)
+        let strip = Rect::from_min_size(bar.min, egui::vec2((bar.width() - 24.).min(216.), 22.));
+        if let Some(purpose) =
+            widget::focus_icons(ui, strip, &plan.selected_intent, interactive && ready)
         {
             command = snapshot
                 .live_match_id
                 .map(|match_id| ClientCommand::SelectBuildIntent {
                     match_id,
-                    intent_id,
+                    intent_id: purpose.key().into(),
                 });
         }
     }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::model::{OverlayPlan, ReplayRun};
+use crate::overlay_tooltip::Hover as _;
 
 /// A frozen view of one packet. Periodic live updates and seeks in the main
 /// window never replace its inputs. Only an explicit Refresh captures a new one.
@@ -165,7 +166,7 @@ impl ArchiveOverlay {
             );
             refresh = ui
                 .add_enabled(can_refresh, egui::Button::new(label))
-                .on_hover_text(tr(ui, "Recalculate the moment selected in Saved matches"))
+                .hud_hover(tr(ui, "Recalculate the moment selected in Saved matches"))
                 .clicked();
             if self.pending {
                 ui.add(egui::Spinner::new().size(15.));

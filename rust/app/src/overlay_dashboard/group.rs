@@ -3,54 +3,40 @@ use crate::overlay_tooltip::Hover as _;
 use crate::{
     history_row::{clock_label, hero_name},
     overlay_metrics::{GroupRange, PlayerMetrics, group_range},
-    readiness::death::{self, Buyback, Death},
+    readiness::death::{self, Buyback},
     readiness::spell_timing::{self, Timer, Timing},
     team_state::TeamMember,
 };
 
-const MANA_TIMER: Color32 = Color32::from_rgb(84, 153, 211);
-const BUYBACK_SPACE: f32 = 12.;
+const MANA_TIMER: Color32 = Color32::from_rgb(143, 205, 255);
+const ICON_DETAIL: Color32 = Color32::from_rgb(26, 31, 37);
+const DEATH_INK: Color32 = Color32::from_rgb(251, 221, 212);
+const BUYBACK_MUTED: Color32 = Color32::from_rgb(155, 164, 175);
+const AVATAR: f32 = 18.;
+const BADGE: f32 = 24.;
+const TP: egui::Vec2 = egui::vec2(21., 16.);
+const GAP: f32 = 1.;
 
-enum MiniState {
-    Ready,
-    Waiting,
-    Dead(Death),
-    Unconfirmed,
+fn spell_side(compact: bool) -> f32 {
+    if compact { 20. } else { 21. }
 }
 
-impl MiniState {
-    fn from_row(row: &Row<'_>) -> Self {
-        if let Some(death) = death::at(row.raw, row.elapsed, row.stale) {
-            return Self::Dead(death);
-        }
-        if row.stale || row.raw["hero"]["alive"].as_bool() != Some(true) {
-            return Self::Unconfirmed;
-        }
-        match row.timing.timer {
-            Timer::Ready => Self::Ready,
-            Timer::Wait { .. } | Timer::NoActiveSpells => Self::Waiting,
-            Timer::Unknown(_)
-                if row.timing.slots.iter().any(|s| {
-                    matches!(
-                        s.state,
-                        readiness::State::Cooldown(_)
-                            | readiness::State::NoMana(_)
-                            | readiness::State::NoCharges
-                            | readiness::State::Disabled
-                            | readiness::State::Disarmed
-                            | readiness::State::Silenced
-                            | readiness::State::Stunned
-                    )
-                }) =>
-            {
-                Self::Waiting
-            }
-            _ => Self::Unconfirmed,
-        }
-    }
+fn identity_width(compact: bool) -> f32 {
+    if compact { 42. } else { 46. }
+}
+
+/// The native HUD and the painter budget identical, full-size spell cells.
+pub(crate) fn row_width(compact: bool, spells: usize) -> f32 {
+    AVATAR
+        + identity_width(compact)
+        + BADGE
+        + TP.x
+        + 3. * GAP
+        + spells as f32 * (spell_side(compact) + GAP)
 }
 
 struct Row<'a> {
+    id: &'a str,
     nickname: &'a str,
     avatar: Option<&'a str>,
     raw: &'a Value,
@@ -75,6 +61,7 @@ impl<'a> Row<'a> {
             serde_json::from_value(raw["metrics"].clone()).unwrap_or_default();
         let age = (clock.unwrap_or(member.frame.clock) - member.frame.clock).max(0.);
         Self {
+            id: &member.endpoint_id,
             nickname: &member.nickname,
             avatar,
             raw,
@@ -117,13 +104,7 @@ impl<'a> Row<'a> {
             Timer::NoActiveSpells => ("—".into(), MUTED, language.text("No learned active spells")),
             Timer::Unknown(reason) => (
                 "—".into(),
-                if matches!(
-                    reason,
-                    spell_timing::Reason::RegenUnknown
-                        | spell_timing::Reason::NoRegen
-                        | spell_timing::Reason::ManaCapacity
-                        | spell_timing::Reason::ConflictingMana
-                ) {
+                if reason.mana_shortage() {
                     MANA_TIMER
                 } else {
                     MUTED
@@ -149,6 +130,7 @@ fn rows<'a>(
         .zip(observed)
         .map_or(0., |(now, seen)| (now - seen).max(0.));
     let local = raw["hero"]["name"].as_str().map(|_| Row {
+        id: "local_player",
         nickname: if snapshot.party.nickname.is_empty() {
             language.text("You")
         } else {
@@ -198,37 +180,27 @@ pub(super) fn show(
     cursor: Option<f64>,
 ) {
     let rows = rows(snapshot, raw, knowledge, cursor, lang(ui), cursor.is_some());
-    if rows.is_empty() {
-        return;
-    }
-    for row in &rows {
-        ui.push_id(
-            row.raw["player"]["steamid"]
-                .as_str()
-                .unwrap_or(row.nickname),
-            |ui| draw_row(ui, row, icons, knowledge, false),
-        );
-    }
+    draw_rows(ui, &rows, icons, knowledge, false);
 }
 
-pub(crate) fn show_compact(
+pub(super) fn show_live(
     ui: &mut Ui,
     snapshot: &UiSnapshot,
     raw: &Value,
     icons: &mut Icons,
     knowledge: &ChatText,
+    compact: bool,
 ) {
     let (clock, stale) = live_clock(
         &raw["map"],
         snapshot.health.last_received,
         crate::model::now_ms(),
     );
-    for mut row in rows(snapshot, raw, knowledge, clock, lang(ui), false) {
-        if row.range.is_none() && stale {
-            row.stale = true;
-        }
-        draw_row(ui, &row, icons, knowledge, true);
+    let mut rows = rows(snapshot, raw, knowledge, clock, lang(ui), false);
+    if stale && let Some(local) = rows.iter_mut().find(|row| row.range.is_none()) {
+        local.stale = true;
     }
+    draw_rows(ui, &rows, icons, knowledge, compact);
 }
 
 // Only a GSI packet refreshes this clock. A chat reply, a socket refresh or a
@@ -243,20 +215,37 @@ fn live_clock(map: &Value, received_ms: Option<i64>, now_ms: i64) -> (Option<f64
     (observed.map(|clock| clock + age_ms as f64 / 1_000.), false)
 }
 
-pub(super) fn show_recorded_peer(
+pub(super) fn show_recorded_peers(
     ui: &mut Ui,
-    member: &TeamMember,
+    members: &[TeamMember],
     clock: Option<f64>,
     icons: &mut Icons,
     knowledge: &ChatText,
 ) {
-    draw_row(
-        ui,
-        &Row::peer(member, None, None, clock, knowledge),
-        icons,
-        knowledge,
-        false,
-    );
+    let rows: Vec<_> = members
+        .iter()
+        .map(|member| Row::peer(member, None, None, clock, knowledge))
+        .collect();
+    draw_rows(ui, &rows, icons, knowledge, false);
+}
+
+fn draw_rows(
+    ui: &mut Ui,
+    rows: &[Row<'_>],
+    icons: &mut Icons,
+    knowledge: &ChatText,
+    compact: bool,
+) {
+    let party_spells = rows
+        .iter()
+        .map(|row| row.timing.slots.len())
+        .max()
+        .unwrap_or(0);
+    for row in rows {
+        ui.push_id(row.id, |ui| {
+            draw_row(ui, row, icons, knowledge, compact, party_spells)
+        });
+    }
 }
 
 fn portrait(ui: &Ui, row: &Row<'_>, rect: Rect, icons: &mut Icons) {
@@ -368,17 +357,52 @@ fn player_hint(
     }
 }
 
-fn teleport(raw: &Value) -> Option<(&str, &Value)> {
-    let items = raw["items"].as_object()?;
-    let scroll = items.values().find(|v| v["name"] == "item_tpscroll");
-    let boots = ["travel_boots_2", "travel_boots"].into_iter().find(|name| {
-        (0..6).any(|i| {
-            raw["items"][format!("slot{i}")]["name"].as_str() == Some(&format!("item_{name}"))
-        })
+fn teleport(raw: &Value) -> (&str, Option<&Value>) {
+    let items = &raw["items"];
+    let active = ["slot0", "slot1", "slot2", "slot3", "slot4", "slot5"];
+    let name = [
+        ("item_travel_boots_2", "travel_boots_2"),
+        ("item_travel_boots", "travel_boots"),
+    ]
+    .into_iter()
+    .find(|(id, _)| active.iter().any(|slot| items[*slot]["name"] == *id))
+    .map_or("tpscroll", |(_, name)| name);
+    // The scroll owns the timer even when Travel Boots supply the artwork.
+    let scroll = items.as_object().and_then(|items| {
+        items
+            .iter()
+            .filter(|(slot, _)| slot.starts_with("teleport"))
+            .map(|(_, item)| item)
+            .chain(active.iter().filter_map(|slot| items.get(*slot)))
+            .find(|item| item["name"] == "item_tpscroll")
     });
-    // Modern Travel Boots modify the TP scroll. Use its observed cooldown;
-    // boots' zero cooldown alone must never imply teleport availability.
-    Some((boots.unwrap_or("tpscroll"), scroll?))
+    (name, scroll)
+}
+
+fn teleport_duration(scroll: &Value, knowledge: &ChatText, name: &str) -> Option<f64> {
+    positive_seconds(&scroll["max_cooldown"]).or_else(|| {
+        knowledge.with_definition("items", name, |definition| {
+            let item = definition?;
+            if name != "tpscroll" {
+                // Valve stores the modified scroll cooldown in AbilityValues.
+                // The normalized item catalog exposes the same field in attrib.
+                let modifier = &item["values"]["tp_cooldown"];
+                let duration = positive_seconds(modifier)
+                    .or_else(|| positive_seconds(&modifier["value"]))
+                    .or_else(|| {
+                        let attr = item["attrib"]
+                            .as_array()?
+                            .iter()
+                            .find(|a| a["key"] == "tp_cooldown")?;
+                        positive_seconds(&attr["value"])
+                    });
+                if duration.is_some() {
+                    return duration;
+                }
+            }
+            positive_seconds(&item["cd"])
+        })
+    })
 }
 
 fn draw_teleport(
@@ -389,26 +413,15 @@ fn draw_teleport(
     icons: &mut Icons,
     knowledge: &ChatText,
 ) {
-    let boots = ["travel_boots_2", "travel_boots"].into_iter().find(|name| {
-        (0..6).any(|i| {
-            row.raw["items"][format!("slot{i}")]["name"].as_str() == Some(&format!("item_{name}"))
-        })
-    });
-    let observed = teleport(row.raw);
-    let name = boots
-        .or(observed.map(|(name, _)| name))
-        .unwrap_or("tpscroll");
-    let state = if row.stale {
-        readiness::State::Unknown
-    } else if let Some((_, item)) = observed {
-        let mut item = item.clone();
-        if let Some(cd) = item["cooldown"].as_f64() {
-            item["cooldown"] = serde_json::json!((cd - row.elapsed).max(0.));
+    let (name, scroll) = teleport(row.raw);
+    let observed = scroll.filter(|_| !row.stale);
+    let state = observed.map_or(readiness::State::Unknown, |item| {
+        match positive_seconds(&item["cooldown"]) {
+            Some(cd) if cd > row.elapsed => readiness::State::Cooldown(cd - row.elapsed),
+            Some(_) => readiness::State::Unknown,
+            None => readiness::state("items", item, &row.raw["hero"], None),
         }
-        readiness::state("items", &item, &row.raw["hero"], None)
-    } else {
-        readiness::State::Unknown
-    };
+    });
     image(
         ui,
         rect,
@@ -417,19 +430,32 @@ fn draw_teleport(
             .map(|t| (t, if row.stale { MUTED } else { Color32::WHITE })),
         "sign-out",
     );
-    // Leave the scroll art visible. Only an active cooldown needs a badge.
-    if let readiness::State::Cooldown(seconds) = state {
-        let label = super::layout::clock(seconds);
-        let text = ui
-            .painter()
-            .layout_no_wrap(label, FontId::monospace(8.), GOLD);
-        let pos = rect.right_bottom() - text.size();
-        ui.painter_at(rect).rect_filled(
-            Rect::from_min_size(pos, text.size()),
-            2.,
-            Color32::from_black_alpha(200),
+    if let (readiness::State::Cooldown(seconds), Some(scroll)) = (&state, observed) {
+        let seconds = *seconds;
+        let painter = ui.painter_at(rect);
+        cooldown_sector(
+            &painter,
+            rect,
+            seconds,
+            teleport_duration(scroll, knowledge, name),
         );
-        ui.painter_at(rect).galley(pos, text, GOLD);
+        let label = super::layout::clock(seconds);
+        let font =
+            FontId::monospace(7.5_f32.min((rect.width() - 2.) / (label.len() as f32 * 0.65)));
+        let text = painter.layout_no_wrap(label, font, GOLD);
+        let pos = Align2::CENTER_CENTER
+            .align_size_within_rect(text.size(), rect)
+            .min;
+        let stroke = 0.7_f32.max(1. / ui.ctx().pixels_per_point());
+        for offset in [
+            egui::vec2(-stroke, 0.),
+            egui::vec2(stroke, 0.),
+            egui::vec2(0., -stroke),
+            egui::vec2(0., stroke),
+        ] {
+            painter.galley_with_override_text_color(pos + offset, text.clone(), Color32::BLACK);
+        }
+        painter.galley(pos, text, GOLD);
     }
     ui.interact(rect, id, Sense::hover()).hud_hover(format!(
         "{} · {}",
@@ -438,18 +464,99 @@ fn draw_teleport(
     ));
 }
 
-fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText, compact: bool) {
+/// Two silhouettes stay distinct at the HUD's native size, even over a bright game scene.
+fn death_badge(ui: &mut Ui, rect: Rect, id: egui::Id, buyback: Buyback) {
+    let p = ui.painter_at(rect);
+    let y = rect.bottom() - 6.5;
+    let skull = egui::pos2(rect.left() + 6.5, y);
+    p.circle_filled(skull - egui::vec2(0., 0.7), 3.8, DEATH_INK);
+    p.rect_filled(
+        Rect::from_center_size(skull + egui::vec2(0., 2.), egui::vec2(4.8, 3.5)),
+        1.,
+        DEATH_INK,
+    );
+    for x in [-1.65, 1.65] {
+        p.circle_filled(skull + egui::vec2(x, -0.4), 0.95, ICON_DETAIL);
+    }
+    p.line_segment(
+        [skull + egui::vec2(0., 2.6), skull + egui::vec2(0., 4.)],
+        egui::Stroke::new(0.9_f32, ICON_DETAIL),
+    );
+
+    let coin = egui::pos2(rect.right() - 6.5, y);
+    let hint = match buyback {
+        Buyback::Available => {
+            p.circle_filled(coin, 4., GOLD);
+            let arrow = [
+                egui::vec2(1.8, -1.4),
+                egui::vec2(1.8, 0.3),
+                egui::vec2(-1.6, 0.3),
+            ];
+            p.add(egui::Shape::line(
+                arrow.map(|v| coin + v).to_vec(),
+                egui::Stroke::new(0.95_f32, ICON_DETAIL),
+            ));
+            let head = [
+                egui::vec2(-0.2, -1.1),
+                egui::vec2(-1.7, 0.3),
+                egui::vec2(-0.2, 1.7),
+            ];
+            p.add(egui::Shape::line(
+                head.map(|v| coin + v).to_vec(),
+                egui::Stroke::new(0.95_f32, ICON_DETAIL),
+            ));
+            "Buyback available"
+        }
+        Buyback::Unavailable => {
+            p.circle_stroke(coin, 3.6, egui::Stroke::new(1.1_f32, BUYBACK_MUTED));
+            let diagonal = egui::vec2(3.7, -3.7);
+            p.line_segment(
+                [coin - diagonal, coin + diagonal],
+                egui::Stroke::new(2.6_f32, ICON_DETAIL),
+            );
+            p.line_segment(
+                [coin - diagonal, coin + diagonal],
+                egui::Stroke::new(1.2_f32, BUYBACK_MUTED),
+            );
+            "Buyback unavailable"
+        }
+        Buyback::Unknown => {
+            p.text(
+                coin,
+                Align2::CENTER_CENTER,
+                "?",
+                FontId::monospace(9.),
+                BUYBACK_MUTED,
+            );
+            "Buyback status unknown"
+        }
+    };
+    ui.interact(
+        Rect::from_center_size(coin, egui::vec2(11., 11.)),
+        id,
+        Sense::hover(),
+    )
+    .hud_hover(tr(ui, hint));
+}
+
+fn draw_row(
+    ui: &mut Ui,
+    row: &Row<'_>,
+    icons: &mut Icons,
+    knowledge: &ChatText,
+    compact: bool,
+    party_spells: usize,
+) {
     let language = lang(ui);
-    let mini = Some(MiniState::from_row(row));
-    let unconfirmed_life =
-        matches!(mini, Some(MiniState::Unconfirmed)) && row.raw["hero"]["alive"] != true;
+    let death = death::at(row.raw, row.elapsed, row.stale);
+    let unconfirmed_life = death.is_none() && row.raw["hero"]["alive"] != true;
     let unconfirmed_spells = row.stale || unconfirmed_life;
-    let (label, color, hint) = match &mini {
-        Some(MiniState::Dead(death)) => (
+    let (label, color, hint) = match death {
+        Some(death) => (
             death
                 .respawn_seconds
-                .map_or_else(|| "—".into(), |s| s.to_string()),
-            Color32::WHITE,
+                .map_or_else(|| "—".into(), |s| layout::clock(f64::from(s))),
+            DEATH_INK,
             language.text("Time to respawn"),
         ),
         _ if unconfirmed_life && !row.stale => (
@@ -459,120 +566,95 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
         ),
         _ => row.status(language),
     };
-    let (height, max_icon, avatar_side, _font) = if compact {
-        (24., 20., 18., 18.)
-    } else {
-        (25., 21., 18., 17.)
-    };
+    let row_height = if compact { 24. } else { 25. };
+    let side = spell_side(compact);
+    let count = row.timing.slots.len();
     let width = ui.available_width().max(1.);
+    let ideal_name = identity_width(compact);
+    let name_width = (ideal_name + width - row_width(compact, party_spells)).clamp(34., ideal_name);
+    // Embedded/replay panels can be narrower than the native HUD. Wrap the
+    // spell strip there instead of scaling either the artwork or its countdown.
+    let spell_space = width - row_width(compact, 0) + ideal_name - name_width;
+    let columns = ((spell_space + 0.01) / (side + GAP)).floor().max(1.) as usize;
+    let lines = count.div_ceil(columns).max(1);
+    let height = row_height + (lines - 1) as f32 * (side + GAP);
     let (bounds, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-    if let Some(state) = &mini {
-        let _ = state;
-    } else {
+    if !compact {
         ui.painter()
             .rect_filled(bounds, 4., Color32::from_white_alpha(8));
     }
-    let row_rect = bounds.shrink2(egui::vec2(if compact { 2. } else { 4. }, 0.));
-    let mid = row_rect.center().y;
-    let painter = ui.painter_at(row_rect);
-    let label = if let (Some(MiniState::Dead(_)), Ok(seconds)) = (&mini, label.parse::<f64>()) {
-        super::layout::clock(seconds)
-    } else {
-        label
-    };
-    let timer = painter.layout_no_wrap(label, FontId::monospace(10.), color);
-    // One stable badge holds readiness or the stacked respawn and buyback state.
-    let timer_width = 28.;
-    let tp_width = if compact { 27. } else { 22. };
-    let timer_rect = Rect::from_min_max(
-        egui::pos2(row_rect.right() - timer_width - tp_width, row_rect.top()),
-        egui::pos2(row_rect.right() - tp_width, row_rect.bottom()),
-    );
-    let count = row.timing.slots.len().min(8);
-    let gap = 1.;
-    let fixed_name = if compact { 54. } else { 58. };
-    let area =
-        timer_rect.left() - row_rect.left() - avatar_side - fixed_name - gap * (count as f32 + 1.);
-    let side = if count == 0 {
-        max_icon
-    } else {
-        (area / count as f32).clamp(1., max_icon)
-    };
-    let name_width = fixed_name + (area - count as f32 * side).max(0.);
+    let mid = bounds.center().y;
+    let top = mid - row_height / 2.;
+    let painter = ui.painter_at(bounds);
     let avatar = Rect::from_min_size(
-        egui::pos2(row_rect.left(), mid - avatar_side / 2.),
-        egui::Vec2::splat(avatar_side),
+        egui::pos2(bounds.left(), mid - AVATAR / 2.),
+        egui::Vec2::splat(AVATAR),
     );
     portrait(ui, row, avatar, icons);
-    let mut x = avatar.right() + gap;
-    let mut identity = avatar;
-    if name_width >= 40. {
-        let name_rect = Rect::from_min_max(
-            egui::pos2(x, row_rect.top()),
-            egui::pos2(x + name_width - gap, row_rect.bottom()),
+    let name_rect = Rect::from_min_size(
+        egui::pos2(avatar.right() + GAP, top),
+        egui::vec2(name_width, row_height),
+    );
+    let title = Rect::from_min_size(name_rect.min, egui::vec2(name_rect.width(), 9.));
+    super::layout::text(
+        ui,
+        title,
+        response.id.with("nickname"),
+        row.nickname,
+        8.5,
+        Color32::WHITE,
+    );
+    for (i, field, maximum, tint) in [
+        (0, "health", "max_health", Color32::from_rgb(250, 118, 118)),
+        (1, "mana", "max_mana", BLUE),
+    ] {
+        let line = Rect::from_min_size(
+            name_rect.min + egui::vec2(0., 9. + i as f32 * 8.),
+            egui::vec2(name_rect.width(), 8.),
         );
-        let title = Rect::from_min_size(name_rect.min, egui::vec2(name_rect.width(), 9.));
-        super::layout::text(
-            ui,
-            title,
-            response.id.with("nickname"),
-            row.nickname,
-            8.5,
-            Color32::WHITE,
+        let value = (!row.stale)
+            .then(|| row.raw["hero"][field].as_f64())
+            .flatten();
+        let digits = match value {
+            Some(v) if field == "health" && v > 5000. => format!("{:.1}k", v / 1000.),
+            _ => layout::number(value),
+        };
+        let number = painter.layout_no_wrap(digits, FontId::monospace(8.), tint);
+        let number_pos = line.right_center() - egui::vec2(number.size().x, number.size().y / 2.);
+        let track = Rect::from_min_size(
+            egui::pos2(line.left(), line.center().y - 1.5),
+            egui::vec2((number_pos.x - 2. - line.left()).max(0.), 3.),
         );
-        for (i, field, maximum, tint) in [
-            (0, "health", "max_health", Color32::from_rgb(250, 118, 118)),
-            (1, "mana", "max_mana", BLUE),
-        ] {
-            let line = Rect::from_min_size(
-                name_rect.min + egui::vec2(0., 9. + i as f32 * 8.),
-                egui::vec2(name_rect.width(), 8.),
-            );
-            let value = (!row.stale)
-                .then(|| row.raw["hero"][field].as_f64())
-                .flatten();
-            let track = Rect::from_min_size(line.min, egui::vec2(line.width(), 7.));
-            painter.rect_filled(track, 0., Color32::from_white_alpha(24));
-            if let Some(ratio) = value
-                .zip(row.raw["hero"][maximum].as_f64())
-                .filter(|(_, max)| *max > 0.)
-                .map(|(v, max)| (v / max).clamp(0., 1.))
-            {
-                painter.rect_filled(
-                    Rect::from_min_size(
-                        track.min,
-                        egui::vec2(track.width() * ratio as f32, track.height()),
-                    ),
-                    0.,
-                    tint,
-                );
-            }
-            let digits = match value {
-                Some(v) if field == "health" && v > 5000. => format!("{:.1}k", v / 1000.),
-                _ => super::layout::number(value),
-            };
-            painter.text(
-                line.right_center() + egui::vec2(1., 1.),
-                Align2::RIGHT_CENTER,
-                &digits,
-                FontId::monospace(8.),
-                Color32::BLACK,
-            );
-            painter.text(
-                line.right_center(),
-                Align2::RIGHT_CENTER,
-                digits,
-                FontId::monospace(8.),
-                Color32::WHITE,
+        painter.rect_filled(track, 0., Color32::from_white_alpha(24));
+        if let Some(ratio) = value
+            .zip(row.raw["hero"][maximum].as_f64())
+            .filter(|(_, max)| *max > 0.)
+            .map(|(v, max)| (v / max).clamp(0., 1.))
+        {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    track.min,
+                    egui::vec2(track.width() * ratio as f32, track.height()),
+                ),
+                0.,
+                tint,
             );
         }
-        identity = identity.union(name_rect);
-        x += name_width;
+        painter.galley(number_pos, number, tint);
     }
-    ui.interact(identity, response.id.with("player"), Sense::hover())
-        .hud_hover_ui(|ui| player_hint(ui, row, hint, color, compact, icons, knowledge));
-    for (index, slot) in row.timing.slots.iter().take(8).enumerate() {
-        let rect = Rect::from_min_size(egui::pos2(x, mid - side / 2.), egui::Vec2::splat(side));
+    ui.interact(
+        avatar.union(name_rect),
+        response.id.with("player"),
+        Sense::hover(),
+    )
+    .hud_hover_ui(|ui| player_hint(ui, row, hint, color, compact, icons, knowledge));
+    let first = egui::pos2(
+        name_rect.right() + GAP,
+        bounds.top() + (row_height - side) / 2.,
+    );
+    for (index, slot) in row.timing.slots.iter().enumerate() {
+        let offset = egui::vec2((index % columns) as f32, (index / columns) as f32) * (side + GAP);
+        let rect = Rect::from_min_size(first + offset, egui::Vec2::splat(side));
         let state = if unconfirmed_spells {
             &readiness::State::Unknown
         } else {
@@ -620,64 +702,33 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
                 )),
             );
         }
-        x += side + gap;
     }
-    let tp = Rect::from_min_size(
-        egui::pos2(row_rect.right() - 21., mid - 8.),
-        egui::vec2(21., 16.),
+    let tp = Rect::from_min_size(egui::pos2(bounds.right() - TP.x, mid - TP.y / 2.), TP);
+    let timer_rect = Rect::from_min_size(
+        egui::pos2(tp.left() - GAP - BADGE, top),
+        egui::vec2(BADGE, row_height),
     );
     draw_teleport(ui, row, tp, response.id.with("tp"), icons, knowledge);
-    painter.rect_filled(timer_rect.shrink(1.), 3., color.gamma_multiply(0.10));
     let mut timer_hover = timer_rect;
-    if let Some(MiniState::Dead(death)) = mini {
-        painter.text(
-            egui::pos2(timer_rect.center().x, timer_rect.top() + 6.),
-            Align2::CENTER_CENTER,
-            &timer.job.text,
-            FontId::monospace(10.),
-            Color32::WHITE,
-        );
-        painter.text(
-            egui::pos2(timer_rect.left() + 7., timer_rect.bottom() - 6.),
-            Align2::CENTER_CENTER,
-            glyph("skull"),
-            FontId::proportional(12.),
-            Color32::WHITE,
-        );
-        let buyback_rect = Rect::from_center_size(
-            egui::pos2(timer_rect.right() - 7., timer_rect.bottom() - 6.),
-            egui::vec2(BUYBACK_SPACE, 11.),
-        );
-        let (coin, hint) = match death.buyback {
-            Buyback::Available => (GOLD, language.text("Buyback available")),
-            Buyback::Unavailable => (Color32::GRAY, language.text("Buyback unavailable")),
-            Buyback::Unknown => (Color32::GRAY, language.text("Buyback status unknown")),
-        };
-        painter.text(
-            buyback_rect.center(),
-            Align2::CENTER_CENTER,
-            glyph("coins"),
-            FontId::proportional(11.),
-            coin,
-        );
-        if death.buyback != Buyback::Available {
-            painter.line_segment(
-                [buyback_rect.left_bottom(), buyback_rect.right_top()],
-                egui::Stroke::new(1.3_f32, Color32::GRAY),
-            );
-        }
+    let timer_at = if let Some(death) = death {
+        death_badge(ui, timer_rect, response.id.with("buyback"), death.buyback);
         timer_hover.max.y = timer_rect.center().y;
-        ui.interact(buyback_rect, response.id.with("buyback"), Sense::hover())
-            .hud_hover(hint);
+        egui::pos2(timer_rect.center().x, timer_rect.top() + 6.5)
     } else {
-        painter.text(
-            timer_rect.center(),
-            Align2::CENTER_CENTER,
-            &timer.job.text,
-            FontId::monospace(15.0_f32.min(26. / (timer.job.text.len().max(1) as f32 * 0.61))),
-            color,
-        );
-    }
+        timer_rect.center()
+    };
+    let font_size: f32 = if death.is_some() || label == "0" || label == "—" {
+        10.
+    } else {
+        13.
+    };
+    painter.text(
+        timer_at,
+        Align2::CENTER_CENTER,
+        &label,
+        FontId::monospace(font_size.min(BADGE / (label.chars().count() as f32 * 0.62))),
+        color,
+    );
     ui.interact(timer_hover, response.id.with("time"), Sense::hover())
         .hud_hover_ui(|ui| player_hint(ui, row, hint, color, compact, icons, knowledge));
 }
@@ -693,20 +744,53 @@ mod tests {
         let mut raw = json!({"items": {
             "teleport0":{"name":"item_tpscroll","cooldown":67,"can_cast":false},
             "slot0":{"name":"item_travel_boots","cooldown":0},
-            "stash0":{"name":"item_travel_boots_2","cooldown":0}
+            "stash0":{"name":"item_travel_boots_2","cooldown":0},
+            "backpack0":{"name":"item_tpscroll","cooldown":0}
         }});
-        let (icon, source) = teleport(&raw).unwrap();
+        let (icon, source) = teleport(&raw);
         assert_eq!(icon, "travel_boots");
-        assert_eq!(source["cooldown"], 67);
+        assert_eq!(source.unwrap()["cooldown"], 67);
         raw["items"]["slot0"]["name"] = json!("item_travel_boots_2");
-        assert_eq!(teleport(&raw).unwrap().0, "travel_boots_2");
+        assert_eq!(teleport(&raw).0, "travel_boots_2");
         raw["items"]["slot0"]["name"] = json!("empty");
-        assert_eq!(teleport(&raw).unwrap().0, "tpscroll");
+        assert_eq!(teleport(&raw).0, "tpscroll");
         raw["items"].as_object_mut().unwrap().remove("teleport0");
-        assert!(
-            teleport(&raw).is_none(),
-            "Missing scroll cooldown must stay unknown"
-        );
+        assert!(teleport(&raw).1.is_none());
+    }
+
+    #[test]
+    fn teleport_duration_prefers_live_data_then_the_equipped_item_definition() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("items.json"),
+            json!({
+                "tpscroll":{"cd":80},
+                "travel_boots":{"cd":false,"attrib":[{"key":"tp_cooldown","value":"40"}]},
+                "travel_boots_2":{"values":{"tp_cooldown":{"value":"35"}}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let knowledge = ChatText::new(dir.path().into());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !knowledge.with_definition("items", "tpscroll", |d| d.is_some()) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for (item, expected) in [
+            ("tpscroll", 80.),
+            ("travel_boots", 40.),
+            ("travel_boots_2", 35.),
+        ] {
+            assert_eq!(
+                teleport_duration(&Value::Null, &knowledge, item),
+                Some(expected)
+            );
+            assert_eq!(
+                teleport_duration(&json!({"max_cooldown":27.5}), &knowledge, item),
+                Some(27.5)
+            );
+        }
     }
 
     #[test]
@@ -750,7 +834,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        show_compact(ui, &snapshot, &raw, &mut icons, &knowledge)
+                        show_live(ui, &snapshot, &raw, &mut icons, &knowledge, true)
                     });
                     knowledge.show_active_card(ctx, &mut icons);
                 },
@@ -817,12 +901,14 @@ mod tests {
                     .show(ctx, |ui| {
                         if compact {
                             let response = ui
-                                .scope(|ui| show_compact(ui, snapshot, raw, icons, knowledge))
+                                .scope(|ui| show_live(ui, snapshot, raw, icons, knowledge, true))
                                 .response;
-                            assert!(
-                                response.rect.height()
-                                    <= 27. * (1 + snapshot.teammates.len()) as f32 + 0.1
-                            );
+                            if width >= row_width(true, 6) {
+                                assert!(
+                                    response.rect.height()
+                                        <= 27. * (1 + snapshot.teammates.len()) as f32 + 0.1
+                                );
+                            }
                         } else {
                             show(ui, snapshot, raw, icons, knowledge, None);
                         }
@@ -845,6 +931,131 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn spell_borders(output: &egui::FullOutput) -> Vec<Rect> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if r.stroke.width == 1. && r.fill == Color32::TRANSPARENT => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mixed_party_keeps_status_and_centered_teleport_sweeps_in_shared_right_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let knowledge = ChatText::new(dir.path().into());
+        let mut icons = Icons::new(crate::config::Config {
+            port: 0,
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        let player = |count, alive, cooldown| {
+            let mut raw = json!({
+                "player":{"steamid":if alive {"1"} else {"2"}, "team_name":"radiant"},
+                "map":{"clock_time":100,"matchid":"1000","paused":true},
+                "hero":{"name":"npc_dota_hero_enigma","alive":alive,"mana":500,"respawn_seconds":19},
+                "items":{"teleport0":{"name":"item_tpscroll","cooldown":cooldown,"max_cooldown":80,"can_cast":false}}
+            });
+            for i in 0..count {
+                raw["abilities"][format!("ability{i}")] = json!({
+                    "name":format!("enigma_spell_{i}"),"level":1,"mana_cost":0,"can_cast":true,"cooldown":0
+                });
+            }
+            raw
+        };
+        for (local_count, peer_count) in [(4, 6), (6, 4)] {
+            let local = player(local_count, true, 40);
+            let peer = player(peer_count, false, 20);
+            let snapshot = UiSnapshot {
+                teammates: vec![TeamMember {
+                    endpoint_id: "peer".into(),
+                    nickname: "Peer".into(),
+                    frame: TeamFrame::from_gsi(&peer).unwrap(),
+                    stale: false,
+                }],
+                ..Default::default()
+            };
+            for compact in [true, false] {
+                for width in [200., row_width(compact, 6), 320.] {
+                    let output = render(
+                        &ctx,
+                        &snapshot,
+                        &local,
+                        &mut icons,
+                        &knowledge,
+                        (width, compact),
+                        None,
+                    );
+                    let spells = spell_borders(&output);
+                    assert_eq!(spells.len(), 10);
+                    assert_eq!(spells[0].left(), spells[local_count].left());
+                    let sectors: Vec<_> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            egui::Shape::Mesh(m)
+                                if m.vertices[0].color == Color32::from_black_alpha(170) =>
+                            {
+                                Some(m)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(sectors.len(), 2);
+                    for (index, (label, status)) in
+                        [("40", "0"), ("20", "19")].into_iter().enumerate()
+                    {
+                        let mesh = sectors[index];
+                        let center = mesh.vertices[0].pos;
+                        assert!((center.x - (width - TP.x / 2.)).abs() < 0.01);
+                        let end = mesh.vertices.last().unwrap().pos;
+                        let end_at = if index == 0 {
+                            egui::vec2(0., 8.)
+                        } else {
+                            egui::vec2(8., 0.)
+                        };
+                        assert!(end.distance(center + end_at) < 0.01);
+                        let mut outline = 0;
+                        let mut digits = None;
+                        for shape in &output.shapes {
+                            if let egui::Shape::Text(t) = &shape.shape
+                                && t.galley.job.text == label
+                            {
+                                if t.override_text_color == Some(Color32::BLACK) {
+                                    outline += 1;
+                                } else {
+                                    digits = Some(t);
+                                }
+                            }
+                        }
+                        let digits = digits.expect("Teleport seconds");
+                        assert!(
+                            digits
+                                .galley
+                                .rect
+                                .translate(digits.pos.to_vec2())
+                                .center()
+                                .distance(center)
+                                < 1.
+                        );
+                        assert!(digits.galley.job.sections[0].format.font_id.size < 8.);
+                        assert_eq!(outline, 4);
+                        let badge = text_shapes(&output)
+                            .into_iter()
+                            .find(|(s, _, _)| s == status)
+                            .unwrap()
+                            .1;
+                        assert!((badge.center().x - (width - TP.x - GAP - BADGE / 2.)).abs() < 1.);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -888,31 +1099,28 @@ mod tests {
         for language in [Language::English, Language::Russian] {
             crate::i18n::install(&ctx, language);
             let mut spell_positions: Option<Vec<Rect>> = None;
-            for (raw, seconds, coin, hint, hue) in [
-                (&ready, "0", None, "", "green"),
-                (&waiting, "98", None, "", "yellow"),
+            for (raw, seconds, buyback, hint) in [
+                (&ready, "0", None, ""),
+                (&waiting, "98", None, ""),
                 (
                     &dead,
                     "2:06",
-                    Some(GOLD),
+                    Some(Buyback::Available),
                     language.text("Buyback available"),
-                    "red",
                 ),
                 (
                     &broke,
                     "2:06",
-                    Some(Color32::GRAY),
+                    Some(Buyback::Unavailable),
                     language.text("Buyback unavailable"),
-                    "red",
                 ),
                 (
                     &no_cost,
                     "2:06",
-                    Some(Color32::GRAY),
+                    Some(Buyback::Unknown),
                     language.text("Buyback status unknown"),
-                    "red",
                 ),
-                (&unconfirmed, "—", None, "", "neutral"),
+                (&unconfirmed, "—", None, ""),
             ] {
                 let mut frame = |pointer| {
                     render(
@@ -935,32 +1143,46 @@ mod tests {
                     }
                     _ => None,
                 });
-                let _ = hue;
                 assert!(gradient.is_none());
-                let spells: Vec<_> = text
-                    .iter()
-                    .filter(|(s, _, _)| s == glyph("lightning"))
-                    .map(|(_, r, _)| *r)
-                    .collect();
+                let spells = spell_borders(&output);
                 assert_eq!(spells.len(), 6);
                 assert_eq!(
                     spell_positions.get_or_insert_with(|| spells.clone()),
                     &spells
                 );
+                let badge_x = 234. - TP.x - GAP - BADGE / 2.;
                 let timer = text
                     .iter()
-                    .find(|(s, r, _)| {
-                        s == seconds && r.left() > spells[5].right() && r.right() < 206.
-                    })
+                    .find(|(s, r, _)| s == seconds && (r.center().x - badge_x).abs() < 1.)
                     .unwrap()
                     .1;
-                assert!((timer.center().x - 191.).abs() < 0.5);
+                assert!(timer.left() > spells[5].right());
                 assert!(!text.iter().any(|(s, _, _)| ["Ready", "Dead", "Готово", "Мёртв"].contains(&s.as_str())));
-                let shown = text.iter().find(|(s, _, _)| s == glyph("coins"));
-                assert_eq!(shown.map(|(_, _, c)| *c), coin);
-                if let Some((_, icon, _)) = shown {
-                    assert!(spells[5].right() < icon.left() && icon.top() > timer.center().y);
-                    frame(Some(icon.center()));
+                let skull = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Circle(c) if c.fill == DEATH_INK => Some(c),
+                    _ => None,
+                });
+                assert_eq!(skull.is_some(), buyback.is_some());
+                if let Some(expected) = buyback {
+                    let skull = skull.unwrap();
+                    assert!(skull.center.y - skull.radius >= timer.bottom() - 1.);
+                    let coin = egui::pos2(badge_x + BADGE / 2. - 6.5, skull.center.y + 0.7);
+                    assert!(skull.center.x + skull.radius < coin.x - 4.);
+                    assert_eq!(
+                        output.shapes.iter().any(|s| matches!(&s.shape,
+                        egui::Shape::Circle(c) if c.fill == GOLD && c.center.distance(coin) < 0.1)),
+                        expected == Buyback::Available
+                    );
+                    assert_eq!(
+                        output.shapes.iter().any(|s| matches!(&s.shape,
+                        egui::Shape::LineSegment { stroke, .. } if stroke.color == BUYBACK_MUTED)),
+                        expected == Buyback::Unavailable
+                    );
+                    assert_eq!(
+                        text.iter().any(|(s, r, _)| s == "?" && r.contains(coin)),
+                        expected == Buyback::Unknown
+                    );
+                    frame(Some(coin));
                     let tooltip = text_shapes(&frame(None));
                     assert!(tooltip.iter().any(|(text, _, _)| text == hint), "{hint}");
                 }
@@ -969,7 +1191,7 @@ mod tests {
     }
 
     #[test]
-    fn ordered_icons_and_seconds_fit_at_four_and_six_slots_in_both_layouts() {
+    fn four_to_six_spells_keep_their_original_art_size_and_readable_seconds() {
         let dir = tempfile::tempdir().unwrap();
         let knowledge = ChatText::new(dir.path().into());
         let mut icons = Icons::new(crate::config::Config {
@@ -981,7 +1203,7 @@ mod tests {
         let ctx = egui::Context::default();
         for language in [Language::Russian, Language::English] {
             crate::i18n::install(&ctx, language);
-            for count in [4, 6] {
+            for count in [4, 5, 6] {
                 let mut raw = json!({"hero":{"name":"npc_dota_hero_enigma","mana":600,"alive":true},
                     "abilities":{"ability1":{"name":"special_bonus_strength_10","level":0},
                                  "ability3":{"name":"generic_hidden","level":0}}});
@@ -995,13 +1217,15 @@ mod tests {
                 for (compact, width) in [
                     (true, 184.),
                     (false, 192.),
+                    (true, row_width(true, count)),
+                    (false, row_width(false, count)),
                     (true, 234.),
                     (true, 244.),
                     (true, 260.),
                     (false, 300.),
                     (false, 336.),
                 ] {
-                    let text = text_shapes(&render(
+                    let output = render(
                         &ctx,
                         &snapshot,
                         &raw,
@@ -1009,27 +1233,44 @@ mod tests {
                         &knowledge,
                         (width, compact),
                         None,
-                    ));
-                    let art: Vec<_> = text
-                        .iter()
-                        .filter(|(t, _, _)| t == glyph("lightning"))
-                        .collect();
+                    );
+                    let text = text_shapes(&output);
+                    let art = spell_borders(&output);
                     assert_eq!(art.len(), count, "Wrong count of visible spells at {width}");
-                    for (i, (_, rect, _)) in art.iter().enumerate() {
+                    let side = if compact { 20. } else { 21. };
+                    for (i, rect) in art.iter().enumerate() {
+                        assert_eq!(
+                            rect.size(),
+                            egui::Vec2::splat(side),
+                            "Shrunk spell at {width}"
+                        );
                         if i > 0 {
-                            assert!(rect.left() > art[i - 1].1.right());
+                            let prev = art[i - 1];
+                            if rect.top() == prev.top() {
+                                assert_eq!(rect.left(), prev.right() + GAP);
+                            } else {
+                                assert!(width < row_width(compact, count));
+                                assert_eq!(rect.top(), prev.bottom() + GAP);
+                                assert_eq!(rect.left(), art[0].left());
+                            }
                         }
-                        assert_eq!(rect.center().y, art[0].1.center().y);
                         let seconds = (85 - 5 * i).to_string();
                         assert!(text.iter().any(|(t, trect, _)| t == &seconds
-                            && (trect.center().x - rect.center().x).abs() < 1.));
+                            && rect.contains(trect.center())));
                     }
-                    let last = art.last().unwrap().1;
+                    let end = art.iter().map(Rect::right).fold(0., f32::max);
                     let (_, timer, color) = text
                         .iter()
-                        .find(|(t, rect, _)| t == "85" && rect.left() > last.right())
+                        .find(|(t, rect, _)| t == "85" && rect.left() > end)
                         .expect("Missing right-hand seconds");
-                    assert!(timer.left() > last.right() && timer.right() <= width - 26.);
+                    assert!((timer.center().x - (width - TP.x - GAP - BADGE / 2.)).abs() < 1.);
+                    let tp = text
+                        .iter()
+                        .find(|(t, _, _)| t == glyph("sign-out"))
+                        .unwrap()
+                        .1;
+                    assert!((tp.center().x - (width - TP.x / 2.)).abs() < 1.);
+                    assert!(tp.right() <= width);
                     assert_eq!(*color, Color32::WHITE);
                     assert!(!text.iter().any(|(t, _, _)| t.contains("Observed")
                         || t.contains("1:25")
@@ -1089,8 +1330,8 @@ mod tests {
             }
             assert!(text.iter().any(|(s, _, _)| s == seconds));
             assert_eq!(
-                text.iter()
-                    .any(|(s, _, c)| s == glyph("coins") && *c == GOLD),
+                output.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Circle(c) if c.fill == GOLD)),
                 confirmed
             );
             assert_eq!(

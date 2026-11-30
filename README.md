@@ -38,19 +38,21 @@ If the tray cannot initialize, closing minimizes the window instead.
    In interactive mode, **···** opens a floating menu with the transparency
    slider and **Return mouse to game**. Press **Alt+I** to use the overlay again.
    The inward arrows switch to a compact dashboard. It shows GPM and XPM, item
-   icons, playstyle buttons and a refresh button. Hover a style to see its name.
+   icons and a refresh button. Select a recommendation focus directly from the
+   eight status-bar icons. Hover an icon to see its name and purpose.
    Each player has one row with an avatar and up to six spell icons in HUD slot
-   order. A radial shade and seconds show each remaining cooldown. A green row
-   means ready, yellow means still preparing, and red means dead. On a red row,
-   the number counts down to respawn. The buyback icon beside it turns gold when
-   buyback is available. Hover a gray icon to distinguish an unavailable buyback
-   from missing data. Stale rows lose their tint. The outward arrows restore the
+   order. Hero status and teleport align at the right edge across all party rows.
+   Spells and the TP scroll share a radial cooldown sweep. The scroll shows its
+   remaining time in small outlined digits at the center of the icon. A dead hero
+   has a respawn timer above a skull and a buyback indicator. A gold coin means
+   buyback is available, a crossed gray coin means unavailable, and a question
+   mark means the game has not supplied enough data. The outward arrows restore the
    full dashboard. The app remembers the last size mode.
    The chat button opens the match conversation. The dashboard shows reported GPM,
    the change in GPM and recent last hits per minute. The large number at the
    right is the wait in seconds until every displayed learned active spell is
-   individually usable. White means cooldown is limiting. Blue means extra
-   mana could shorten the wait. Zero means ready. Hover for details if the
+   individually usable. White means cooldown is limiting. Blue means mana
+   recovery takes longer than the remaining cooldowns. Zero means ready. Hover for details if the
    available data cannot support an estimate.
    With AI enabled, the dashboard
    also shows alternative purchases.
@@ -208,9 +210,9 @@ bypasses this wait. Once a match has successful suggestions, it stays active
 across inventory changes and daemon restarts. Significant independent purchases,
 score/economy changes and new threats trigger background reviews, batched with a
 45-second minimum interval. Failed updates retain the previous suggestions.
-The tiny arrow in the overlay's upper-left corner collapses only the purchase
-block with a short animation. Its saved preference pauses automatic inference;
-reopening shows the previous items immediately and starts a background review.
+The arrow on the divider below the portraits collapses the purchase
+block with a short animation. Its saved preference pauses automatic inference.
+Reopening shows the previous items immediately and starts a background review.
 
 Every newly recorded match captures the installed Dota client/server versions,
 source revision and the separate GSI API version. A background resolver matches

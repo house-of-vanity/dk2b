@@ -2,6 +2,7 @@ pub(crate) mod desktop_shop;
 mod group;
 mod layout;
 mod widget;
+pub(crate) use group::row_width;
 pub(crate) use widget::show as show_widget;
 
 use crate::{
@@ -10,6 +11,7 @@ use crate::{
     icons::Icons,
     model::{ClientCommand, PurchaseOption, UiSnapshot},
     overlay_metrics::FarmPace,
+    overlay_tooltip::Hover as _,
     phosphor::glyph,
     readiness,
 };
@@ -68,7 +70,7 @@ pub fn show_replay(
                 egui::Label::new(RichText::new(&error).size(12.).color(Color32::LIGHT_RED))
                     .truncate(),
             )
-            .on_hover_text(error);
+            .hud_hover(error);
         }
     }
 }
@@ -101,11 +103,7 @@ pub fn teammates(
     }
     ui.separator();
     section(ui, tr(ui, "Teammates"));
-    for member in members {
-        ui.push_id(&member.endpoint_id, |ui| {
-            group::show_recorded_peer(ui, member, clock, icons, knowledge);
-        });
-    }
+    group::show_recorded_peers(ui, members, clock, icons, knowledge);
 }
 
 fn farm(ui: &mut Ui, pace: &FarmPace) {
@@ -124,7 +122,7 @@ fn farm(ui: &mut Ui, pace: &FarmPace) {
                     .size(11.0)
                     .color(MUTED),
             )
-            .on_hover_text(tr(
+            .hud_hover(tr(
                 left,
                 "Change in the GPM reported by Dota over this interval",
             ));
@@ -197,28 +195,53 @@ pub(crate) fn purchase(
     });
 }
 
+fn positive_seconds(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|n| n.is_finite() && *n > 0.)
+}
+
 /// Shade uses the reported effective duration first, then the known base duration by level.
 fn cooldown_duration(ability: &Value, knowledge: &ChatText, name: &str) -> Option<f64> {
-    let valid = |n: f64| n.is_finite() && n > 0.;
-    ability["max_cooldown"]
-        .as_f64()
-        .filter(|n| valid(*n))
-        .or_else(|| {
-            knowledge.with_definition("abilities", name, |definition| {
-                let cd = &definition?["cd"];
-                let duration = match cd.as_array().map(Vec::as_slice) {
-                    Some([single]) => single,
-                    Some(levels) => {
-                        levels.get(ability["level"].as_u64()?.checked_sub(1)? as usize)?
-                    }
-                    None => cd,
-                };
-                duration
-                    .as_f64()
-                    .or_else(|| duration.as_str()?.parse().ok())
-                    .filter(|n| valid(*n))
-            })
+    positive_seconds(&ability["max_cooldown"]).or_else(|| {
+        knowledge.with_definition("abilities", name, |definition| {
+            let cd = &definition?["cd"];
+            let duration = match cd.as_array().map(Vec::as_slice) {
+                Some([single]) => single,
+                Some(levels) => levels.get(ability["level"].as_u64()?.checked_sub(1)? as usize)?,
+                None => cd,
+            };
+            positive_seconds(duration)
         })
+    })
+}
+
+fn cooldown_sector(painter: &egui::Painter, art: Rect, remaining: f64, total: Option<f64>) {
+    let shade = Color32::from_black_alpha(170);
+    let radius = art.width().min(art.height()) * 0.5;
+    let Some(total) = total.filter(|s| *s >= remaining && *s > 0.) else {
+        // The seconds are known, but an unknown duration cannot define a sweep angle.
+        painter.circle_filled(art.center(), (radius - 1.).max(0.), shade);
+        return;
+    };
+    // A triangle fan also covers sectors larger than half a turn.
+    let fraction = (remaining / total).clamp(0., 1.) as f32;
+    let sweep = fraction * std::f32::consts::TAU;
+    let count = (fraction * 20.).ceil().max(1.) as usize;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(art.center(), shade);
+    for i in 0..=count {
+        let angle = sweep * i as f32 / count as f32 - std::f32::consts::FRAC_PI_2;
+        mesh.colored_vertex(
+            art.center() + egui::vec2(angle.cos(), angle.sin()) * radius,
+            shade,
+        );
+    }
+    for i in 1..=count as u32 {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    painter.add(mesh);
 }
 
 fn spell_art(
@@ -254,29 +277,7 @@ fn spell_art(
         egui::StrokeKind::Inside,
     );
     if let readiness::State::Cooldown(time) = *state {
-        let shade = Color32::from_black_alpha(170);
-        if let Some(total) = total.filter(|s| *s >= time) {
-            // Triangle fan: a sector larger than half a turn is not convex.
-            let fraction = (time / total).clamp(0., 1.) as f32;
-            let sweep = fraction * std::f32::consts::TAU;
-            let count = (fraction * 20.).ceil().max(1.) as usize;
-            let point = |index: usize| {
-                let angle = sweep * index as f32 / count as f32 - std::f32::consts::FRAC_PI_2;
-                art.center() + egui::vec2(angle.cos(), angle.sin()) * (art.height() * 0.5)
-            };
-            let mut mesh = egui::Mesh::default();
-            mesh.colored_vertex(art.center(), shade);
-            for i in 0..=count {
-                mesh.colored_vertex(point(i), shade);
-            }
-            for i in 1..=count as u32 {
-                mesh.add_triangle(0, i, i + 1);
-            }
-            painter.add(mesh);
-        } else {
-            // Without a total duration we know the seconds but not a sweep angle.
-            painter.circle_filled(art.center(), (art.width() * 0.5 - 1.).max(0.), shade);
-        }
+        cooldown_sector(&painter, art, time, total);
         let digits = format!("{:.0}", time.ceil());
         let font =
             FontId::monospace(((art.width() - 2.) / (digits.len() as f32 * 0.65)).clamp(1., 11.));
@@ -548,29 +549,26 @@ mod tests {
         ] {
             assert!(russian.iter().any(|(s, _)| s == text), "Missing {text}");
         }
-        let target = russian
-            .iter()
-            .find(|(s, _)| s == BuildPurpose::Pickoff.label(Language::Russian))
-            .expect("selected focus")
-            .1;
         let click = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: Default::default(),
         };
-        frame(
-            vec![egui::Event::PointerMoved(target), click(target, true)],
-            &snapshot,
-            true,
-        );
-        frame(vec![click(target, false)], &snapshot, true);
-        let (_, opened) = frame(vec![], &snapshot, true);
-        let save = opened
+        for purpose in BuildPurpose::SHOP_FOCUSES {
+            assert!(russian.iter().any(|(s, _)| s == glyph(purpose.icon())));
+        }
+        let save = russian
             .iter()
-            .find(|(s, _)| s == BuildPurpose::SaveAllies.label(Language::Russian))
-            .expect("support focus in popup")
+            .find(|(s, _)| s == glyph(BuildPurpose::SaveAllies.icon()))
+            .expect("support focus on the toolbar")
             .1;
+        frame(vec![egui::Event::PointerMoved(save)], &snapshot, true);
+        let (_, hovered) = frame(vec![], &snapshot, true);
+        assert!(hovered.iter().any(|(s, _)| {
+            s.contains(BuildPurpose::SaveAllies.label(Language::Russian))
+                && s.contains(BuildPurpose::SaveAllies.description(Language::Russian))
+        }));
         frame(
             vec![egui::Event::PointerMoved(save), click(save, true)],
             &snapshot,
