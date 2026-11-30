@@ -152,11 +152,7 @@ pub fn run(
         viewport: egui::ViewportBuilder::default()
             .with_app_id(crate::app_icon::APP_ID)
             .with_icon(crate::app_icon::window_icon())
-            .with_title(if std::env::var_os("DOKA_UI_PREVIEW").is_some() {
-                "dk2b — TEST PREVIEW"
-            } else {
-                "dk2b"
-            })
+            .with_title(crate::app_icon::desktop_title())
             // Glow selects one GL configuration for every viewport from these
             // root options. Request alpha here as well as on the overlay, or
             // secondary windows can blend their panel onto an opaque backing.

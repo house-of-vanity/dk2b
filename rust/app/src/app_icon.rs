@@ -1,6 +1,14 @@
 //! Shared application identity for desktop launchers, windows and the tray.
 pub const APP_ID: &str = "cy.hexor.dk2b";
 
+pub fn desktop_title() -> &'static str {
+    if std::env::var_os("DOKA_UI_PREVIEW").is_some() {
+        concat!("dk2b v", env!("CARGO_PKG_VERSION"), " — TEST PREVIEW")
+    } else {
+        concat!("dk2b v", env!("CARGO_PKG_VERSION"))
+    }
+}
+
 pub fn rgba(size: u32) -> image::RgbaImage {
     let image = image::load_from_memory(include_bytes!("../../../packaging/assets/dk2b.png"))
         .expect("checked-in application icon must decode")
