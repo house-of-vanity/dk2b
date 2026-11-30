@@ -93,7 +93,11 @@ impl Inner {
         let age_ms = now_ms()
             .saturating_sub(self.health.last_received.unwrap_or_default())
             .max(0);
-        party.set_local_team(frame, std::time::Duration::from_millis(age_ms as u64));
+        let mut game=frame.as_ref().map(crate::model::NetworkGame::from_frame);
+        if let Some(game)=&mut game {
+            game.mode=self.live.as_ref().and_then(|v|v["map"]["game_mode"].as_i64()).map(|mode|match mode {1=>"All Pick".into(),2=>"Captains Mode".into(),3=>"Random Draft".into(),4=>"Single Draft".into(),22=>"Ranked All Pick".into(),23=>"Turbo".into(),other=>format!("Mode {other}")}).unwrap_or_default();
+        }
+        party.set_local_game(frame, std::time::Duration::from_millis(age_ms as u64),game);
         if self.live_updates.receiver_count() > 0 {
             self.live_updates.send_replace(Some(Arc::new(LiveUpdate {
                 match_id: self.live_match_id,
@@ -353,6 +357,10 @@ impl AppState {
                 }
                 Ok((
                     UiSnapshot {
+                        dev_mode: s.config.dev_mode,
+                        history_limit_mb: s.config.history_mb(),
+                        history_confirmation: None,
+                        report_uploads: crate::dev_notes::uploads(s.store.connection())?,
                         report_endpoint: s.config.report_endpoint.clone(),
                         report_delivery: delivery,
                         ai_settings_saved: false,
@@ -383,17 +391,16 @@ impl AppState {
             .await?;
         if let Some(point) = selected {
             let reader = self.archive.clone().lock_owned().await;
-            snapshot.selected = Some(
-                tokio::task::spawn_blocking(move || -> Result<MatchDetail> {
-                    let mut detail = match point.clock {
-                        Some(clock) => reader.detail_at(point.id, Some(clock))?,
-                        None => reader.detail(point.id)?,
+            snapshot.selected = tokio::task::spawn_blocking(move || -> Result<Option<MatchDetail>> {
+                    let mut detail = match reader.detail_at(point.id, point.clock) {
+                        Ok(d) => d,
+                        Err(e) if matches!(e.downcast_ref::<rusqlite::Error>(), Some(rusqlite::Error::QueryReturnedNoRows)) => return Ok(None),
+                        Err(e) => return Err(e),
                     };
                     detail.latest = crate::presentation::enrich(detail.latest, &prices);
-                    Ok(detail)
+                    Ok(Some(detail))
                 })
-                .await??,
-            );
+                .await??;
         }
         snapshot.ai_requests = self
             .ai
@@ -470,6 +477,10 @@ async fn ingest(State(state): State<AppState>, bytes: Bytes) -> Response {
             s.share_local(&party);
             return Ok((json!({"saved":false,"reason":"Recording paused"}),None));
         }
+        if let Some(id) = s.live_match_id.filter(|_| s.live.as_ref().is_some_and(|old| old["map"]["matchid"] == clean["map"]["matchid"])) {
+            crate::draft::inherit(s.store.connection(), id, &mut clean)?;
+            crate::draft::observe_peers(&mut clean, &s.team.members(Some(id)));
+        }
         match s.store.append(&clean, received) {
             Ok(id) => {
                 s.farm.observe(id,&clean);
@@ -479,6 +490,7 @@ async fn ingest(State(state): State<AppState>, bytes: Bytes) -> Response {
                 s.health.message = if store::is_local_test(&clean) {
                     "Recording local bot/test game (synthetic local match ID)."
                 } else {"Recording. Native GSI may not report lobby type/mode; public classification is heuristic."}.into();
+                crate::draft::inherit(s.store.connection(), id, &mut clean)?;
                 s.live = Some(clean);
                 let work = s.plan_work(false).unwrap_or_else(|e| {
                     eprintln!("Overlay planning unavailable: {e:#}");
@@ -571,6 +583,7 @@ async fn socket_commands(
 ) {
     use futures_util::StreamExt;
     let mut selected = None;
+    let mut history_plan: Option<(String,Vec<i64>)> = None;
     let mut changes = state.ai.subscribe();
     let mut report_changes = state.reports.subscribe();
     let mut party_changes = state.party.subscribe();
@@ -602,9 +615,61 @@ async fn socket_commands(
                         work.map(|work|{if let Some(work)=work {state.launch_plan(work);}state.ai.notify();})
                     },
                     ClientCommand::Refresh=>Ok(()),
+                    ClientCommand::CancelDevExit=>{ history_plan=None; Ok(()) },
+                    ClientCommand::SetDevMode(false)|ClientCommand::ConfirmDevExit(_)=>{
+                        let approved = match &command {
+                            ClientCommand::ConfirmDevExit(token) => history_plan.take().filter(|(saved,_)|saved==token).map(|(_,ids)|ids),
+                            _=>Some(vec![]),
+                        };
+                        let dir=state.dir.clone();
+                        let limit=u64::from(config::default_history_mb())*1_000_000;
+                        match state.blocking(move|s| {
+                            let Some(ids)=approved else {return Ok(false)};
+                            if !crate::store::retention::confirm(s.store.connection(),limit,&ids)? {return Ok(false);}
+                            let mut next=s.config.clone(); next.dev_mode=false;
+                            config::save(&dir,&next)?;s.config=next;
+                            if !s.health.recording {s.health.recording=true; s.health.message="Waiting for GSI".into();}
+                            Ok(true)
+                        }).await {
+                            Ok(true)=>{history_plan=None;Ok(())},
+                            Ok(false)=>{
+                                let path=state.dir.join("matches.sqlite3");
+                                match tokio::task::spawn_blocking(move || crate::store::retention::preview(&path,limit)).await {
+                                    Ok(Ok(ids))=>{history_plan=Some((uuid::Uuid::new_v4().to_string(),ids));Ok(())},
+                                    Ok(Err(e))=>Err(e),Err(e)=>Err(e.into()),
+                                }
+                            },
+                            Err(e)=>Err(e)
+                        }
+                    },
+                    ClientCommand::SetDevMode(enabled)=>{
+                        history_plan=None;
+                        let dir=state.dir.clone();
+                        state.blocking(move|s| {
+                            let mut next=s.config.clone(); next.dev_mode=enabled;
+                            config::save(&dir,&next)?; s.config=next;
+                            Ok(())
+                        }).await
+                    },
+                    ClientCommand::SetHistoryLimitMb(mb)=>{
+                        let dir=state.dir.clone();
+                        state.blocking(move|s| {
+                            anyhow::ensure!(s.config.dev_mode,"Enable developer mode first");
+                            anyhow::ensure!((config::default_history_mb()..=config::MAX_HISTORY_MB).contains(&mb),"Invalid history size");
+                            let mut next=s.config.clone(); next.history_limit_mb=mb;
+                            config::save(&dir,&next)?; s.config=next; Ok(())
+                        }).await
+                    },
+                    ClientCommand::SaveDevNote{id,match_id,clock,comment}=>state.blocking(move|s| {
+                        anyhow::ensure!(s.config.dev_mode,"Enable developer mode first");
+                        crate::dev_notes::save(s.store.connection(),&id,match_id,clock,&comment)
+                    }).await,
+                    ClientCommand::DeleteDevNote(id)=>state.blocking(move|s|crate::dev_notes::delete(s.store.connection(),&id)).await,
+                    ClientCommand::FinishDevNote(id)=>state.blocking(move|s|crate::dev_notes::finish(s.store.connection(),&id)).await,
                     ClientCommand::SetReportEndpoint(value)=>{
                         let dir = state.dir.clone();
                         state.blocking(move|s| {
+                            anyhow::ensure!(s.config.dev_mode,"Enable developer mode first");
                             let mut next=s.config.clone();
                             next.report_endpoint=if value.trim().is_empty() {String::new()}
                                 else {crate::party_transport::canonical_id(&value)?};
@@ -614,7 +679,7 @@ async fn socket_commands(
                         }).await
                     },
                     ClientCommand::SendReport(draft)=>{
-                        let destination = state.blocking(|s| Ok(s.config.report_endpoint.clone())).await;
+                        let destination = state.blocking(|s| {anyhow::ensure!(s.config.dev_mode,"Enable developer mode first");Ok(s.config.report_endpoint.clone())}).await;
                         destination.and_then(|destination| state.reports.start(state.clone(), draft, destination))
                     },
                     ClientCommand::SubscribeTeamUpdates=>{fast_team=true;Ok(())},
@@ -637,6 +702,7 @@ async fn socket_commands(
                     ClientCommand::SelectMatch(id)=>state.select_history(&mut selected,MatchSelection{id,clock:None}).await,
                     ClientCommand::SeekMatch{match_id,clock_seconds}=>state.select_history(&mut selected,MatchSelection{id:match_id,clock:Some(clock_seconds)}).await,
                     ClientCommand::SetRecording(enabled)=>{let party=state.party.clone(); state.blocking(move|s|{
+                        anyhow::ensure!(enabled || s.config.dev_mode,"Enable developer mode first");
                         if !enabled{s.store.close_sessions("recording paused")?;s.coach.reset();s.farm.reset();s.tracker.reset();s.metrics=Default::default();s.last_recorded_plan=None;s.live_match_id=None;s.share_local(&party);}
                         s.health.recording=enabled;s.health.message=if enabled{"Waiting for GSI"}else{"Recording paused"}.into();Ok(())
                     }).await},
@@ -646,19 +712,30 @@ async fn socket_commands(
                             Ok(())=>{ai_settings_saved=true;state.refresh_plan(None,true).await},Err(e)=>Err(e)
                         }
                     },
+                    ClientCommand::SetDraftHero{match_id,slot,hero}=>{
+                        let party = state.party.clone();
+                        state.blocking(move |s| {
+                            anyhow::ensure!(s.live_match_id == Some(match_id), "The active match changed");
+                            let mut raw = s.live.clone().context("No current match")?;
+                            crate::draft::assign(&mut raw, slot, hero.as_deref())?;
+                            s.store.append(&raw, now_ms())?;
+                            s.live = Some(raw);
+                            s.health.saved += 1;
+                            s.share_local(&party);
+                            Ok(())
+                        }).await
+                    },
                     ClientCommand::RefreshOverlayPlan{match_id}=>state.refresh_plan(Some(match_id),false).await,
                     ClientCommand::SelectBuildIntent{match_id,intent_id}=>{
                         let party = state.party.clone();
                         let work = state.blocking(move |s| {
                             anyhow::ensure!(s.live_match_id == Some(match_id), "The active match changed");
                             s.coach.select(s.store.connection(), match_id, &intent_id)?;
-                            let work=s.plan_work(false)?;
                             s.record_plan();
                             s.share_local(&party);
-                            Ok(work)
+                            Ok(())
                         }).await;
-                        work.map(|work| {
-                            if let Some(work) = work { state.launch_plan(work); }
+                        work.map(|_| {
                             state.ai.notify();
                         })
                     },
@@ -695,6 +772,7 @@ async fn socket_commands(
         let before = state.live_updates.borrow().clone();
         let snapshot = match state.snapshot(selected).await {
             Ok(mut snapshot) => {
+                snapshot.history_confirmation=history_plan.as_ref().map(|(token,ids)|(token.clone(),ids.len()));
                 snapshot.replay_run = replay.as_mut().map(|r| r.borrow_and_update().clone());
                 wait_replay = snapshot.replay_run.as_ref().is_some_and(|r| r.pending);
                 snapshot.error = error;
@@ -719,6 +797,29 @@ async fn socket_commands(
         }
     }
     // Generations belong to the daemon and are deliberately not cancelled here.
+}
+
+async fn maintain_history(state: AppState, path: PathBuf) {
+    let mut delay = std::time::Duration::ZERO;
+    loop {
+        tokio::select! { _=state.stop.cancelled()=>break, _=tokio::time::sleep(delay)=>{} }
+        let Ok(limit) = state.blocking(|s| Ok(u64::from(s.config.history_mb()) * 1_000_000)).await else { break };
+        let path = path.clone();
+        let result = tokio::task::spawn_blocking(move || -> Result<bool> {
+            let mut db=rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            db.busy_timeout(std::time::Duration::from_secs(2))?;
+            db.execute_batch("PRAGMA foreign_keys=ON")?;
+            crate::store::retention::step(&mut db,limit)
+        }).await;
+        delay = match result {
+            Ok(Ok(true)) => std::time::Duration::from_millis(25),
+            Ok(Ok(false)) => std::time::Duration::from_secs(2),
+            failure => {
+                eprintln!("History retention: {failure:?}");
+                std::time::Duration::from_secs(5)
+            }
+        };
+    }
 }
 
 pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
@@ -812,6 +913,21 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
         simulations: Default::default(),
     };
     let version_state = state.clone();
+    let retention = tokio::spawn(maintain_history(state.clone(), db_path.clone()));
+    let auto_reports = state.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! { _=auto_reports.stop.cancelled()=>break,
+                _=tokio::time::sleep(std::time::Duration::from_secs(5))=>{} }
+            let next = auto_reports.blocking(|s| {
+                if !s.config.dev_mode || s.config.report_endpoint.is_empty() { return Ok(None); }
+                Ok(crate::dev_notes::next_auto(s.store.connection(),now_ms())?.map(|draft|(draft,s.config.report_endpoint.clone())))
+            }).await;
+            if let Ok(Some((draft,endpoint))) = next {
+                let _ = auto_reports.reports.start(auto_reports.clone(),draft,endpoint);
+            }
+        }
+    });
     tokio::spawn(async move {
         loop {
             tokio::select! { _=version_state.stop.cancelled()=>break,
@@ -860,6 +976,7 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
         })
         .await?;
     party_stop.cancel();
+    retention.await?;
     state.party.shutdown().await;
     state.simulations.join().await;
     team_receiver.await?;

@@ -19,8 +19,18 @@ pub struct AnalystSettings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArchiveTimeline {
+    pub notes: Vec<DevNote>,
     pub events: Vec<LocalCombatEvent>,
     pub tavern: Vec<TavernInterval>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DevNote {
+    pub id: String,
+    pub match_id: i64,
+    pub packet_id: i64,
+    pub clock: Option<f64>,
+    pub comment: String,
+    pub created_ms: i64,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

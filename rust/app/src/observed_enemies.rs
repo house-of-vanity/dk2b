@@ -261,6 +261,7 @@ fn read_packet(roster: &mut Observations, packet: &Value, packet_id: i64) {
 }
 
 pub fn initialize(db: &Connection) -> Result<()> {
+    crate::draft::initialize(db)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS observed_enemy_heroes (
         match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE, hero TEXT NOT NULL,
         side INTEGER NOT NULL DEFAULT 0, facts TEXT NOT NULL DEFAULT '{}',
@@ -276,6 +277,7 @@ pub fn initialize(db: &Connection) -> Result<()> {
 /// recordings (including packets appended by an older binary) are indexed once,
 /// only when this match resumes. No historical packets are read on normal ticks.
 pub fn record(tx: &Transaction<'_>, match_id: i64, packet_id: i64, packet: &Value) -> Result<()> {
+    crate::draft::record(tx, match_id, packet)?;
     let cursor: i64 = tx
         .prepare_cached("SELECT packet_id FROM observed_enemy_cursor WHERE match_id=?")?
         .query_row([match_id], |row| row.get(0))
@@ -317,6 +319,7 @@ pub fn seed_prefix(
     while let Some(row) = rows.next()? {
         let packet: Value = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
         read_packet(&mut roster, &packet, row.get(0)?);
+        crate::draft::record(scratch, match_id, &packet)?;
     }
     save_roster(
         scratch,
@@ -383,6 +386,7 @@ pub fn evidence(db: &Connection, match_id: i64) -> Result<Evidence> {
         };
         team.insert(row.get(0)?, unit);
     }
+    crate::draft::enrich_evidence(db, match_id, &mut evidence)?;
     Ok(evidence)
 }
 

@@ -86,6 +86,8 @@ impl Reports {
         let service = self.clone();
         tokio::spawn(async move {
             let _guard = guard;
+            let draft=delivery.draft.clone();
+            let _=app.blocking(move|s|crate::dev_notes::delivery(s.store.connection(),&draft,"sending")).await;
             use futures_util::FutureExt;
             let outcome = std::panic::AssertUnwindSafe(service.transfer(&app, &delivery, target))
                 .catch_unwind()
@@ -101,6 +103,9 @@ impl Reports {
                     let _ = tokio::task::spawn_blocking(move || record_error(&db, &record)).await;
                 }
             }
+            let draft=delivery.draft.clone();
+            let status=if delivery.status==ReportStatus::Sent {"sent"} else {"failed"};
+            let _=app.blocking(move|s|crate::dev_notes::delivery(s.store.connection(),&draft,status)).await;
             service.view.send_replace(Some(delivery));
         });
         Ok(())

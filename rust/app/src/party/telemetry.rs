@@ -13,6 +13,13 @@ use tokio::task::JoinSet;
 const SOURCE_TTL: Duration = Duration::from_millis(crate::team_state::STALE_AFTER_MS as u64);
 const PEER_TTL: Duration = Duration::from_secs(10);
 const HEARTBEAT: Duration = Duration::from_secs(6);
+fn authorized_group(book: &Book, own_game: Option<&str>, peer: &str, group: &str) -> bool {
+    book.has_contact(peer)
+        && (book.member_group(peer) == Some(group)
+            || group
+                .strip_prefix("match:")
+                .is_some_and(|game| Some(game) == own_game))
+}
 
 #[derive(Clone, Debug)]
 pub struct TeamEvent {
@@ -22,15 +29,29 @@ pub struct TeamEvent {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Observation(Option<(Arc<TeamFrame>, Instant)>);
+pub(super) struct Observation(
+    Option<(Arc<TeamFrame>, Instant)>,
+    Option<crate::model::NetworkGame>,
+);
 impl Observation {
     pub fn new(frame: Option<TeamFrame>, age: Duration) -> Self {
+        let game = frame.as_ref().map(crate::model::NetworkGame::from_frame);
         let observed = Instant::now() - age.min(SOURCE_TTL);
         Self(
             frame
                 .filter(|_| age < SOURCE_TTL)
                 .map(|f| (Arc::new(f), observed)),
+            game,
         )
+    }
+    pub fn with_game(
+        frame: Option<TeamFrame>,
+        age: Duration,
+        game: Option<crate::model::NetworkGame>,
+    ) -> Self {
+        let mut observation = Self::new(frame, age);
+        observation.1 = game;
+        observation
     }
 }
 
@@ -44,6 +65,8 @@ pub(super) struct Scope {
     cooldown_lengths: bool,
     #[serde(default)]
     teleport_cooldown_length: bool,
+    #[serde(default)]
+    player_slots: bool,
 }
 impl Scope {
     fn for_player(frame: &TeamFrame) -> Self {
@@ -54,6 +77,7 @@ impl Scope {
             team: frame.team.clone(),
             cooldown_lengths: true,
             teleport_cooldown_length: true,
+            player_slots: true,
         }
     }
     fn describes(&self, frame: &TeamFrame) -> bool {
@@ -68,10 +92,18 @@ impl Scope {
     // Older recorders validate all incoming keys against their local projection.
     // Keep their acknowledged delta baseline in the format they actually received.
     fn outbound(&self, frame: &Arc<TeamFrame>) -> Arc<TeamFrame> {
-        if self.cooldown_lengths && self.teleport_cooldown_length {
+        if self.cooldown_lengths && self.teleport_cooldown_length && self.player_slots {
             return frame.clone();
         }
         let mut legacy = frame.as_ref().clone();
+        if !self.player_slots
+            && let Some(player) = legacy
+                .state
+                .get_mut("player")
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            player.remove("player_slot");
+        }
         for (field, supported) in [
             ("abilities", self.cooldown_lengths),
             ("items", self.teleport_cooldown_length),
@@ -177,6 +209,26 @@ impl TeamSync {
     pub fn scope(&self) -> Option<&Scope> {
         self.own_scope.as_ref()
     }
+    pub fn opposing_contact(&self, id: &str) -> bool {
+        self.own_scope
+            .as_ref()
+            .zip(self.peers.get(id))
+            .is_some_and(|(own, peer)| {
+                own.game == peer.scope.game
+                    && own.account != peer.scope.account
+                    && own.team != peer.scope.team
+            })
+    }
+    pub fn game(&self) -> Option<crate::model::NetworkGame> {
+        self.local
+            .0
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < SOURCE_TTL)?;
+        self.local.1.clone()
+    }
+    pub fn match_id(&self) -> Option<&str> {
+        self.own_scope.as_ref().map(|s| s.game.as_str())
+    }
     pub async fn stop(&mut self) {
         self.clear_local();
         while let Some(event) = self.pending.pop_front() {
@@ -186,7 +238,7 @@ impl TeamSync {
         }
     }
     pub fn observe(&mut self) -> bool {
-        let Observation(next) = self.source.borrow_and_update().clone();
+        let Observation(next, game) = self.source.borrow_and_update().clone();
         let Some((next, observed)) = next.filter(|(f, at)| f.valid() && at.elapsed() < SOURCE_TTL)
         else {
             return self.clear_local();
@@ -202,7 +254,7 @@ impl TeamSync {
             self.revision += 1;
             self.advanced = Instant::now();
         }
-        self.local = Observation(Some((next, observed)));
+        self.local = Observation(Some((next, observed)), game);
         new_scope
     }
     fn clear_local(&mut self) -> bool {
@@ -247,6 +299,23 @@ impl TeamSync {
     }
     pub fn negotiate(&mut self, book: &Book, id: &str, scope: Option<Scope>) {
         let group = book.member_group(id);
+        self.negotiate_group(book, id, scope, group);
+    }
+    pub fn negotiate_contact(&mut self, book: &Book, id: &str, scope: Option<Scope>) {
+        let group = book
+            .has_contact(id)
+            .then(|| self.match_id())
+            .flatten()
+            .map(|id| format!("match:{id}"));
+        self.negotiate_group(book, id, scope, group.as_deref());
+    }
+    fn negotiate_group(
+        &mut self,
+        book: &Book,
+        id: &str,
+        scope: Option<Scope>,
+        group: Option<&str>,
+    ) {
         if self
             .peers
             .get(id)
@@ -279,7 +348,12 @@ impl TeamSync {
             return Receipt::Unavailable;
         };
         if own_time.elapsed() >= SOURCE_TTL
-            || book.member_group(&id) != Some(&update.group)
+            || !authorized_group(
+                book,
+                self.own_scope.as_ref().map(|s| s.game.as_str()),
+                &id,
+                &update.group,
+            )
             || peer.group != update.group
             || peer.scope.epoch != update.sender
             || update.seq == 0
@@ -319,8 +393,9 @@ impl TeamSync {
         Receipt::Applied
     }
     pub fn pump(&mut self, book: &Book, transport: &Transport) {
+        let own_game = self.own_scope.as_ref().map(|s| s.game.clone());
         self.peers.retain(|id, peer| {
-            if book.member_group(id) == Some(&peer.group) {
+            if authorized_group(book, own_game.as_deref(), id, &peer.group) {
                 return true;
             }
             peer.invalidate(id, &mut self.pending);
@@ -417,6 +492,22 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn old_peers_receive_their_original_player_projection() {
+        let mut source = frame("20");
+        source.state["player"]["player_slot"] = serde_json::json!(3);
+        let source = Arc::new(source);
+        let modern = Scope::for_player(&source);
+        let mut wire = serde_json::to_value(&modern).unwrap();
+        wire.as_object_mut().unwrap().remove("player_slots");
+        let legacy: Scope = serde_json::from_value(wire).unwrap();
+        assert!(
+            legacy.outbound(&source).state["player"]
+                .get("player_slot")
+                .is_none()
+        );
+        assert_eq!(modern.outbound(&source).state["player"]["player_slot"], 3);
+    }
     #[test]
     fn cooldown_length_is_negotiated_without_breaking_older_peers() {
         let mut source = frame("42");
@@ -543,7 +634,10 @@ mod tests {
             Receipt::Applied
         ));
         assert!(sync.pending.is_empty());
-        let expired = Observation(Some((Arc::new(frame("20")), Instant::now() - SOURCE_TTL)));
+        let expired = Observation(
+            Some((Arc::new(frame("20")), Instant::now() - SOURCE_TTL)),
+            None,
+        );
         source.send_replace(expired);
         assert!(sync.observe());
         assert!(matches!(

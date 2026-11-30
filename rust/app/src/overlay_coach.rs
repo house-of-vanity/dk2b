@@ -154,7 +154,6 @@ enum PlanRequest {
 pub struct Work {
     pub cancel: CancellationToken,
     pub config: AiConfig,
-    replay: bool,
     hero: String,
     abilities: Vec<String>,
     observed_abilities: BTreeSet<String>,
@@ -165,12 +164,11 @@ pub struct Work {
     eligibility: Eligibility,
     matchup: Matchup,
     opponents: BTreeSet<String>,
-    roster_review: bool,
     choose_combo: bool,
     reference: Option<dk2b_dota_assets::reference::Bundle>,
     game_version: dk2b_dota_assets::reference::GameVersion,
     fingerprint: String,
-    // None requests the initial set of paths. A refresh updates only this path.
+    // None requests the complete batch of cached directions.
     intent: Option<BuildIntent>,
 }
 
@@ -301,6 +299,7 @@ fn apply_party_equipment(
 fn teammate_equipment_contributes_only_fresh_equipped_coverage() {
     use crate::team_state::{TeamFrame, TeamMember};
     let mut member = TeamMember {
+        proximity_trend: None,
         endpoint_id: "peer".into(), nickname:"Support".into(), stale:false,
         frame:TeamFrame::from_gsi(&json!({"map":{"matchid":"123","clock_time":1000},"player":{"steamid":"222","team_name":"radiant"},
             "hero":{"name":"npc_dota_hero_lion","alive":true},
@@ -475,20 +474,13 @@ impl Coach {
         if plan.selected_intent == id {
             return Ok(());
         }
-        let purchases = if intent.purchases.is_empty() {
-            plan.purchases.clone()
-        } else {
-            intent.purchases.clone()
-        };
+        let purchases = intent.purchases.clone();
         // Commit first: a failed write must not cancel the previous selection's work.
         let updated = db.execute(
             "UPDATE overlay_plans SET selected_intent=?1,purchases=?2,error=NULL WHERE match_id=?3 AND hero=?4",
             params![id, serde_json::to_string(&purchases)?, match_id, plan.hero],
         )?;
         anyhow::ensure!(updated == 1, "Missing saved purchase plan");
-        self.cancel.cancel();
-        self.reviews.last_auto_clock = None;
-        plan.generating = false;
         plan.error = None;
         plan.selected_intent = id.to_owned();
         plan.purchases = purchases;
@@ -625,6 +617,8 @@ impl Coach {
         }
         let plan = self.plan.as_mut().context("Missing overlay plan")?;
         self.started |= plan.recommendations_started || !plan.purchases.is_empty();
+        let old_intents = plan.intents.clone();
+        let old_selection = plan.selected_intent.clone();
         let install_focuses = !plan.intents.iter().any(|b| b.id == "self");
         if install_focuses {
             let mut own = focus(BuildPurpose::SelfBuild);
@@ -637,8 +631,26 @@ impl Coach {
                 plan.intents.push(focus(purpose));
             }
         }
+        plan.intents.retain(|branch| {
+            BuildPurpose::SHOP_FOCUSES
+                .iter()
+                .any(|purpose| purpose.key() == branch.id)
+        });
+        if !plan
+            .intents
+            .iter()
+            .any(|branch| branch.id == plan.selected_intent)
+        {
+            plan.selected_intent = "self".into();
+            plan.purchases = plan
+                .intents
+                .iter()
+                .find(|branch| branch.id == "self")
+                .map(|branch| branch.purchases.clone())
+                .unwrap_or_default();
+        }
         plan.recommendations_started = self.started;
-        if install_focuses {
+        if install_focuses || plan.intents != old_intents || plan.selected_intent != old_selection {
             db.execute("INSERT INTO overlay_plans(match_id,hero,intents,selected_intent,purchases) VALUES(?,?,?,?,?) ON CONFLICT(match_id,hero) DO UPDATE SET intents=excluded.intents,selected_intent=excluded.selected_intent,purchases=excluded.purchases", params![match_id,hero,serde_json::to_string(&plan.intents)?,plan.selected_intent,serde_json::to_string(&plan.purchases)?])?;
         }
         let mut purchase_event = false;
@@ -754,7 +766,7 @@ impl Coach {
             && current_directions
             && self
                 .reviews
-                .due(&plan.selected_intent, &opponents, &matchup, clock);
+                .due("all_directions", &opponents, &matchup, clock);
         let mask = ["stunned", "hexed", "silenced"]
             .into_iter()
             .enumerate()
@@ -785,7 +797,7 @@ impl Coach {
             packet,
             &owned_now,
             &opponents,
-            &plan.selected_intent,
+            "all_directions",
             self.reviews.control_episodes / 3,
         );
         if !manual {
@@ -842,18 +854,15 @@ impl Coach {
         if keep.len() == 4 && self.combo_selected {
             return Ok(None);
         }
-        let avoid = if manual && intent.is_some() && !roster_review && !replay {
-            plan.purchases.iter().map(|p| p.item.clone()).collect()
-        } else {
-            BTreeSet::new()
-        };
+        let avoid = BTreeSet::new();
         let mut visible = crate::observed_enemies::visible(packet);
         visible.retain(|id| opponents.enemies.contains_key(id));
         let mut context = json!({"level":packet.pointer("/hero/level"),"gold":packet.pointer("/player/gold"),"clock_seconds":packet.pointer("/map/clock_time"),
             "kills":packet.pointer("/player/kills"),"deaths":packet.pointer("/player/deaths"),"assists":packet.pointer("/player/assists"),
             "gpm":packet.pointer("/player/gpm"),"last_hits":packet.pointer("/player/last_hits"),
+            "inventory_slots":packet.get("items"),
             "max_health":packet.pointer("/hero/max_health"),"max_mana":packet.pointer("/hero/max_mana"),
-            "visible_enemies":visible,"observed_roster":opponents,"reported_quickbuy":queued,
+            "visible_enemies":visible,"observed_roster":opponents,"player_slot_roster":packet.get("dk2b_draft"),"reported_quickbuy":queued,
             "teammates":ai_tools::teammate_facts(&self.teammates,packet.pointer("/map/clock_time").and_then(Value::as_f64)),
             "expected_completed_items":self.committed_items,
             "current_recommendations":plan.purchases.iter().map(|p| &p.item).collect::<Vec<_>>()});
@@ -883,22 +892,19 @@ impl Coach {
         }
         self.metrics.add_to_context(&mut context);
         let opponents: BTreeSet<_> = opponents.enemies.into_keys().collect();
-        if let Some(branch) = &intent {
-            // Claim before enqueueing. An interrupted window, daemon restart or
-            // failing provider must not cause repeated identical reviews.
-            let mut reviews = self.reviews.clone();
-            reviews
-                .by_direction
-                .entry(branch.id.clone())
-                .or_default()
-                .extend(opponents.iter().cloned());
-            reviews.last_auto_clock = clock;
-            db.execute(
-                "UPDATE overlay_plans SET roster_reviews=? WHERE match_id=? AND hero=?",
-                params![serde_json::to_string(&reviews)?, match_id, hero],
-            )?;
-            self.reviews = reviews;
-        }
+        // Claim one whole batch. Changing the displayed direction never schedules work.
+        let mut reviews = self.reviews.clone();
+        reviews
+            .by_direction
+            .entry("all_directions".into())
+            .or_default()
+            .extend(opponents.iter().cloned());
+        reviews.last_auto_clock = clock;
+        db.execute(
+            "UPDATE overlay_plans SET roster_reviews=? WHERE match_id=? AND hero=?",
+            params![serde_json::to_string(&reviews)?, match_id, hero],
+        )?;
+        self.reviews = reviews;
         self.cancel = CancellationToken::new();
         plan.generating = true;
         plan.error = None;
@@ -906,7 +912,6 @@ impl Coach {
         Ok(Some(Work {
             cancel: self.cancel.clone(),
             config: config.clone(),
-            replay,
             hero: hero.into(),
             abilities: choices,
             observed_abilities,
@@ -917,9 +922,8 @@ impl Coach {
             eligibility,
             matchup,
             opponents,
-            roster_review,
             choose_combo: !self.combo_selected && (!replay || has_active_spells),
-            intent,
+            intent: None,
             reference: crate::game_reference::read(db, match_id)?,
             game_version: crate::game_reference::version(packet),
             fingerprint,
@@ -1005,7 +1009,7 @@ impl Coach {
                         .collect();
                     prioritize_branches(&matchup, &mut intents, &shop, &queued);
                     intents.retain(|branch| !branch.purchases.is_empty());
-                    if intents.len() >= 3 {
+                    if intents.len() == BuildPurpose::SHOP_FOCUSES.len() {
                         let active = intents
                             .iter()
                             .find(|branch| branch.id == next.selected_intent)
@@ -1210,24 +1214,14 @@ impl Work {
             "items":self.inventory,"exclude_items":self.avoid,"observed":self.context,
             "hero_attack":self.eligibility.attack.facts(),"match_economy":self.eligibility.shopping,
             "matchup":self.matchup,"enemy_reference":enemy_reference,
-            "allowed_purposes":BuildPurpose::ALL,
+            "allowed_purposes":BuildPurpose::SHOP_FOCUSES,
             "eligible_purchases":shop,"selected_intent":direction,
             "game_reference":reference.metadata(),"item_reference":item_reference,
             "own_ability_reference":self.observed_abilities.iter().filter_map(|id| abilities.get(id).map(|def|(id,def))).collect::<BTreeMap<_,_>>(),
             "requested_locales":dk2b_locales::LOCALES.iter().map(|l|json!({"code":l.code,"language":l.ai_name})).collect::<Vec<_>>(),
             "retained_quickbuy":self.keep.iter().map(|p| &p.item).collect::<Vec<_>>()
         });
-        let instruction = if self.intent.as_ref().is_some_and(|i| i.id == "self") {
-            r#"Recommend purchases that continue the player's actual inventory. Self is adaptive and never a preset build. Prefer finishing useful assemblies already begun, unless an observed threat makes a different purchase substantially better. Do not interpret a spell that applies attacks as a purely spell-damage build. Consider attack damage, attack effects, survivability, mobility, disables and team needs together. Return {"purchases":[{"item":"id","reason":"short English benefit","reason_ru":"краткая польза","reasons":{"en":"benefit","ru":"польза","ja":"効果"},"upgrade_from":[],"evidence":["item id"]}]} with up to four useful alternatives. upgrade_from contains only owned components actually consumed by this item's recipe; evidence must contain the recommended item ID. Never claim a nonexistent upgrade."#
-        } else if self.roster_review {
-            r#"A newly identified opponent has not yet been considered for selected_intent. Reassess current_recommendations for that same purpose using the confirmed roster and enemy_reference. Keep good choices. Change an item only for a meaningful benefit. Return {"purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}."#
-        } else if self.replay && self.intent.is_some() {
-            r#"Recommend the best purchases for the selected build direction at this recorded moment. Return {"purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}."#
-        } else if self.intent.is_some() {
-            r#"Find alternative purchases for the player's selected_intent. The player explicitly chose this style. Retained quickbuy items are already included. Return {"purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}."#
-        } else {
-            r#"Choose 3 or 4 distinct purposes from allowed_purposes for this hero and match, most useful first. Use each key once. Farm means clearing waves and camps; attack_damage means fighting heroes with regular attacks. Give each purpose exactly 4 realistic current item alternatives that support it. Return {"intents":[{"purpose":"pickoff","purchases":[{"item":"id","reason":"short English purpose","reason_ru":"краткая цель по-русски","reasons":{"en":"short purpose","ru":"краткая цель","ja":"短い目的"}}]}]}. Produce all branches now."#
-        };
+        let instruction = r#"Generate all six purposes from allowed_purposes in one response: self (adaptive balance), attack_damage (best effective hero damage, including spells where appropriate), survive (physical and magical survivability), control, save_allies (team support), mobility. Return exactly one branch per purpose, each with up to four useful current item alternatives. Preserve useful existing assemblies and account for the confirmed roster. Return {"intents":[{"purpose":"self","purchases":[{"item":"id","reason":"short benefit","reason_ru":"краткая польза","reasons":{"en":"benefit","ru":"польза","ja":"効果"},"upgrade_from":[],"evidence":["item id"]}]}]}. Generate every branch now; changing tabs never calls AI."#;
         let messages = [
             json!({"role":"system","content":format!("dk2b_overlay_plan. {instruction} \
                 Choose only IDs from eligible_purchases. For each purpose consider observed opponents, allied coverage, attack type, abilities and inventory. \
@@ -1237,6 +1231,10 @@ impl Work {
                 A known losing opponent normally calls for an optional counter. Explain an exception concretely. Missing scores are unknown. \
                 Hero reference describes possible abilities. The roster does not prove a level, cast, item or current position. \
                 Use match_economy: convert a power spike into safe damage, survival or tower pressure; consider cheaper components when behind. \
+                Judge the next purchase from the actual game clock, level, economy and inventory_slots together, not the minute alone. A poorly equipped hero late in the game needs useful immediate steps, not only expensive ideal endgame items. Missing observations do not prove a relative net-worth deficit. \
+                Alongside strong situational items, reserve an alternative for a missing high-value foundation when it materially improves this hero's current build; make it primary when it is the main bottleneck. Boots or a suitable boots upgrade are normally foundational if no boots are owned, unless this hero or build has a concrete reason to omit them. Consider sustain, survival and reliable spell delivery as needed, not as a mandatory shopping checklist. \
+                Infer the build direction from owned items and abilities. Prioritize a missing enabling item when it makes the existing investment work: for example, Axe with Blade Mail, Black King Bar and boots but no Blink Dagger often needs Blink to initiate reliably. This is a contextual example, not a fixed hero rule or permission to override the selected purpose. \
+                Distinguish equipped slots from backpack and stash: stored items are owned but may not provide immediate combat value. Account for free active slots and useful replacements; avoid redundant boots, obsolete early-game filler or abandoning useful assemblies. Keep each reason brief and tie it to the current timing or missing function. \
                 Weigh the timing and payoff of farming items. Battle Fury cleave requires melee attacks. \
                 The supplied item_reference and own_ability_reference are authoritative over training memory. Fields values/valve and description templates may contain unresolved placeholders: do not invent their numbers. Game build identity and GSI API version are separate. Do not claim exact patch equivalence when verified=false. Include upgrade_from (owned item IDs consumed by the recipe) and evidence (including this item's ID) in every purchase. Missing data never proves a mechanic. Continue actual owned components; selected_intent is a problem to solve, not permission to abandon the player's inventory. Recent events describe observed flags and deaths, not a complete combat log. Avoid unnecessary changes to useful current recommendations.
                 Explain each item's specific mechanic in English (reason), Russian (reason_ru), and all requested_locales in the reasons object keyed by locale code. Use concise natural text, at most 60 Japanese characters. \
@@ -1304,7 +1302,7 @@ impl Work {
         } else {
             let mut intents = Vec::<BuildIntent>::new();
             for value in answer["intents"].as_array().into_iter().flatten() {
-                let Some(purpose) = BuildPurpose::ALL
+                let Some(purpose) = BuildPurpose::SHOP_FOCUSES
                     .iter()
                     .copied()
                     .find(|p| Some(p.key()) == value["purpose"].as_str())
@@ -1325,14 +1323,16 @@ impl Work {
                     purpose: Some(purpose),
                     purchases,
                 });
-                if intents.len() == 4 {
+                if intents.len() == BuildPurpose::SHOP_FOCUSES.len() {
                     break;
                 }
             }
-            if intents.len() >= 3 {
+            if intents.len() == BuildPurpose::SHOP_FOCUSES.len() {
                 outcome.intents = Some(intents);
             } else {
-                outcome.error = Some("The model did not return three distinct bilingual build directions with eligible items.".into());
+                outcome.error = Some(
+                    "The model did not return all six build directions with eligible items.".into(),
+                );
             }
         }
         outcome
@@ -1438,13 +1438,22 @@ mod tests {
             combo: work
                 .choose_combo
                 .then(|| vec!["hoodwink_acorn_shot".into()]),
-            purchases: Some(vec![PurchaseOption {
-                item: "mjollnir".into(),
-                cost: 5500,
-                reason: "Continue attacks".into(),
-                reason_ru: "Усилить атаки".into(),
-                ..Default::default()
-            }]),
+            intents: Some(
+                BuildPurpose::SHOP_FOCUSES
+                    .iter()
+                    .map(|&purpose| {
+                        let mut branch = focus(purpose);
+                        branch.purchases = vec![PurchaseOption {
+                            item: "mjollnir".into(),
+                            cost: 5500,
+                            reason: "Continue attacks".into(),
+                            reason_ru: "Усилить атаки".into(),
+                            ..Default::default()
+                        }];
+                        branch
+                    })
+                    .collect(),
+            ),
             ..Default::default()
         }
     }
@@ -1468,7 +1477,7 @@ mod tests {
         raw["items"] = json!({"slot0":{"name":"item_boots","purchaser":0}});
         assert!(coach.prepare(&db, 1, &raw, &config, false)?.is_none());
         let work = coach.prepare(&db, 1, &raw, &config, true)?.unwrap();
-        assert_eq!(work.intent.as_ref().unwrap().id, "self");
+        assert!(work.intent.is_none());
         assert!(work.inventory.contains("boots"));
         coach.complete(&db, &work, &raw, Ok(successful(&work)))?;
         assert!(coach.plan.as_ref().unwrap().recommendations_started);
@@ -1521,18 +1530,44 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn focus_changes_cancel_old_work_and_new_match_cannot_accept_old_result() -> Result<()> {
+    fn focus_changes_reuse_batch_and_new_match_cannot_accept_old_result() -> Result<()> {
         let (db, raw, config) = fixture();
         let mut coach = Coach::default();
         let first = coach.prepare(&db, 1, &raw, &config, true)?.unwrap();
         coach.select(&db, 1, "attack_damage")?;
-        assert!(first.cancel.is_cancelled());
+        assert!(!first.cancel.is_cancelled());
+        assert!(coach.prepare(&db, 1, &raw, &config, false)?.is_none());
+        coach.complete(&db, &first, &raw, Ok(successful(&first)))?;
         let second = coach.prepare(&db, 1, &raw, &config, true)?.unwrap();
-        assert_eq!(second.intent.as_ref().unwrap().id, "attack_damage");
+        assert!(second.intent.is_none());
         let third = coach.prepare(&db, 2, &raw, &config, true)?.unwrap();
         assert!(second.cancel.is_cancelled() && third.choose_combo);
         coach.complete(&db, &second, &raw, Ok(successful(&second)))?;
         assert!(coach.plan.as_ref().unwrap().purchases.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn one_response_installs_all_six_cached_directions_and_selection_only_swaps_items() -> Result<()>
+    {
+        let (db, raw, config) = fixture();
+        let mut coach = Coach::default();
+        let work = coach.prepare(&db, 1, &raw, &config, true)?.unwrap();
+        let shop = BTreeMap::from([("mjollnir".into(), 5500)]);
+        let branches:Vec<_> = BuildPurpose::SHOP_FOCUSES.iter().map(|p| json!({"purpose":p.key(),"purchases":[{"item":"mjollnir","reason":"Deal damage","reason_ru":"Нанести урон"}]})).collect();
+        let answer = json!({"combo":["hoodwink_acorn_shot"],"intents":branches});
+        let outcome = work.interpret(&answer, &shop, true);
+        assert_eq!(outcome.intents.as_ref().unwrap().len(), 6);
+        coach.complete(&db, &work, &raw, Ok(outcome))?;
+        for purpose in BuildPurpose::SHOP_FOCUSES {
+            coach.select(&db, 1, purpose.key())?;
+            let plan = coach.plan.as_ref().unwrap();
+            assert_eq!(plan.selected_intent, purpose.key());
+            assert_eq!(plan.purchases[0].item, "mjollnir");
+            assert!(!plan.generating);
+        }
+        let mut partial = answer;
+        partial["intents"].as_array_mut().unwrap().pop();
+        assert!(work.interpret(&partial, &shop, true).intents.is_none());
         Ok(())
     }
     #[test]

@@ -138,7 +138,7 @@ mod tests {
         }});
         assert_eq!(observed_lane(&p), Some("top"));
         assert_eq!(
-            super::super::group_range(&p, &json!({"position":{"x":-5200,"y":6000},"lane":"top"})),
+            super::super::group_location(&p, &json!({"position":{"x":-5200,"y":6000},"lane":"top"})).0,
             super::super::GroupRange::SameLane
         );
         p["hero"] = json!({"xpos":0,"ypos":0});

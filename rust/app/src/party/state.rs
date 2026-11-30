@@ -19,6 +19,8 @@ pub(super) struct Profile {
     revision: u64,
     #[serde(default)]
     avatar_hash: Option<String>,
+    #[serde(default)]
+    invisible: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Invite {
@@ -36,6 +38,12 @@ struct Group {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Frame {
+    #[serde(default)]
+    pub(super) network: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) game: Option<crate::model::NetworkGame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) match_stats: Option<crate::model::NetworkGame>,
     profile: Profile,
     ack: u64,
     op: Option<Operation>,
@@ -74,6 +82,9 @@ struct Operation {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Message {
+    ContactRequest,
+    ContactAccept(u64),
+    ContactDecline(u64),
     Invite(String),
     Accept(String, u64),
     Decline(String, u64),
@@ -90,6 +101,10 @@ enum Message {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Peer {
+    #[serde(default)]
+    contact_in: Option<Invite>,
+    #[serde(default)]
+    contact_out: Option<Invite>,
     contact: bool,
     profile: Option<Profile>,
     received: u64,
@@ -152,6 +167,7 @@ impl Book {
                 nickname,
                 revision: 1,
                 avatar_hash: None,
+                invisible: false,
             },
             sequence: 0,
             group: None,
@@ -178,6 +194,8 @@ impl Book {
             .iter()
             .filter(|(id, p)| {
                 p.contact
+                    || p.contact_in.is_some()
+                    || p.contact_out.is_some()
                     || !p.queue.is_empty()
                     || p.incoming.is_some()
                     || p.outgoing.is_some()
@@ -203,6 +221,15 @@ impl Book {
     }
     pub fn has_contact(&self, id: &str) -> bool {
         self.peers.get(id).is_some_and(|p| p.contact)
+    }
+    pub fn invisible(&self) -> bool {
+        self.profile.invisible
+    }
+    pub fn hidden(&self, id: &str) -> bool {
+        self.peers
+            .get(id)
+            .and_then(|p| p.profile.as_ref())
+            .is_some_and(|p| p.invisible)
     }
     pub fn avatar(&self, id: &str) -> Option<&str> {
         if id == self.id {
@@ -288,6 +315,56 @@ impl Book {
     }
     pub fn command(&mut self, cmd: PartyCommand, now: i64) -> Result<()> {
         match cmd {
+            PartyCommand::SetInvisible(value) => {
+                if self.profile.invisible != value {
+                    self.profile.invisible = value;
+                    self.profile.revision += 1;
+                }
+            }
+            PartyCommand::RequestContact(raw) => {
+                let id = canonical_id(raw.trim())?;
+                ensure!(id != self.id, "This is your own endpoint");
+                ensure!(
+                    self.peers.len() < MAX_KNOWN || self.peers.contains_key(&id),
+                    "Contact list is full"
+                );
+                if !self.has_contact(&id)
+                    && !self.peers.get(&id).is_some_and(|p| p.contact_out.is_some())
+                {
+                    let token = self.enqueue(&id, Message::ContactRequest, now)?;
+                    self.peers.get_mut(&id).unwrap().contact_out = Some(Invite {
+                        group: String::new(),
+                        token,
+                        expires: now + LIFETIME,
+                    });
+                }
+            }
+            PartyCommand::AcceptContact(raw) => {
+                let id = canonical_id(raw.trim())?;
+                if let Some(invite) = self
+                    .peers
+                    .get_mut(&id)
+                    .and_then(|p| p.contact_in.take())
+                    .filter(|i| i.expires > now)
+                {
+                    ensure!(
+                        self.peers.values().filter(|p| p.contact).count() < MAX_CONTACTS,
+                        "Contact list is full"
+                    );
+                    self.peers.get_mut(&id).unwrap().contact = true;
+                    self.enqueue(&id, Message::ContactAccept(invite.token), now)?;
+                } else {
+                    self.command(PartyCommand::Accept(id), now)?;
+                }
+            }
+            PartyCommand::DeclineContact(raw) => {
+                let id = canonical_id(raw.trim())?;
+                if let Some(invite) = self.peers.get_mut(&id).and_then(|p| p.contact_in.take()) {
+                    self.enqueue(&id, Message::ContactDecline(invite.token), now)?;
+                } else {
+                    self.command(PartyCommand::Decline(id), now)?;
+                }
+            }
             PartyCommand::SetNickname(s) => {
                 let name = s.trim();
                 ensure!(valid_name(name), "Enter a nickname of 1–48 characters");
@@ -433,11 +510,19 @@ impl Book {
             if p.incoming.as_ref().is_some_and(|i| i.expires <= now) {
                 p.incoming = None
             }
+            if p.contact_in.as_ref().is_some_and(|i| i.expires <= now) {
+                p.contact_in = None;
+            }
+            if p.contact_out.as_ref().is_some_and(|i| i.expires <= now) {
+                p.contact_out = None;
+            }
             if p.outgoing.as_ref().is_some_and(|i| i.expires <= now) {
                 p.outgoing = None
             }
             p.queue.retain(|d| d.expires > now);
             p.contact
+                || p.contact_in.is_some()
+                || p.contact_out.is_some()
                 || p.incoming.is_some()
                 || p.outgoing.is_some()
                 || !p.queue.is_empty()
@@ -472,6 +557,9 @@ impl Book {
                     .filter(|age| *age < LIFETIME),
             });
         Frame {
+            network: false,
+            game: None,
+            match_stats: None,
             profile: self.profile.clone(),
             telemetry: None,
             ack: p.map_or(0, |p| p.received),
@@ -499,11 +587,25 @@ impl Book {
             valid_name(&frame.profile.nickname) && frame.profile.revision > 0,
             "Invalid peer profile"
         );
+        let pending_contact = self
+            .peers
+            .get(id)
+            .is_some_and(|p| p.contact_out.is_some() || p.contact_in.is_some());
+        let request = matches!(
+            frame.op.as_ref().map(|o| &o.message),
+            Some(Message::ContactRequest)
+        ) || matches!(frame.op.as_ref().map(|o|&o.message),Some(Message::Invite(g)) if valid_group(g));
         if !self.has_contact(id)
             && !self.priority(id)
-            && (!matches!(frame.op.as_ref().map(|o|&o.message),Some(Message::Invite(g)) if valid_group(g))
+            && !pending_contact
+            && (!request
                 || (!self.peers.contains_key(id) && self.peers.len() >= MAX_KNOWN)
-                || self.peers.values().filter(|p| p.incoming.is_some()).count() >= MAX_INCOMING)
+                || self
+                    .peers
+                    .values()
+                    .filter(|p| p.incoming.is_some() || p.contact_in.is_some())
+                    .count()
+                    >= MAX_INCOMING)
         {
             return Ok(false);
         }
@@ -565,6 +667,42 @@ impl Book {
     fn apply(&mut self, id: &str, op: Operation, now: i64) -> Result<()> {
         let seq = op.seq;
         match op.message {
+            Message::ContactRequest => {
+                if self.has_contact(id)
+                    || self.peers.get(id).is_some_and(|p| p.contact_out.is_some())
+                {
+                    self.peers.get_mut(id).unwrap().contact = true;
+                    self.peers.get_mut(id).unwrap().contact_out = None;
+                    self.enqueue(id, Message::ContactAccept(seq), now)?;
+                } else {
+                    self.peers.get_mut(id).unwrap().contact_in = Some(Invite {
+                        group: String::new(),
+                        token: seq,
+                        expires: now + op.remaining_ms,
+                    });
+                }
+            }
+            Message::ContactAccept(token) => {
+                if self.peers[id]
+                    .contact_out
+                    .as_ref()
+                    .is_some_and(|i| i.token == token && i.expires > now)
+                {
+                    let p = self.peers.get_mut(id).unwrap();
+                    p.contact = true;
+                    p.contact_out = None;
+                    p.contact_in = None;
+                }
+            }
+            Message::ContactDecline(token) => {
+                if self.peers[id]
+                    .contact_out
+                    .as_ref()
+                    .is_some_and(|i| i.token == token)
+                {
+                    self.peers.get_mut(id).unwrap().contact_out = None;
+                }
+            }
             Message::Reciprocal {
                 chosen,
                 token,
@@ -697,6 +835,7 @@ impl Book {
         cached: &BTreeSet<String>,
     ) -> PartySnapshot {
         let mut s = PartySnapshot {
+            invisible: self.profile.invisible,
             endpoint_id: self.id.clone(),
             nickname: self.profile.nickname.clone(),
             avatar_hash: self.profile.avatar_hash.clone(),
@@ -705,17 +844,22 @@ impl Book {
         };
         for (id, p) in &self.peers {
             let row = PartyPeer {
+                game: None,
                 endpoint_id: id.clone(),
                 nickname: p
                     .profile
                     .as_ref()
                     .map_or_else(|| id.chars().take(10).collect(), |v| v.nickname.clone()),
-                online: online(id),
+                online: online(id) && !p.profile.as_ref().is_some_and(|p| p.invisible),
                 avatar_hash: self
                     .avatar(id)
                     .filter(|hash| cached.contains(*hash))
                     .map(str::to_owned),
-                probe: probes.get(id).cloned(),
+                probe: if p.profile.as_ref().is_some_and(|p| p.invisible) {
+                    None
+                } else {
+                    probes.get(id).cloned()
+                },
             };
             if p.contact {
                 s.contacts.push(row.clone())
@@ -723,10 +867,10 @@ impl Book {
             if self.member(id) {
                 s.members.push(row.clone())
             }
-            if p.incoming.is_some() {
+            if p.incoming.is_some() || p.contact_in.is_some() {
                 s.incoming.push(row.clone())
             }
-            if p.outgoing.is_some() {
+            if p.outgoing.is_some() || p.contact_out.is_some() {
                 s.outgoing.push(row)
             }
         }

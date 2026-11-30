@@ -59,6 +59,7 @@ Name: "desktopicon"; Description: "{cm:DesktopShortcut}"; GroupDescription: "{cm
 
 [Files]
 Source: "{#BinaryDir}\dk2b.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinaryDir}\dk2b_vulkan_layer.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinaryDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinaryDir}\phosphor-LICENSE"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#BinaryDir}\NotoSansJP-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -69,3 +70,4 @@ Name: "{autodesktop}\dk2b"; Filename: "{app}\dk2b.exe"; WorkingDir: "{app}"; Com
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\dk2b.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\dk2b.exe"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Khronos\Vulkan\ImplicitLayers"; ValueType: none; ValueName: "{localappdata}\Doka\Doka2 Buddy\data\vulkan\dk2b-overlay.json"; Flags: dontcreatekey uninsdeletevalue

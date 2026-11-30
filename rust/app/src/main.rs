@@ -13,6 +13,7 @@ mod chat_text;
 mod client;
 mod config;
 mod daemon;
+mod draft;
 mod entities;
 mod entity_tooltip;
 mod game_focus;
@@ -27,6 +28,8 @@ mod matchup;
 mod model;
 #[allow(unsafe_code)] // Audited Win32 calls operate only on our own overlay HWND.
 mod native_overlay;
+mod vulkan_overlay;
+mod dev_notes;
 mod observed_enemies;
 mod overlay_coach;
 mod overlay_dashboard;

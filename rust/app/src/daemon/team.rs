@@ -24,6 +24,7 @@ enum ArchiveWrite {
 #[derive(Clone)]
 pub(super) struct LiveTeam {
     local: Arc<Mutex<Option<(i64, TeamFrame)>>>,
+    distances: Arc<Mutex<std::collections::HashMap<String, team_state::proximity::Samples>>>,
     view: watch::Sender<TeamUpdate>,
     writes: mpsc::SyncSender<ArchiveWrite>,
     pub error: Arc<Mutex<Option<String>>>,
@@ -84,6 +85,7 @@ impl LiveTeam {
         Ok((
             Self {
                 local: Default::default(),
+                distances: Default::default(),
                 view: watch::channel(TeamUpdate::default()).0,
                 writes,
                 error,
@@ -99,11 +101,7 @@ impl LiveTeam {
     pub fn members(&self, match_id: Option<i64>) -> Vec<TeamMember> {
         let view = self.view.borrow();
         if view.match_id == match_id {
-            view.teammates
-                .iter()
-                .filter(|m| !m.stale)
-                .cloned()
-                .collect()
+            view.teammates.iter().cloned().collect()
         } else {
             Vec::new()
         }
@@ -117,6 +115,7 @@ impl LiveTeam {
             _ => false,
         };
         if !same {
+            self.distances.lock().unwrap().clear();
             let previous = self.view.send_replace(TeamUpdate {
                 match_id: next.as_ref().map(|(id, _)| *id),
                 teammates: Vec::new(),
@@ -147,7 +146,21 @@ impl LiveTeam {
             let slot = next.teammates.iter().position(|m| {
                 m.endpoint_id == event.peer || m.frame.account_id == frame.account_id
             });
+            let mut distances = self.distances.lock().unwrap();
+            if let Some(old) = slot.map(|i| &next.teammates[i])
+                && (old.endpoint_id != event.peer || !old.frame.same_player(&frame))
+            {
+                distances.remove(&old.endpoint_id);
+                distances.remove(&event.peer);
+            }
+            let proximity_trend = distances.entry(event.peer.clone()).or_default().observe(
+                own.clock,
+                &own.state,
+                frame.clock,
+                &frame.state,
+            );
             let member = TeamMember {
+                proximity_trend,
                 endpoint_id: event.peer,
                 nickname: event.nickname,
                 frame,
@@ -173,7 +186,9 @@ impl LiveTeam {
                 return;
             }
             let clock = own.clock.max(member.frame.clock);
-            next.teammates.retain(|m| m.endpoint_id != event.peer);
+            member.stale = true;
+            member.proximity_trend = None;
+            self.distances.lock().unwrap().remove(&event.peer);
             ArchiveWrite::Stale(*id, event.peer, clock, received)
         };
         next.teammates
@@ -205,5 +220,49 @@ impl LiveTeam {
         self.writes
             .send(ArchiveWrite::Finish)
             .context("Team history writer stopped")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[tokio::test]
+    async fn telemetry_expiry_keeps_the_same_row_and_fresh_packet_restores_it() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("team.db");
+        let store = crate::store::Store::open(&path)?;
+        store.connection().execute("INSERT INTO matches(id,dota_match_id,account_id,hero,mode,result,first_seen,last_seen,packets) VALUES(1,'123','100','axe','test','Unknown',0,0,0)",[])?;
+        let (team, writer) = LiveTeam::open(&path)?;
+        let raw = json!({"map":{"matchid":"123","clock_time":100},"player":{"steamid":"100","team_name":"radiant"},"hero":{"name":"npc_dota_hero_axe"}});
+        let own = TeamFrame::from_gsi(&raw).unwrap();
+        let mut peer = own.clone();
+        peer.account_id = "200".into();
+        // No writes need match metadata for this presentation-only regression.
+        team.set_local(Some((1, own)));
+        team.apply(TeamEvent {
+            peer: "peer".into(),
+            nickname: "Partner".into(),
+            state: Some(peer.clone()),
+        });
+        team.apply(TeamEvent {
+            peer: "peer".into(),
+            nickname: "Partner".into(),
+            state: None,
+        });
+        let members = team.members(Some(1));
+        assert_eq!(members.len(), 1);
+        assert!(members[0].stale);
+        team.apply(TeamEvent {
+            peer: "peer".into(),
+            nickname: "Partner".into(),
+            state: Some(peer),
+        });
+        let members = team.members(Some(1));
+        assert_eq!(members.len(), 1);
+        assert!(!members[0].stale);
+        team.finish()?;
+        writer.await??;
+        Ok(())
     }
 }

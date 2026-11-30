@@ -4,10 +4,19 @@ use serde_json::Value;
 mod build_purpose;
 pub use build_purpose::BuildPurpose;
 
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 15;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartySnapshot {
+    #[serde(default)]
+    pub invisible: bool,
+    #[serde(default)]
+    pub local_game: Option<NetworkGame>,
+    #[serde(default)]
+    pub match_members: Vec<PartyPeer>,
+    /// Compact player stats for the local HUD only. Presence views use contacts.
+    #[serde(default)]
+    pub opponent_stats: Vec<NetworkGame>,
     pub endpoint_id: String,
     pub nickname: String,
     #[serde(default)]
@@ -23,12 +32,64 @@ pub struct PartySnapshot {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartyPeer {
+    #[serde(default)]
+    pub game: Option<NetworkGame>,
     pub endpoint_id: String,
     pub nickname: String,
     #[serde(default)]
     pub avatar_hash: Option<String>,
     pub online: bool,
     pub probe: Option<PartyProbe>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkGame {
+    pub match_id: String,
+    pub hero: String,
+    pub team: String,
+    pub mode: String,
+    pub clock: i64,
+    pub level: Option<i64>,
+    pub kills: Option<i64>,
+    pub deaths: Option<i64>,
+    pub assists: Option<i64>,
+    pub last_hits: Option<i64>,
+    pub gpm: Option<i64>,
+    pub xpm: Option<i64>,
+}
+impl NetworkGame {
+    pub fn from_frame(frame: &crate::team_state::TeamFrame) -> Self {
+        let player = &frame.state["player"];
+        Self {
+            match_id: frame.dota_match_id.clone(),
+            hero: frame.state["hero"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            team: frame.team.clone(),
+            clock: frame.clock as i64,
+            mode: String::new(),
+            level: frame.state["hero"]["level"].as_i64(),
+            kills: player["kills"].as_i64(),
+            deaths: player["deaths"].as_i64(),
+            assists: player["assists"].as_i64(),
+            last_hits: player["last_hits"].as_i64(),
+            gpm: player["gpm"].as_i64(),
+            xpm: player["xpm"].as_i64(),
+        }
+    }
+    pub fn valid(&self) -> bool {
+        self.match_id.parse::<u64>().is_ok_and(|id| id > 0)
+            && self.hero.len() <= 96
+            && self.mode.len() <= 64
+            && !self
+                .hero
+                .chars()
+                .chain(self.mode.chars())
+                .any(char::is_control)
+            && matches!(self.team.as_str(), "radiant" | "dire")
+            && self.clock.unsigned_abs() <= 1_000_000
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +104,10 @@ pub struct PartyProbe {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", content = "value", rename_all = "snake_case")]
 pub enum PartyCommand {
+    RequestContact(String),
+    AcceptContact(String),
+    DeclineContact(String),
+    SetInvisible(bool),
     AddContact(String),
     ForgetContact(String),
     Invite(String),
@@ -160,6 +225,14 @@ impl MatchSelection {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UiSnapshot {
+    #[serde(default = "crate::config::default_history_mb")]
+    pub history_limit_mb: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_confirmation: Option<(String, usize)>,
+    #[serde(default)]
+    pub dev_mode: bool,
+    #[serde(default)]
+    pub report_uploads: std::collections::HashMap<i64, String>,
     #[serde(default)]
     pub report_endpoint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -349,8 +422,25 @@ pub use dk2b_ai_provider::{AiConfig, AiProvider};
 #[serde(tag = "command", content = "data", rename_all = "snake_case")]
 pub enum ClientCommand {
     SetRecommendationsVisible(bool),
+    SetDraftHero {
+        match_id: i64,
+        slot: u8,
+        hero: Option<String>,
+    },
     Refresh,
     SetReportEndpoint(String),
+    SetDevMode(bool),
+    SetHistoryLimitMb(u32),
+    ConfirmDevExit(String),
+    CancelDevExit,
+    SaveDevNote {
+        id: String,
+        match_id: i64,
+        clock: Option<f64>,
+        comment: String,
+    },
+    DeleteDevNote(String),
+    FinishDevNote(String),
     SendReport(ReportDraft),
     SubscribeTeamUpdates,
     SimulateOverlay {

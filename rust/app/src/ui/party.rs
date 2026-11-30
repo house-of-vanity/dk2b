@@ -1,7 +1,7 @@
 use super::{GREEN, MUTED};
-use crate::i18n::{diagnostic, lang, tr};
+use crate::i18n::{diagnostic, lang};
 use crate::icons::Icons;
-use crate::model::{PartyCommand, PartyPeer, PartySnapshot, now_ms};
+use crate::model::{PartyCommand, PartyPeer, PartySnapshot};
 use crate::overlay_tooltip::Hover as _;
 use crate::phosphor::glyph;
 use eframe::egui::{self, Button, Color32, RichText, Ui};
@@ -13,6 +13,12 @@ const CHIP: Color32 = Color32::from_rgb(30, 42, 55);
 #[derive(Default)]
 pub(super) struct PartyUi {
     endpoint_input: String,
+    contact_filter: String,
+    show_games: bool,
+    adding_contact: bool,
+    popup_at_games: bool,
+    list_rows: usize,
+    pending_invisible: Option<(bool, Instant)>,
     nickname_draft: Option<String>,
     copied_at: Option<Instant>,
 }
@@ -79,287 +85,42 @@ fn avatar(
         .circle_filled(center, 2.6, if online { GREEN } else { MUTED });
 }
 
-fn member_chip(
-    ui: &mut Ui,
-    icons: &mut Icons,
-    width: f32,
-    name: &str,
-    hash: Option<&str>,
-    status: &str,
-    online: bool,
-) {
-    let (cell, response) = ui.allocate_exact_size(egui::vec2(width, 24.), egui::Sense::hover());
-    ui.painter().rect_filled(cell, 4, CHIP);
-    let portrait = egui::Rect::from_min_size(cell.min + egui::vec2(1., 1.), egui::vec2(22., 22.));
-    avatar(ui, icons, portrait, hash, name, online);
-    let origin = egui::pos2(portrait.right() + 5., cell.center().y);
-    let color = if online {
-        Color32::from_gray(231)
-    } else {
-        MUTED
-    };
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        name.to_owned(),
-        egui::FontId::proportional(13.),
-        color,
-    );
-    job.wrap = egui::text::TextWrapping {
-        max_width: (cell.right() - origin.x - 4.).max(0.),
-        max_rows: 1,
-        break_anywhere: true,
-        ..Default::default()
-    };
-    let label = ui.painter().layout_job(job);
-    ui.painter()
-        .galley(origin - egui::vec2(0., label.size().y / 2.), label, color);
-    let title = format!("{name} · {status}");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &title));
-    response.hud_hover(title);
-}
+include!("party/network.rs");
 
 impl PartyUi {
-    /// The manager remains in the desktop viewport when the overlay is detached.
-    pub(super) fn footer(
-        &mut self,
-        ctx: &egui::Context,
-        party: &PartySnapshot,
-        icons: &mut Icons,
-    ) -> Option<PartyCommand> {
-        let mut command = None;
-        egui::TopBottomPanel::bottom("party_footer")
-            .frame(
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(8, 2))
-                    .fill(Color32::from_rgb(14, 21, 30)),
-            )
-            .show(ctx, |ui| {
-                let language = lang(ui);
-                let count = party.members.len() + 1;
-                ui.spacing_mut().item_spacing = egui::vec2(5., 2.);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{}  {}", glyph("users"), language.text("Party")))
-                            .strong(),
-                    );
-                    ui.weak(format!("{count}/5"));
-                    let width =
-                        ((ui.available_width() - 175.) / count as f32 - 6.).clamp(32., 105.);
-                    let local_name = if party.nickname.is_empty() {
-                        language.text("You")
-                    } else {
-                        &party.nickname
-                    };
-                    member_chip(
-                        ui,
-                        icons,
-                        width,
-                        local_name,
-                        party.avatar_hash.as_deref(),
-                        language.text("You"),
-                        !party.endpoint_id.is_empty(),
-                    );
-                    for peer in &party.members {
-                        let status = if peer.online {
-                            language.text("Connected")
-                        } else {
-                            language.text("Reconnecting")
-                        };
-                        member_chip(
-                            ui,
-                            icons,
-                            width,
-                            &peer_name(peer),
-                            peer.avatar_hash.as_deref(),
-                            status,
-                            peer.online,
-                        );
-                        if ui
-                            .push_id(&peer.endpoint_id, |ui| ping_button(ui, peer))
-                            .inner
-                        {
-                            command = Some(PartyCommand::Ping(peer.endpoint_id.clone()));
-                        }
-                    }
-                    let add = if !party.incoming.is_empty() {
-                        RichText::new(format!("{} {}", glyph("chat-circle"), party.incoming.len()))
-                            .color(AMBER)
-                    } else if party.error.is_some() {
-                        RichText::new("+ !").color(AMBER)
-                    } else {
-                        RichText::new("+")
-                    };
-                    let open = ui
-                        .add(Button::new(add).min_size(egui::vec2(25., 20.)))
-                        .hud_hover(if party.incoming.is_empty() {
-                            language.text("Contacts and invitations")
-                        } else {
-                            language.text("Incoming invitation")
-                        });
-                    egui::Popup::from_toggle_button_response(&open)
-                        .id(egui::Id::new("party_contacts_popup"))
-                        .align(egui::emath::RectAlign::TOP_START)
-                        .gap(4.)
-                        .width(355.)
-                        .layout(egui::Layout::top_down(egui::Align::Min))
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| self.contacts(ui, party, icons, &mut command));
-                    if party.party_id.is_some() {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button(glyph("sign-out"))
-                                .hud_hover(language.text("Leave party"))
-                                .clicked()
-                            {
-                                command = Some(PartyCommand::Leave);
-                            }
-                        });
-                    }
-                });
-            });
-        command
-    }
-
-    fn contacts(
-        &mut self,
-        ui: &mut Ui,
-        party: &PartySnapshot,
-        icons: &mut Icons,
-        command: &mut Option<PartyCommand>,
-    ) {
-        let language = lang(ui);
-        ui.set_width(355.);
-        ui.spacing_mut().item_spacing.y = 5.;
-        ui.horizontal(|ui| {
-            ui.strong(language.text("Party contacts"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.copy_id(ui, party)
-            });
-        });
-        if let Some(error) = party.error.as_ref() {
-            ui.colored_label(AMBER, diagnostic(language, error));
-        } else if party.endpoint_id.is_empty() {
-            ui.weak(language.text("Connecting to the party network…"));
-        }
-        let network_ready = !party.endpoint_id.is_empty();
-        let can_invite = network_ready && party.members.len() + party.outgoing.len() < 4;
-        ui.horizontal(|ui| {
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.endpoint_input)
-                    .hint_text(language.text("Partner’s Endpoint ID"))
-                    .char_limit(128)
-                    .desired_width(175.),
-            );
-            let id = self.endpoint_input.trim();
-            let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let new_id = !id.is_empty() && id != party.endpoint_id;
-            let invite_available = new_id
-                && can_invite
-                && !party
-                    .outgoing
-                    .iter()
-                    .chain(&party.members)
-                    .any(|p| p.endpoint_id == id);
-            if ui
-                .add_enabled(invite_available, Button::new(language.text("Invite")))
-                .clicked()
-                || (invite_available && entered)
-            {
-                *command = Some(PartyCommand::Invite(id.into()));
-            }
-            let save = new_id
-                && network_ready
-                && !party.contacts.iter().any(|peer| peer.endpoint_id == id);
-            if ui
-                .add_enabled(save, Button::new(language.text("Save")))
-                .clicked()
-            {
-                *command = Some(PartyCommand::AddContact(id.into()));
-            }
-        });
-        if party.contacts.is_empty() && party.incoming.is_empty() && party.outgoing.is_empty() {
-            ui.weak(language.text("No saved partners yet"));
-            return;
-        }
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt("party_contacts_list")
-            .max_height((ui.ctx().content_rect().height() - 150.).clamp(80., 280.))
-            .show(ui, |ui| {
-                for peer in &party.incoming {
-                    peer_row(ui, icons, peer, |ui| {
-                        if ui.small_button(language.text("Decline")).clicked() {
-                            *command = Some(PartyCommand::Decline(peer.endpoint_id.clone()));
-                        }
-                        if ui.small_button(language.text("Accept")).clicked() {
-                            *command = Some(PartyCommand::Accept(peer.endpoint_id.clone()));
-                        }
-                    });
-                }
-                for peer in &party.outgoing {
-                    peer_row(ui, icons, peer, |ui| {
-                        ui.colored_label(AMBER, language.text("Invited"));
-                    });
-                }
-                for peer in &party.contacts {
-                    if party
-                        .incoming
-                        .iter()
-                        .chain(&party.outgoing)
-                        .any(|p| p.endpoint_id == peer.endpoint_id)
-                    {
-                        continue;
-                    }
-                    let member = party
-                        .members
-                        .iter()
-                        .any(|p| p.endpoint_id == peer.endpoint_id);
-                    peer_row(ui, icons, peer, |ui| {
-                        if member {
-                            ui.weak(language.text("In party"));
-                        } else {
-                            if ui
-                                .small_button(glyph("x"))
-                                .hud_hover(language.text("Forget contact"))
-                                .clicked()
-                            {
-                                *command =
-                                    Some(PartyCommand::ForgetContact(peer.endpoint_id.clone()));
-                            }
-                            if ui
-                                .add_enabled(
-                                    can_invite,
-                                    Button::new(language.text("Invite")).small(),
-                                )
-                                .clicked()
-                            {
-                                *command = Some(PartyCommand::Invite(peer.endpoint_id.clone()));
-                            }
-                        }
-                        if ping_button(ui, peer) {
-                            *command = Some(PartyCommand::Ping(peer.endpoint_id.clone()));
-                        }
-                    });
-                }
-            });
-    }
-
-    fn copy_id(&mut self, ui: &mut Ui, party: &PartySnapshot) {
-        let copied = self
-            .copied_at
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
-        let label = if copied {
-            tr(ui, "Copied")
-        } else {
-            tr(ui, "Copy my ID")
-        };
-        if ui
-            .add_enabled(!party.endpoint_id.is_empty(), Button::new(label).small())
-            .hud_hover(&party.endpoint_id)
-            .clicked()
+    pub(super) fn observe_presence(&mut self, invisible: bool, failed: bool) {
+        if self
+            .pending_invisible
+            .is_some_and(|(wanted, _)| wanted == invisible || failed)
         {
-            ui.ctx().copy_text(party.endpoint_id.clone());
-            self.copied_at = Some(Instant::now());
+            self.pending_invisible = None;
         }
+    }
+
+    fn presence(&mut self, ui: &mut Ui, network: &PartySnapshot) -> Option<PartyCommand> {
+        let pending = self
+            .pending_invisible
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(5));
+        let invisible = pending.map_or(network.invisible, |(value, _)| value);
+        let (icon, tint, key) = if invisible {
+            ("eye-slash", MUTED, "Invisible")
+        } else {
+            ("eye", GREEN, "Online")
+        };
+        let label = lang(ui).text(key);
+        let response = ui.add(
+            Button::new(RichText::new(glyph(icon)).size(16.).color(tint))
+                .frame(false)
+                .min_size(egui::vec2(23., 22.)),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, invisible, label)
+        });
+        if response.on_hover_text(label).clicked() {
+            self.pending_invisible = Some((!invisible, Instant::now()));
+            return Some(PartyCommand::SetInvisible(!invisible));
+        }
+        None
     }
 
     pub(super) fn settings(
@@ -420,6 +181,9 @@ impl PartyUi {
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("ID").small().color(MUTED));
+            if let Some(change) = self.presence(ui, party) {
+                command = Some(change);
+            }
             let ready = !party.endpoint_id.is_empty();
             let id = if ready {
                 short_id(&party.endpoint_id)
@@ -427,7 +191,10 @@ impl PartyUi {
                 "—".to_owned()
             };
             if ui
-                .add_enabled(ready, Button::new(RichText::new(id).monospace()))
+                .add_enabled(
+                    ready,
+                    Button::new(RichText::new(id).monospace()).frame(false),
+                )
                 .on_hover_text(format!("{}\n{}", l.text("Copy my ID"), party.endpoint_id))
                 .clicked()
             {
@@ -435,10 +202,10 @@ impl PartyUi {
                 toasts.success("Copied");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let rotate = ui.add_enabled(ready, Button::new(l.text("New ID…")));
+                let rotate = super::desktop::icon_action(ui, "sparkle", l.text("New ID…"), ready);
                 egui::Popup::menu(&rotate).width(244.).show(|ui| {
                     ui.label(l.text(
-                        "Changing ID leaves the party. Share the new ID with your partners.",
+                        "Changing ID disconnects contacts. Share the new ID with your contacts.",
                     ));
                     ui.horizontal(|ui| {
                         if ui.button(l.text("Generate new ID")).clicked() {
@@ -454,110 +221,4 @@ impl PartyUi {
         });
         command
     }
-}
-
-fn ping_button(ui: &mut Ui, peer: &PartyPeer) -> bool {
-    let mut button = Button::new(glyph("target")).small();
-    let language = lang(ui);
-    let mut hint = language.text("Ping this agent").to_owned();
-    let mut pending = false;
-    if let Some(probe) = &peer.probe {
-        match (
-            &probe.error,
-            probe.completed_at,
-            &probe.version,
-            probe.rtt_ms,
-        ) {
-            (Some(error), _, _, _) => {
-                button = Button::new(RichText::new("!").color(AMBER)).small();
-                hint = format!(
-                    "{} · {}",
-                    language.text("No reply"),
-                    diagnostic(language, error)
-                );
-            }
-            (None, Some(at), Some(version), Some(rtt)) => {
-                hint = format!(
-                    "{} · dk2b {version} · {rtt} {}",
-                    language.text("Last reply"),
-                    language.text("ms")
-                );
-                let elapsed = now_ms().saturating_sub(at);
-                if (0..2500).contains(&elapsed) {
-                    button = Button::new(RichText::new(glyph("check")).color(Color32::BLACK))
-                        .fill(GREEN)
-                        .small();
-                    ui.ctx()
-                        .request_repaint_after(Duration::from_millis((2500 - elapsed) as u64));
-                }
-            }
-            (None, None, _, _) => {
-                pending = true;
-                button = Button::new(glyph("hourglass")).small();
-                hint = language.text("Waiting for reply…").into();
-            }
-            _ => {}
-        }
-    }
-    let response = ui.add_enabled(!pending, button.min_size(egui::vec2(24., 20.)));
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            !pending,
-            format!("{} {}", language.text("Ping"), peer_name(peer)),
-        )
-    });
-    if ui.ctx().viewport_id() == egui::ViewportId::ROOT
-        && peer.probe.is_some()
-        && response.contains_pointer()
-    {
-        // Keep the result visible when the pointer stays on the button after
-        // clicking. Ordinary egui hover tips wait for a new pointer movement.
-        egui::Tooltip::for_widget(&response).show(|ui| ui.label(hint));
-    } else {
-        response.clone().hud_hover(hint);
-    }
-    response.clicked()
-}
-
-fn peer_row(ui: &mut Ui, icons: &mut Icons, peer: &PartyPeer, actions: impl FnOnce(&mut Ui)) {
-    let language = lang(ui);
-    ui.push_id(&peer.endpoint_id, |ui| {
-        ui.horizontal(|ui| {
-            let name = peer_name(peer);
-            let (portrait, response) =
-                ui.allocate_exact_size(egui::vec2(28., 28.), egui::Sense::hover());
-            avatar(
-                ui,
-                icons,
-                portrait,
-                peer.avatar_hash.as_deref(),
-                &name,
-                peer.online,
-            );
-            let status = if peer.online {
-                language.text("Connected")
-            } else {
-                language.text("Offline")
-            };
-            response.hud_hover(status);
-            let width = (ui.available_width() - 163.).max(30.);
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, 28.),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 0.;
-                    ui.add(egui::Label::new(name).truncate())
-                        .hud_hover(&peer.endpoint_id);
-                    ui.label(RichText::new(status).size(10.).color(if peer.online {
-                        GREEN
-                    } else {
-                        MUTED
-                    }));
-                },
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
-        });
-    });
 }

@@ -1,8 +1,10 @@
-//! Native desktop and external overlay. Neither window touches the game process.
+//! Native desktop with external-window and Vulkan paint-bridge overlay backends.
 mod desktop;
 mod hotkeys;
 mod party;
 mod settings;
+mod vulkan;
+mod dev;
 mod timeline;
 mod toasts;
 mod tray;
@@ -15,10 +17,11 @@ macro_rules! localized_format {
 }
 
 mod archive_overlay;
-mod mini_overlay;
+pub(crate) use archive_overlay::viewport_id as archive_viewport_id;
+mod overlay_views;
 mod pause_review;
 mod reports;
-use crate::history_row::{clock_label, hero_name};
+use crate::history_row::clock_label;
 use crate::model::{
     AiConfig, ClientCommand, MatchDetail, MatchSelection, ReviewCursor, UiSnapshot,
 };
@@ -31,6 +34,9 @@ use std::time::{Duration, Instant};
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct OverlayPrefs {
+    mode: crate::vulkan_overlay::Mode,
+    vulkan_position: [f32; 2],
+    enabled: bool,
     shop_expanded: bool,
     opacity: f32,
     position: [f32; 2],
@@ -40,6 +46,9 @@ struct OverlayPrefs {
 impl Default for OverlayPrefs {
     fn default() -> Self {
         Self {
+            mode: Default::default(),
+            vulkan_position: [30., 70.],
+            enabled: false,
             shop_expanded: true,
             opacity: 0.78,
             position: [30.0, 70.0],
@@ -127,6 +136,8 @@ struct BuddyApp {
     visual_proof: bool,
     test_preview: bool,
     native_opacity: crate::native_overlay::Opacity,
+    vulkan: vulkan::State,
+    dev_note: dev::Editor,
 }
 
 pub fn run(
@@ -273,7 +284,7 @@ impl BuddyApp {
             tab: Tab::Live,
             party_ui: Default::default(),
             pending_language: None,
-            overlay: visual_proof,
+            overlay: visual_proof || prefs.enabled,
             game_focus: Default::default(),
             overlay_viewport: None,
             interactive: false,
@@ -295,6 +306,7 @@ impl BuddyApp {
             tray,
             menu_events,
             exit_requested,
+            vulkan: vulkan::State::new(config.clone()).restore(prefs.mode, !visual_proof && !test_preview),
             icons: crate::icons::Icons::new(config),
             chat_text: crate::chat_text::ChatText::new(directory.join("knowledge")),
             saved_prefs: prefs.clone(),
@@ -309,6 +321,7 @@ impl BuddyApp {
             visual_proof,
             test_preview,
             native_opacity: Default::default(),
+            dev_note: Default::default(),
         }
     }
 
@@ -325,19 +338,14 @@ impl BuddyApp {
         if let Some(snapshot) = batch.snapshot {
             self.report_updates(&snapshot, ctx);
             self.settings_ui.observe_save(&snapshot);
+            self.party_ui.observe_presence(snapshot.party.invisible, snapshot.error.is_some());
             if snapshot.ai_settings_saved {
                 self.toasts.success("AI settings saved");
             }
             if self.settings_ui.name_saved(&snapshot.party.nickname) {
                 self.toasts.success("Nickname saved");
             }
-            if let (Some(window), Some(run)) = (&mut self.archive_overlay, &snapshot.replay_run) {
-                window.receive(run);
-            }
             if snapshot.health.db_path.is_empty() && snapshot.error.is_some() {
-                if let (Some(window), Some(error)) = (&mut self.archive_overlay, &snapshot.error) {
-                    window.interrupted(error);
-                }
                 if let Some(error) = snapshot.error {
                     self.toasts.error(error);
                 }
@@ -442,6 +450,7 @@ impl BuddyApp {
     }
 
     fn native_events(&mut self, ctx: &egui::Context) {
+        let before_shortcut = (self.overlay, self.interactive);
         if let Some(global) = &mut self.hotkeys {
             global.dispatch(&mut self.overlay, &mut self.interactive);
         }
@@ -451,6 +460,7 @@ impl BuddyApp {
             &mut self.overlay,
             &mut self.interactive,
         );
+        if before_shortcut != (self.overlay, self.interactive) { self.vulkan.last_shortcut = Instant::now(); }
         while let Ok(event) = self.menu_events.try_recv() {
             if let Some(tray) = &self.tray {
                 if event.id == tray.show {
@@ -480,9 +490,10 @@ impl BuddyApp {
         &mut self,
         ui: &mut egui::Ui,
         match_id: Option<i64>,
-        compact: bool,
+        desktop_expanded: Option<bool>,
         review: Option<&MatchDetail>,
-    ) {
+    ) -> bool {
+        let compact = desktop_expanded.is_none();
         let snapshot = self.snapshot.clone();
         let mut jobs = snapshot
             .as_ref()
@@ -521,6 +532,7 @@ impl BuddyApp {
         if compact && jobs.len() > 1 {
             jobs.drain(..jobs.len() - 1);
         }
+        let mut toggle = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(crate::phosphor::glyph("chat-circle")).color(GREEN));
             ui.strong(tr(ui, if compact { "AI" } else { "Assistant" }));
@@ -537,6 +549,12 @@ impl BuddyApp {
                 .size(11.0)
                 .color(MUTED),
             );
+            if let Some(expanded) = desktop_expanded {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (icon, label) = if expanded { ("arrows-in", "Collapse chat") } else { ("arrows-out", "Expand chat") };
+                    toggle = desktop::icon_action(ui, icon, tr(ui, label), true).clicked();
+                });
+            }
         });
         let pinned_composer = if !compact {
             let mut footer = ui.new_child(
@@ -545,7 +563,7 @@ impl BuddyApp {
                     .max_rect(ui.available_rect_before_wrap())
                     .layout(egui::Layout::bottom_up(egui::Align::Min)),
             );
-            self.chat_composer(&mut footer, match_id, cursor, can_send, ai_enabled);
+            self.chat_composer(&mut footer, match_id, cursor, can_send, ai_enabled, Some(desktop_composer_id(match_id, review.is_some())));
             Some(footer.min_rect())
         } else {
             None
@@ -628,7 +646,7 @@ impl BuddyApp {
                             request_id: job.id.clone(),
                         });
                     }
-                    if !compact
+                    if !compact && self.dev_mode()
                         && let Some(trace) = job.tool_trace.as_array().filter(|t| !t.is_empty())
                     {
                         egui::CollapsingHeader::new(localized_format!(
@@ -678,9 +696,10 @@ impl BuddyApp {
             ui.advance_cursor_after_rect(footer);
         } else {
             if !compact || self.interactive {
-                self.chat_composer(ui, match_id, cursor, can_send, ai_enabled);
+                self.chat_composer(ui, match_id, cursor, can_send, ai_enabled, None);
             }
         }
+        toggle
     }
 
     fn pending_question(&mut self, ui: &mut egui::Ui, match_id: Option<i64>) {
@@ -720,15 +739,17 @@ impl BuddyApp {
         cursor: Option<ReviewCursor>,
         can_send: bool,
         ai_enabled: bool,
+        id: Option<egui::Id>,
     ) {
         ui.horizontal(|ui| {
             let hint = tr(ui, "Ask about this match…");
-            let response = ui.add_enabled(
-                can_send,
-                egui::TextEdit::singleline(&mut self.question)
-                    .hint_text(hint)
-                    .desired_width((ui.available_width() - 40.0).max(80.0)),
-            );
+            let mut edit = egui::TextEdit::singleline(&mut self.question)
+                .hint_text(hint)
+                .desired_width((ui.available_width() - 40.0).max(80.0));
+            if let Some(id) = id {
+                edit = edit.id(id);
+            }
+            let response = ui.add_enabled(can_send, edit);
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui
                 .add_enabled(
@@ -767,13 +788,62 @@ impl BuddyApp {
         }
     }
 
+    fn review_actions(&mut self, ui: &mut egui::Ui, detail: &MatchDetail) {
+        let l = lang(ui);
+        if self.dev_mode()
+            && desktop::icon_action(ui, "database", l.text("Raw snapshot"), true).clicked()
+        {
+            self.raw_snapshot_open = true;
+        }
+        let supported = self.selected_cursor_ready(detail)
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.protocol_version >= crate::model::PROTOCOL_VERSION);
+        self.report_button(ui, detail, supported);
+        if !detail.teammates.is_empty() {
+            let team = desktop::icon_action(ui, "users", l.text("Teammates"), true);
+            egui::Popup::from_toggle_button_response(&team)
+                .width(350.)
+                .layout(egui::Layout::top_down(egui::Align::Min))
+                .show(|ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(220.)
+                        .show(ui, |ui| {
+                            crate::overlay_dashboard::teammates(
+                                ui,
+                                &detail.teammates,
+                                &detail.latest,
+                                detail.requested_clock.or(detail.clock),
+                                &mut self.icons,
+                                &self.chat_text,
+                            );
+                        });
+                });
+        }
+        self.recorded_item_advice(ui, detail);
+        if desktop::icon_action(
+            ui,
+            "game-controller",
+            l.text("Open replay overlay"),
+            supported,
+        )
+        .clicked()
+        {
+            self.open_archive_overlay(ui.ctx(), detail);
+        }
+    }
+
     fn review_timeline(&mut self, ui: &mut egui::Ui, detail: &MatchDetail) {
-        let target = self.review_target.get_or_insert(MatchSelection {
+        let mut target = self.review_target.unwrap_or(MatchSelection {
             id: detail.summary.id,
             clock: detail.requested_clock,
         });
         let before = target.clock;
-        let dragging = timeline(ui, detail, &mut target.clock);
+        let dragging = timeline(ui, detail, &mut target.clock, |ui| {
+            self.review_actions(ui, detail)
+        });
+        self.review_target = Some(target);
         self.seek_pending |= before != target.clock;
         if self.seek_pending
             && (!dragging || self.last_seek.elapsed() >= Duration::from_millis(150))
@@ -817,18 +887,12 @@ impl BuddyApp {
             self.history_detail(ui, &snapshot);
             return;
         }
-        let height = ui.available_height();
-        let sidebar = 288.0_f32.min(ui.available_width() * 0.32);
-        let layout = egui::Layout::top_down(egui::Align::Min);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(egui::vec2(sidebar, height), layout, |ui| {
-                ui.set_width(sidebar);
+        desktop::match_columns(ui, |ui, sidebar| {
+            if sidebar {
                 self.match_list(ui, &snapshot);
-            });
-            ui.separator();
-            ui.allocate_ui_with_layout(ui.available_size(), layout, |ui| {
+            } else {
                 self.history_detail(ui, &snapshot);
-            });
+            }
         });
     }
 
@@ -898,6 +962,7 @@ impl BuddyApp {
                 matches.len(),
                 |ui, range| {
                     for game in &matches[range] {
+                        let top=ui.next_widget_position();
                         if crate::history_row::show(
                             ui,
                             game,
@@ -915,56 +980,24 @@ impl BuddyApp {
                             self.browsing_matches = false;
                             self.send(target.command());
                         }
+                        if let Some(status)=snapshot.report_uploads.get(&game.id) {
+                            let rect=egui::Rect::from_min_size(top,egui::vec2(14.,14.));
+                            ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,if status=="sent" {"✓"} else if status=="failed" {"!"} else {"↑"},egui::FontId::proportional(10.),if status=="sent" {GREEN} else {MUTED});
+                            ui.interact(rect,ui.id().with(("upload",game.id)),egui::Sense::hover()).on_hover_text(tr(ui,if status=="sent" {"Report delivered"} else if status=="failed" {"Report delivery failed"} else {"Sending"}));
+                        }
                     }
                 },
             );
     }
 
-    fn review_match(&mut self, ui: &mut egui::Ui, detail: &MatchDetail) {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.horizontal(|ui| {
-            let recording = ui.strong(localized_format!(ui, "Match #{0}", detail.summary.id));
-            if !detail.summary.dota_match_id.starts_with("local:") {
-                recording.on_hover_text(localized_format!(
-                    ui,
-                    "Dota match ID: {0}",
-                    detail.summary.dota_match_id
-                ));
-            }
-            ui.weak(localized_format!(ui, "{0} packets", detail.summary.packets));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button(crate::phosphor::glyph("database"))
-                    .on_hover_text(tr(ui, "Raw snapshot"))
-                    .clicked()
-                {
-                    self.raw_snapshot_open = true;
-                }
-                let supported = self.selected_cursor_ready(detail)
-                    && self.snapshot.as_ref().is_some_and(|snapshot| {
-                        snapshot.protocol_version >= crate::model::PROTOCOL_VERSION
-                    });
-                self.report_button(ui, detail, supported);
-                if ui
-                    .add_enabled(
-                        supported,
-                        egui::Button::new(tr(ui, "Archive overlay")).small(),
-                    )
-                    .clicked()
-                {
-                    self.open_archive_overlay(ui.ctx(), detail);
-                }
-            });
-        });
-        self.review_timeline(ui, detail);
+    fn recorded_item_advice(&mut self, ui: &mut egui::Ui, detail: &MatchDetail) {
+        let l = lang(ui);
         ui.push_id(("recorded_ai_recommendations", detail.summary.id), |ui| {
-            let l = lang(ui);
-            let open = ui.small_button(l.text("Recorded picks"));
-            // Keep the timeline, snapshot and composer in place at the minimum
-            // window size. The recorded purchase list can be longer than the
-            // available history pane, so it belongs in an anchored surface.
+            let open = desktop::text_action(ui, "coins", l.text("Item advice"), true)
+                .on_hover_text(l.text("AI item suggestions saved at this moment"));
             egui::Popup::from_toggle_button_response(&open)
-                .width(ui.available_width().clamp(240.0, 440.0))
+                .width(320.0)
+                .layout(egui::Layout::top_down(egui::Align::Min))
                 .show(|ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("recorded_ai_purchases")
@@ -990,27 +1023,63 @@ impl BuddyApp {
                                     );
                                 }
                                 if plan.purchases.is_empty() {
-                                    ui.weak(l.text("No recorded picks"));
+                                    ui.weak(l.text("No item suggestions saved at this moment"));
                                 }
                             } else {
-                                ui.weak(l.text("No recorded picks"));
+                                ui.weak(l.text("No item suggestions saved at this moment"));
                             }
                         });
                 });
         });
-        ui.separator();
-        crate::hud::packet(ui, &detail.latest, None, &mut self.icons, &self.chat_text);
-        crate::overlay_dashboard::teammates(
-            ui,
-            &detail.teammates,
-            detail.requested_clock.or(detail.clock),
-            &mut self.icons,
-            &self.chat_text,
-        );
-        ui.separator();
-        self.chat_panel(ui, Some(detail.summary.id), false, Some(detail));
+    }
 
-        if self.raw_snapshot_open {
+    fn review_match(&mut self, ui: &mut egui::Ui, detail: &MatchDetail) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let id = detail.summary.id;
+        let motion = desktop::ChatReveal::read(ui, id, true);
+        let focus = motion.progress(ui);
+        let l = lang(ui);
+        self.review_timeline(ui, detail);
+        let hero = desktop::surface()
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                crate::hud::packet(
+                    ui,
+                    &detail.latest,
+                    None,
+                    &mut self.icons,
+                    &self.chat_text,
+                    focus,
+                );
+            })
+            .response
+            .rect;
+        let mut context = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("recording_info")
+                .max_rect(ui.available_rect_before_wrap()),
+        );
+        let info = desktop::surface()
+            .show(&mut context, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (outcome, color) = crate::history_row::outcome(&detail.summary, false, l);
+                    ui.colored_label(color, outcome);
+                    ui.separator();
+                    ui.small(crate::history_row::mode_label(&detail.summary, l));
+                    if let Some(clock) = detail.summary.last_game_clock {
+                        ui.monospace(clock_label(clock));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.weak(localized_format!(ui, "{0} packets", detail.summary.packets));
+                    });
+                });
+            })
+            .response
+            .rect;
+        self.match_discussion(ui, id, Some(detail), motion, hero, info.height());
+
+        if self.raw_snapshot_open && self.dev_mode() {
             egui::Window::new(tr(ui, "Raw snapshot"))
                 .id(egui::Id::new("raw_snapshot_inspector"))
                 .open(&mut self.raw_snapshot_open)
@@ -1065,6 +1134,9 @@ impl BuddyApp {
     ) -> egui::Response {
         ui.scope(|ui| {
             ui.style_mut().drag_value_text_style = egui::TextStyle::Button;
+            ui.style_mut().explanation_tooltips = false;
+            let fill = ui.visuals().extreme_bg_color;
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = fill;
             ui.add_sized(
                 [68., 22.],
                 egui::DragValue::new(value)
@@ -1078,16 +1150,8 @@ impl BuddyApp {
         .inner
     }
 
-    fn overlay_input_control(&mut self, ui: &mut egui::Ui) {
-        let response = ui.checkbox(&mut self.interactive, tr(ui, "Use mouse in overlay"));
-
-        response.hud_hover(tr(
-            ui,
-            "Turn off to use the mouse in Dota. Alt+I switches between game and overlay.",
-        ));
-    }
-
     fn persist_prefs(&mut self, exiting: bool) {
+        if !self.visual_proof && !self.test_preview { self.prefs.enabled = self.overlay; }
         if let Some(task) = &self.prefs_write {
             if !exiting && !task.is_finished() {
                 return;
@@ -1157,52 +1221,21 @@ impl BuddyApp {
                 ctx.request_repaint();
             }
         }
-        let opacity = crate::native_overlay::paint_opacity(self.prefs.opacity);
+        let vulkan = crate::vulkan_overlay::is_context(ctx);
+        let opacity = if vulkan { 1. } else { crate::native_overlay::paint_opacity(self.prefs.opacity) };
         let content_width = self.prefs.overlay_width(self.overlay_spell_slots)
             - 2.0 * self.prefs.panel_margin()
             - 1.4;
         let id = egui::Id::new("overlay_canvas");
-        let panel = egui::Area::new(id)
-            .fixed_pos(egui::Pos2::ZERO)
-            .movable(false)
-            .sense(egui::Sense::hover())
-            .constrain(false)
-            .show(ctx, |ui| {
-                ui.set_clip_rect(ctx.content_rect());
-                egui::Frame::new()
-                    .fill(crate::hud::tint([12, 19, 28], opacity))
-                    .stroke(egui::Stroke::new(
-                        0.7_f32,
-                        crate::hud::tint([82, 112, 137], opacity),
-                    ))
-                    .corner_radius(crate::native_overlay::CORNER_RADIUS)
-                    .inner_margin(self.prefs.panel_margin())
-                    .show(ui, |ui| {
-                        ui.set_width(content_width);
-                        ui.style_mut().interaction.selectable_labels = false;
-                        let fade = self.pause_review.transition(ui);
-                        ui.set_opacity((2. * fade - 1.).abs());
-                        if fade >= 0.5 {
-                            self.pause_review
-                                .draw(ui, self.interactive, &mut self.icons);
-                        } else if self.prefs.compact {
-                            self.compact_overlay(ui);
-                        } else {
-                            self.overlay_content(ui);
-                        }
-                    })
-                    .response
-                    .rect
-                    .size()
-            });
+        let panel = Self::hud_surface(ctx,id,egui::Pos2::ZERO,content_width,self.prefs.panel_margin(),opacity, |ui| self.render_overlay_view(ui,None));
         // LWA_ALPHA composites the GL backing as well as the panel. Paint under
         // its antialiased corners; the native region supplies the outer silhouette.
         #[cfg(windows)]
-        ctx.layer_painter(egui::LayerId::background()).rect_filled(
+        if !vulkan { ctx.layer_painter(egui::LayerId::background()).rect_filled(
             panel.response.rect,
             0.,
             Color32::from_rgb(12, 19, 28),
-        );
+        ); }
         if self.interactive
             && let Some(pos) = ctx.input(|i| {
                 (i.pointer.primary_pressed() && i.pointer.primary_down())
@@ -1221,31 +1254,43 @@ impl BuddyApp {
                     .is_some_and(|r| !r.enabled() && r.sense.interactive())
             });
             if !over_disabled_control {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                if vulkan { ctx.data_mut(|d| d.insert_temp(egui::Id::new("vulkan_drag"), true)); }
+                else { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
             }
         }
+        let bounds_key = egui::Id::new(("hud_bounds", ctx.viewport_id()));
+        ctx.data_mut(|d| d.insert_temp(bounds_key, panel.response.rect));
+        self.dev_note_button(ctx, panel.response.rect);
         panel.inner
     }
 
-    fn overlay_content(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
-
-        if self.overlay_chat {
-            self.chat_panel(ui, self.live_chat_match, true, None);
-        } else {
-            if let Some(command) = crate::overlay_dashboard::show_widget(
-                ui,
-                self.snapshot.as_deref(),
-                &mut self.icons,
-                &self.chat_text,
-                self.interactive,
-                self.prefs.compact,
-                &mut self.prefs.shop_expanded,
-            ) {
-                self.send(command);
-            }
-        }
+    fn hud_surface(ctx:&egui::Context,id:egui::Id,position:egui::Pos2,content_width:f32,margin:f32,opacity:f32,draw:impl FnOnce(&mut egui::Ui))->egui::InnerResponse<egui::Vec2>{
+        egui::Area::new(id)
+            .fixed_pos(position)
+            .movable(false)
+            .sense(egui::Sense::hover())
+            .constrain(false)
+            .show(ctx, |ui| {
+                ui.set_clip_rect(ctx.content_rect());
+                egui::Frame::new()
+                    .fill(crate::hud::tint([12, 19, 28], opacity))
+                    .stroke(egui::Stroke::new(
+                        0.7_f32,
+                        crate::hud::tint([82, 112, 137], opacity),
+                    ))
+                    .corner_radius(crate::native_overlay::CORNER_RADIUS)
+                    .inner_margin(margin)
+                    .show(ui, |ui| {
+                        ui.set_width(content_width);
+                        ui.style_mut().interaction.selectable_labels = false;
+                        draw(ui);
+                    })
+                    .response
+                    .rect
+                    .size()
+            })
     }
+
 }
 
 impl eframe::App for BuddyApp {
@@ -1260,6 +1305,7 @@ impl eframe::App for BuddyApp {
         }
         self.receive(ctx);
         self.native_events(ctx);
+        self.poll_dota_setup();
         if self.last_refresh.elapsed() >= Duration::from_secs(2) {
             self.send(ClientCommand::Refresh);
             self.last_refresh = Instant::now();
@@ -1334,7 +1380,10 @@ impl eframe::App for BuddyApp {
         if self.archive_overlay.is_some() && !self.quitting {
             self.archive_viewport(ctx);
         }
-        let enabled = self.overlay && !self.quitting;
+        let vulkan_mode=self.prefs.mode==crate::vulkan_overlay::Mode::Vulkan && !self.visual_proof && !self.test_preview;
+        let native_controls=vulkan_mode && cfg!(target_os="linux") && self.interactive;
+        self.paint_vulkan_overlay(ctx,vulkan_mode && !native_controls);
+        let enabled=self.overlay && !self.quitting && (!vulkan_mode || native_controls);
         let show_overlay = if self.visual_proof || self.test_preview {
             enabled
         } else {
@@ -1370,6 +1419,9 @@ impl eframe::App for BuddyApp {
                 builder = builder
                     .with_position(self.prefs.position)
                     .with_inner_size(self.overlay_size);
+                if native_controls && let Some(game)=crate::game_focus::game_rect(ctx) {
+                    builder=builder.with_position(game.min+egui::vec2(self.prefs.vulkan_position[0],self.prefs.vulkan_position[1])/ctx.pixels_per_point());
+                }
                 self.overlay_viewport = Some(viewport);
             }
             crate::overlay_scale::configure(ctx, viewport, self.prefs.scale());
@@ -1428,7 +1480,12 @@ impl eframe::App for BuddyApp {
                 self.chat_text.show_active_card(ctx, &mut self.icons);
                 self.toasts.show(ctx);
                 if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
-                    self.prefs.position = [rect.min.x, rect.min.y];
+                    if native_controls {
+                        if let Some(game)=crate::game_focus::game_rect(ctx) {
+                            let position=(rect.min-game.min)*(ctx.pixels_per_point()/self.prefs.scale());
+                            self.prefs.vulkan_position=[position.x,position.y];
+                        }
+                    } else {self.prefs.position=[rect.min.x,rect.min.y];}
                 }
             });
         } else {
@@ -1438,6 +1495,7 @@ impl eframe::App for BuddyApp {
             }
             self.overlay_viewport = None;
             self.native_opacity = Default::default();
+            if !vulkan_mode {self.close_dev_note();}
         }
         if self.prefs_checked.elapsed() > Duration::from_millis(600)
             && !ctx.input(|i| i.pointer.any_down())
@@ -1461,36 +1519,61 @@ impl eframe::App for BuddyApp {
     }
 }
 
-fn timeline(ui: &mut egui::Ui, detail: &MatchDetail, target: &mut Option<f64>) -> bool {
+fn timeline(
+    ui: &mut egui::Ui,
+    detail: &MatchDetail,
+    target: &mut Option<f64>,
+    actions: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let mut position = target.or(detail.clock);
+    let label = ui
+        .horizontal(|ui| {
+            let title = ui.strong(localized_format!(ui, "Match #{0}", detail.summary.id));
+            let title_id = title.id;
+            if !detail.summary.dota_match_id.starts_with("local:") {
+                title.on_hover_text(localized_format!(
+                    ui,
+                    "Dota match ID: {0}",
+                    detail.summary.dota_match_id
+                ));
+            }
+            if let Some([first, last]) = detail.clock_bounds.filter(|[a, b]| a <= b) {
+                let time = position.unwrap_or(last).clamp(first, last);
+                position = Some(time);
+                let hint = match detail.clock {
+                    Some(observed) if time != observed => {
+                        localized_format!(ui, "Showing snapshot {0}", clock_label(observed))
+                    }
+                    Some(_) => tr(ui, "Game clock").to_owned(),
+                    None => tr(ui, "Shown snapshot has no clock").to_owned(),
+                };
+                ui.monospace(clock_label(time)).on_hover_text(hint);
+                if desktop::icon_action(
+                    ui,
+                    "clock-counter-clockwise",
+                    tr(ui, "Latest"),
+                    target.is_some(),
+                )
+                .clicked()
+                {
+                    *target = None;
+                    position = Some(last);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+            title_id
+        })
+        .inner;
     let Some([first, last]) = detail.clock_bounds else {
         ui.weak(tr(ui, "Game clock unavailable in this recording"));
         return false;
     };
-    let mut position = target.or(detail.clock).unwrap_or(last).clamp(first, last);
-    let label = ui
-        .horizontal_wrapped(|ui| {
-            let label = ui.strong(tr(ui, "Game clock")).id;
-            ui.monospace(clock_label(position));
-            if let Some(observed) = detail.clock {
-                if Some(position) != detail.clock {
-                    ui.weak(localized_format!(
-                        ui,
-                        "Showing snapshot {0}",
-                        clock_label(observed)
-                    ));
-                }
-            } else {
-                ui.weak(tr(ui, "Shown snapshot has no clock"));
-            }
-            if target.is_some() && ui.small_button(tr(ui, "Latest")).clicked() {
-                *target = None;
-                position = detail.clock.unwrap_or(last).clamp(first, last);
-            }
-            label
-        })
-        .inner;
+    let position = position.unwrap_or(last);
     if first > last
-        || (first == last && detail.timeline.events.is_empty() && detail.timeline.tavern.is_empty())
+        || (first == last
+            && detail.timeline.events.is_empty()
+            && detail.timeline.tavern.is_empty()
+            && detail.timeline.notes.is_empty())
     {
         return false;
     }
@@ -1499,6 +1582,10 @@ fn timeline(ui: &mut egui::Ui, detail: &MatchDetail, target: &mut Option<f64>) -
         *target = Some(time);
     }
     dragging
+}
+
+fn desktop_composer_id(match_id: Option<i64>, archive: bool) -> egui::Id {
+    egui::Id::new(("match_question", match_id, archive))
 }
 
 fn conversation_area<R>(

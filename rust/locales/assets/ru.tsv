@@ -170,7 +170,7 @@ Daemon already running for this data directory	Агент уже запущен 
 Daemon connection worker stopped	Соединение с агентом остановлено
 Daemon disconnected: {0}	Соединение с агентом прервано: {0}
 Daemon websocket handshake failed	Не удалось установить соединение WebSocket с агентом
-Damage	Damage
+Damage	Урон
 Damage type	Damage type
 Dashboard	Обзор
 Deal more damage to heroes with regular attacks.	Наносить больше урона героям обычными атаками.
@@ -4333,3 +4333,75 @@ Game data is not yet verified for this build. Updates are automatic.	Данны�
 Hide item suggestions	Свернуть рекомендации
 Show item suggestions	Развернуть рекомендации
 No current item suggestions.	Пока нет новых рекомендаций.
+Balance	Баланс
+Survivability	Выживаемость
+Control	Контроль
+Support	Поддержка
+Mobility	Мобильность
+Draft	Пик
+Search heroes	Поиск героев
+No heroes found	Герои не найдены
+Click a slot to choose a hero	Нажмите слот, чтобы выбрать героя
+Invitations	Приглашения
+Deal damage to enemy heroes with attacks or spells.	Наносить урон героям атаками или заклинаниями.
+Dota 2 connection and overlay	Dota 2: соединение и оверлей
+Overlay renderer	Режим оверлея
+Transparent window	Прозрачное окно
+Vulkan integration	Интеграция Vulkan
+Save Dota setup	Сохранить настройки Dota
+Copy launch options	Копировать параметры запуска
+Save installs GSI and updates Steam launch options. Close Steam first if options need changing.	Сохранение устанавливает GSI и обновляет параметры запуска Steam. Если их нужно изменить, сначала закройте Steam.
+Vulkan requires -vulkan and a Dota restart. Alt+D and Alt+I work in both modes.	Для Vulkan нужен параметр -vulkan и перезапуск Dota. Alt+D и Alt+I работают в обоих режимах.
+Vulkan unavailable on this platform	Vulkan недоступен на этой платформе
+Saving Dota setup…	Сохранение настроек Dota…
+Vulkan integration error	Ошибка интеграции Vulkan
+Vulkan layer connected	Слой Vulkan подключён
+Waiting for Dota Vulkan · restart Dota	Ожидание Vulkan · перезапустите Dota
+Dota setup saved. Restart Dota.	Настройки Dota сохранены. Перезапустите Dota.
+Developer mode	Режим разработчика
+Developer settings	Настройки разработчика
+Developer note · click to mark this moment	Заметка разработчика · отметить этот момент
+Developer note	Заметка разработчика
+Comment (optional)	Комментарий (необязательно)
+Cancel note	Отменить заметку
+Done	Готово
+Enable developer mode and configure a report server in Settings.	Включите режим разработчика и настройте сервер отчётов в настройках.
+Network	Сеть
+Network profile	Профиль сети
+Online contacts	Контакты в сети
+Invisible mode	Невидимый режим
+Contacts	Контакты
+Live matches	Матчи в сети
+Contact ID	ID контакта
+Add contact	Добавить
+Search contacts	Поиск контактов
+Request sent	Запрос отправлен
+Contact requests	Запросы в контакты
+Add contacts once; matching games connect automatically.	Добавьте контакты один раз — в общем матче связь установится автоматически.
+In game	В игре
+Online	В сети
+Dota 2	Dota 2
+No visible live matches	Сейчас нет видимых матчей
+Match	Матч
+contacts in game	в игре
+Changing ID disconnects contacts. Share the new ID with your contacts.	Смена ID разрывает связь с контактами. Передайте контактам новый ID.
+Invisible	Невидимый
+No matching contacts	Контакты не найдены
+GB	ГБ
+History limit	Лимит истории
+Return to 1 GB?	Вернуться к лимиту 1 ГБ?
+Oldest matches to delete: {0}	Старых матчей будет удалено: {0}
+Turn off	Выключить
+Drag to adjust, or click the value and enter MB.	Потяните ползунок или нажмите на число и введите МБ.
+Vital stats	Базовые показатели
+Attack	Атака
+Apply setup	Применить
+Open replay overlay	Открыть оверлей записи
+Item advice	Советы по предметам
+AI item suggestions saved at this moment	Рекомендации ИИ по предметам на выбранной отметке
+No item suggestions saved at this moment	На этой отметке нет сохранённых рекомендаций
+Distance: {0} units	Расстояние: {0} ед.
+{0} units · closing	{0} ед. · сближение
+{0} units · moving away	{0} ед. · отдаление
+Expand chat	Развернуть чат
+Collapse chat	Свернуть чат

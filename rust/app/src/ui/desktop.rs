@@ -33,6 +33,44 @@ pub(super) fn primary(text: &str) -> Button<'_> {
     Button::new(RichText::new(text).strong().color(CANVAS)).fill(MINT)
 }
 
+pub(super) fn match_columns(ui: &mut Ui, mut render: impl FnMut(&mut Ui, bool)) {
+    let height = ui.available_height();
+    let sidebar = 288.0_f32.min(ui.available_width() * 0.32);
+    let layout = Layout::top_down(Align::Min);
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(egui::vec2(sidebar, height), layout, |ui| {
+            ui.set_width(sidebar);
+            render(ui, true);
+        });
+        ui.separator();
+        ui.allocate_ui_with_layout(ui.available_size(), layout, |ui| render(ui, false));
+    });
+}
+
+pub(super) fn icon_action(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
+    let symbol = glyph(icon);
+    debug_assert!(!symbol.is_empty(), "missing action icon {icon}");
+    let response = ui.add_enabled(
+        enabled,
+        Button::new(RichText::new(symbol).size(15.))
+            .frame(false)
+            .min_size(egui::vec2(23., 22.)),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    if response.enabled() {
+        response.on_hover_text(label)
+    } else {
+        response.on_disabled_hover_text(label)
+    }
+}
+
+pub(super) fn text_action(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        Button::new(format!("{}  {label}", glyph(icon))).frame(false),
+    )
+}
+
 pub(super) fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> egui::Response {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let text = ui
@@ -72,13 +110,26 @@ pub(super) fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> egui::Respon
 }
 
 #[derive(Clone, Copy, Default)]
-struct ChatReveal {
+pub(super) struct ChatReveal {
     expanded: bool,
     from: f32,
     started: f64,
 }
 
 impl ChatReveal {
+    fn key(ui: &Ui, id: i64, archive: bool) -> egui::Id {
+        ui.id().with(("match_discussion", id, archive))
+    }
+
+    pub(super) fn read(ui: &Ui, id: i64, archive: bool) -> Self {
+        ui.data(|d| d.get_temp(Self::key(ui, id, archive)))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn progress(self, ui: &Ui) -> f32 {
+        self.fraction(ui.input(|i| i.time))
+    }
+
     fn fraction(self, now: f64) -> f32 {
         let duration = if self.expanded { 0.200 } else { 0.100 };
         let t = ((now - self.started) / duration).clamp(0., 1.) as f32;
@@ -186,53 +237,86 @@ impl BuddyApp {
             }
             return;
         };
+        if ui.available_width() >= 940. {
+            match_columns(ui, |ui, sidebar| {
+                if sidebar {
+                    surface().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        crate::overlay_dashboard::team_overview(
+                            ui,
+                            &s,
+                            raw,
+                            &mut self.icons,
+                            &self.chat_text,
+                            None,
+                        );
+                    });
+                } else {
+                    self.live_detail(ui, &s, raw, id, false);
+                }
+            });
+        } else {
+            self.live_detail(ui, &s, raw, id, true);
+        }
+    }
+
+    fn live_detail(
+        &mut self,
+        ui: &mut Ui,
+        s: &UiSnapshot,
+        raw: &serde_json::Value,
+        id: i64,
+        team_popup: bool,
+    ) {
+        let motion = ChatReveal::read(ui, id, false);
+        let fraction = motion.progress(ui);
         let hero = surface()
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(glyph("timer")).color(MUTED));
                     ui.monospace(crate::hud::game_clock(raw));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let open = ui.button(format!("{}  {}", glyph("users"), tr(ui, "Team")));
-                        egui::Popup::from_toggle_button_response(&open)
-                            .width(340.)
-                            .show(|ui| {
-                                crate::overlay_dashboard::team_overview(
-                                    ui,
-                                    &s,
-                                    raw,
-                                    &mut self.icons,
-                                    &self.chat_text,
-                                    None,
-                                );
-                            });
-                    });
+                    if team_popup {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let open = ui.button(format!("{}  {}", glyph("users"), tr(ui, "Team")));
+                            egui::Popup::from_toggle_button_response(&open)
+                                .width(340.)
+                                .show(|ui| {
+                                    crate::overlay_dashboard::team_overview(
+                                        ui,
+                                        s,
+                                        raw,
+                                        &mut self.icons,
+                                        &self.chat_text,
+                                        None,
+                                    );
+                                });
+                        });
+                    }
                 });
-                crate::hud::packet(ui, raw, Some(&s.health), &mut self.icons, &self.chat_text);
+                crate::hud::packet(
+                    ui,
+                    raw,
+                    Some(&s.health),
+                    &mut self.icons,
+                    &self.chat_text,
+                    fraction,
+                );
             })
             .response
             .rect;
 
-        let key = ui.id().with(("live_chat_reveal", id));
-        let now = ui.input(|i| i.time);
-        let mut motion = ui
-            .data(|d| d.get_temp::<ChatReveal>(key))
-            .unwrap_or_default();
-        let fraction = motion.fraction(now);
-        let width = ui.available_width();
+        let area = ui.available_rect_before_wrap();
         let grid = crate::overlay_dashboard::desktop_shop::Grid::new(ui);
         let shop_height = grid.height();
-        let visible_height = shop_height * (1. - fraction);
-        let (visible, _) =
-            ui.allocate_exact_size(egui::vec2(width, visible_height), egui::Sense::hover());
-        if visible_height > 0. {
-            let full = egui::Rect::from_min_size(visible.min, egui::vec2(width, shop_height));
+        {
+            let full = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), shop_height));
             let mut shop = ui.new_child(egui::UiBuilder::new().id_salt("shop").max_rect(full));
-            shop.shrink_clip_rect(visible);
+            shop.shrink_clip_rect(area);
             if let Some(cmd) = crate::overlay_dashboard::desktop_shop::show(
                 &mut shop,
                 &grid,
-                &s,
+                s,
                 raw,
                 &mut self.icons,
                 &self.chat_text,
@@ -241,29 +325,74 @@ impl BuddyApp {
                 self.send(cmd);
             }
         }
-        let chat = ui.available_rect_before_wrap();
-        // Observe the click without capturing it: input focus, send, entity cards,
-        // and the team popup still receive their normal events.
-        if ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Primary)) {
-            let expand = if ui.rect_contains_pointer(hero) {
-                false
-            } else if ui.rect_contains_pointer(chat) {
-                true
-            } else {
-                motion.expanded
-            };
-            if motion.expanded != expand {
-                motion = ChatReveal {
-                    expanded: expand,
-                    from: fraction,
-                    started: now,
-                };
-                ui.data_mut(|d| d.insert_temp(key, motion));
+        self.match_discussion(ui, id, None, motion, hero, shop_height);
+    }
+
+    pub(super) fn match_discussion(
+        &mut self,
+        ui: &mut Ui,
+        id: i64,
+        review: Option<&MatchDetail>,
+        motion: ChatReveal,
+        hero: egui::Rect,
+        background_height: f32,
+    ) {
+        let pane = ui.available_rect_before_wrap();
+        let fraction = motion.progress(ui);
+        let inset = pane.width() * 0.06;
+        let mut chat = pane.shrink2(egui::vec2(inset, 0.));
+        let offset =
+            (background_height + ui.spacing().item_spacing.y).min((pane.height() - 68.).max(0.));
+        chat.min.y += offset * (1. - fraction);
+        let mut body = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("discussion", id, review.is_some()))
+                .max_rect(chat)
+                .sense(egui::Sense::click()),
+        );
+        body.shrink_clip_rect(chat);
+        let toggle = surface()
+            .inner_margin(5)
+            .show(&mut body, |ui| {
+                ui.set_min_size(ui.available_size());
+                self.chat_panel(ui, Some(id), Some(motion.expanded), review)
+            })
+            .inner;
+        let composer = desktop_composer_id(Some(id), review.is_some());
+        let keyboard_focus = ui
+            .ctx()
+            .read_response(composer)
+            .is_some_and(|r| r.gained_focus());
+        let mut expanded = motion.expanded;
+        if !egui::Popup::is_any_open(ui.ctx()) {
+            if toggle {
+                expanded = !motion.expanded;
+            } else if ui.input(|i| i.pointer.primary_clicked()) {
+                if ui.rect_contains_pointer(chat) {
+                    expanded = true;
+                } else if ui.rect_contains_pointer(hero) || ui.rect_contains_pointer(pane) {
+                    expanded = false;
+                }
+            } else if keyboard_focus {
+                expanded = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                expanded = false;
+                ui.memory_mut(|m| m.surrender_focus(composer));
             }
         }
-        if fraction != if motion.expanded { 1. } else { 0. } {
+        if expanded != motion.expanded {
+            let next = ChatReveal {
+                expanded,
+                from: fraction,
+                started: ui.input(|i| i.time),
+            };
+            let key = ChatReveal::key(ui, id, review.is_some());
+            ui.data_mut(|d| d.insert_temp(key, next));
+        }
+        if fraction != if expanded { 1. } else { 0. } {
             ui.ctx().request_repaint();
         }
-        self.chat_panel(ui, Some(id), false, None);
+        ui.advance_cursor_after_rect(pane);
     }
 }

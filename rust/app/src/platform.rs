@@ -1,6 +1,8 @@
 //! Steam discovery and GSI setup. This module never starts or modifies the game process.
 use anyhow::{Context, Result, bail};
 use std::{env, fs, io::Write, path::PathBuf};
+mod steam_launch;
+pub use steam_launch::configure_dota_launch;
 
 const CONFIG_NAME: &str = "gamestate_integration_doka2_buddy.cfg";
 const CONFIG_MARKER: &str = "Doka2 Buddy Integration";

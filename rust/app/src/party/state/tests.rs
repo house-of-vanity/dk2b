@@ -8,6 +8,47 @@ fn book(seed: u8) -> Book {
         format!("Player {seed}"),
     )
 }
+
+#[test]
+fn contact_requests_do_not_create_groups_or_limit_contacts_to_five() {
+    let mut a = book(40);
+    for seed in 41..48 {
+        let mut b = book(seed);
+        a.command(PartyCommand::RequestContact(b.id.clone()), 1000)
+            .unwrap();
+        converge(&mut a, &mut b, 1000);
+        assert!(
+            b.snapshot(|_| true, &Default::default(), &Default::default())
+                .incoming
+                .iter()
+                .any(|p| p.endpoint_id == a.id)
+        );
+        b.command(PartyCommand::AcceptContact(a.id.clone()), 1000)
+            .unwrap();
+        converge(&mut a, &mut b, 1000);
+        assert!(a.has_contact(&b.id) && b.has_contact(&a.id));
+        assert!(a.group.is_none() && b.group.is_none());
+        b.command(PartyCommand::SetInvisible(true), 1001).unwrap();
+        converge(&mut a, &mut b, 1001);
+        let snapshot = a.snapshot(|_| true, &Default::default(), &Default::default());
+        assert!(
+            !snapshot
+                .contacts
+                .iter()
+                .find(|p| p.endpoint_id == b.id)
+                .unwrap()
+                .online
+        );
+    }
+    assert_eq!(
+        a.snapshot(|_| true, &Default::default(), &Default::default())
+            .contacts
+            .len(),
+        7
+    );
+    let restored: Book = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+    assert_eq!(restored, a);
+}
 fn poll(a: &mut Book, b: &mut Book, t: i64) {
     let req = a.frame(&b.id, t);
     if b.receive(&a.id, req, t).unwrap() {

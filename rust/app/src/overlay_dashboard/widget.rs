@@ -72,6 +72,32 @@ pub(crate) fn show(
         points,
         egui::Stroke::new(1.2_f32, if response.hovered() { MINT } else { MUTED }),
     ));
+    let purpose = snapshot
+        .overlay_plan
+        .as_ref()
+        .and_then(|plan| {
+            BuildPurpose::SHOP_FOCUSES
+                .iter()
+                .copied()
+                .find(|p| p.key() == plan.selected_intent)
+        })
+        .unwrap_or(BuildPurpose::SelfBuild);
+    if *expanded {
+        let header = Rect::from_min_max(
+            egui::pos2(toggle.right() + 3., toggle.top() - 1.),
+            egui::pos2(ui.max_rect().right() - 2., toggle.bottom() + 1.),
+        );
+        ui.painter()
+            .rect_filled(header, 0., Color32::from_rgb(12, 19, 28));
+        layout::text(
+            ui,
+            header,
+            ui.id().with("direction_heading"),
+            purpose.label(lang(ui)),
+            8.,
+            MINT,
+        );
+    }
     response.hud_hover(tr(
         ui,
         if *expanded {
@@ -113,7 +139,8 @@ pub(crate) fn show(
         shop_ui.disable();
     }
     if fraction > 0.001 {
-        let cell_width = (area.width() - 2.) / 2.;
+        let direction_width = 36.;
+        let cell_width = (area.width() - direction_width - 4.) / 2.;
         if picks.is_empty() && raw.is_some() {
             let message = tr(
                 ui,
@@ -128,7 +155,7 @@ pub(crate) fn show(
             let mut child =
                 shop_ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
                     area.min + egui::vec2(2., 2.),
-                    egui::vec2(area.width() - 4., SHOP_HEIGHT - 4.),
+                    egui::vec2(area.width() - direction_width - 4., SHOP_HEIGHT - 4.),
                 )));
             child.add(egui::Label::new(RichText::new(message).size(9.).color(MUTED)).wrap());
         }
@@ -155,31 +182,97 @@ pub(crate) fn show(
             }
         }
     }
+    let editable = interactive && ui.ctx().viewport_id() != crate::ui::archive_viewport_id();
+    let mut direction_command = None;
+    if *expanded && fraction > 0.99 {
+        let direction_area =
+            Rect::from_min_max(egui::pos2(area.right() - 34., area.top()), area.max);
+        for (index, &purpose) in BuildPurpose::SHOP_FOCUSES.iter().enumerate() {
+            let rect = Rect::from_min_size(
+                direction_area.min + egui::vec2((index % 2) as f32 * 17., (index / 2) as f32 * 14.),
+                egui::vec2(16., 13.),
+            );
+            let response = ui.interact(
+                rect,
+                ui.id().with(("direction", purpose.key())),
+                if editable {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            );
+            let selected = snapshot
+                .overlay_plan
+                .as_ref()
+                .is_some_and(|plan| plan.selected_intent == purpose.key());
+            if selected {
+                ui.painter()
+                    .rect_filled(rect, 2., MINT.gamma_multiply(0.16));
+            }
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                glyph(purpose.icon()),
+                FontId::proportional(11.),
+                if selected || response.hovered() {
+                    MINT
+                } else {
+                    MUTED
+                },
+            );
+            if response.hud_hover(purpose.label(lang(ui))).clicked() {
+                direction_command =
+                    snapshot
+                        .live_match_id
+                        .map(|match_id| ClientCommand::SelectBuildIntent {
+                            match_id,
+                            intent_id: purpose.key().into(),
+                        });
+            }
+        }
+    }
     let (controls, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.), Sense::hover());
     let stack_stats = controls.width() < 80. + BuildPurpose::SHOP_FOCUSES.len() as f32 * 15. + 30.;
     let stats_width = if stack_stats { 41. } else { 80. };
-    let mut command = refresh_icon(
-        ui,
-        Rect::from_min_max(controls.min, controls.max - egui::vec2(11., 0.)),
-        snapshot,
-        interactive && *expanded,
-        busy,
+    let mut command = if *expanded {
+        refresh_icon(
+            ui,
+            Rect::from_min_max(controls.min, controls.max - egui::vec2(11., 0.)),
+            snapshot,
+            editable && *expanded,
+            busy,
+        )
+    } else {
+        None
+    };
+    if !*expanded {
+        command = None;
+    }
+    command = direction_command.or(command);
+    let draft_rect = Rect::from_min_size(
+        controls.right_top() + egui::vec2(-47., 2.),
+        egui::vec2(14., 16.),
     );
-    let rect = Rect::from_min_max(
-        controls.min + egui::vec2(stats_width + 1., 1.),
-        egui::pos2(controls.right() - 30., controls.bottom() - 1.),
+    let draft = ui.interact(
+        draft_rect,
+        ui.id().with("draft_editor"),
+        if editable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
     );
-    let current = plan.map_or(BuildPurpose::SelfBuild.key(), |p| {
-        p.selected_intent.as_str()
-    });
-    if let Some(purpose) = focus_icons(ui, rect, current, interactive && plan.is_some()) {
-        command = snapshot
-            .live_match_id
-            .map(|match_id| ClientCommand::SelectBuildIntent {
-                match_id,
-                intent_id: purpose.key().into(),
-            });
+    ui.painter().text(
+        draft_rect.center(),
+        Align2::CENTER_CENTER,
+        glyph("users"),
+        FontId::proportional(11.),
+        if draft.hovered() { MINT } else { MUTED },
+    );
+    if draft.hud_hover(tr(ui, "Draft")).clicked() {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("draft_picker_request"), draft_rect));
     }
     let footer = controls;
     if fraction > 0.01 {
@@ -274,6 +367,14 @@ pub(crate) fn show(
                     peer.nickname.clone()
                 };
                 row(&name, metric("gpm"), metric("xpm"), peer.stale);
+            }
+            for opponent in &snapshot.party.opponent_stats {
+                row(
+                    &crate::entities::hero_title(opponent.hero.trim_start_matches("npc_dota_hero_")),
+                    layout::number(opponent.gpm.map(|v| v as f64)),
+                    layout::number(opponent.xpm.map(|v| v as f64)),
+                    false,
+                );
             }
             if snapshot.teammates.iter().any(|p| p.stale) {
                 ui.weak(if ru {
@@ -575,11 +676,7 @@ pub(super) fn focus_icons(
             );
         }
         if response
-            .hud_hover(format!(
-                "{}\n{}",
-                purpose.label(language),
-                purpose.description(language)
-            ))
+            .hud_hover(format!("{}", purpose.label(language)))
             .clicked()
         {
             selected = Some(purpose);

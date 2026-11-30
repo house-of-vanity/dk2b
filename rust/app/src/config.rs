@@ -8,6 +8,10 @@ use std::{
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default)]
+    pub dev_mode: bool,
+    #[serde(default = "default_history_mb")]
+    pub history_limit_mb: u32,
     pub port: u16,
     pub token: String,
     pub ai: AiConfig,
@@ -17,12 +21,25 @@ pub struct Config {
     pub report_endpoint: String,
 }
 
+pub const MAX_HISTORY_MB: u32 = 128_000;
+pub const fn default_history_mb() -> u32 {
+    1_000
+}
+
 pub struct ChatSettings {
     pub provider: AiConfig,
     pub language: crate::i18n::Language,
 }
 
 impl Config {
+    pub fn history_mb(&self) -> u32 {
+        if self.dev_mode {
+            self.history_limit_mb
+                .clamp(default_history_mb(), MAX_HISTORY_MB)
+        } else {
+            default_history_mb()
+        }
+    }
     pub fn chat_settings(&self) -> ChatSettings {
         ChatSettings {
             provider: self.ai.clone(),
@@ -34,6 +51,8 @@ impl Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            dev_mode: false,
+            history_limit_mb: default_history_mb(),
             port: 3001,
             token: uuid::Uuid::new_v4().to_string(),
             ai: AiConfig::default(),

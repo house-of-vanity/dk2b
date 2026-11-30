@@ -25,7 +25,8 @@ use windows_sys::Win32::{
             SetThreadDpiAwarenessContext,
         },
         WindowsAndMessaging::{
-            GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            GetClientRect, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+            IsWindowVisible,
         },
     },
 };
@@ -96,7 +97,15 @@ fn classify_window(hwnd: HWND, overlay: HWND, last: &Cell<Option<GameWindow>>) -
         return Foreground::Unknown;
     };
     if pid == std::process::id() {
-        if hwnd == overlay && previous.is_some_and(GameWindow::still_visible) {
+        let mut title = [0u16; 64];
+        // SAFETY: the HWND belongs to this process and title is a writable buffer.
+        let length = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
+        let picker = length > 0
+            && title[..length as usize]
+                .iter()
+                .copied()
+                .eq(super::PICKER_TITLE.encode_utf16());
+        if (hwnd == overlay || picker) && previous.is_some_and(GameWindow::still_visible) {
             last.set(previous);
             return Foreground::Overlay;
         }

@@ -4333,3 +4333,75 @@ Game data is not yet verified for this build. Updates are automatic.	このバ�
 Hide item suggestions	おすすめを閉じる
 Show item suggestions	おすすめを開く
 No current item suggestions.	現在、新しいおすすめはありません。
+Balance	バランス
+Survivability	生存力
+Control	妨害
+Support	サポート
+Mobility	機動力
+Draft	ピック
+Search heroes	ヒーローを検索
+No heroes found	ヒーローが見つかりません
+Click a slot to choose a hero	スロットをクリックして選択
+Invitations	招待
+Deal damage to enemy heroes with attacks or spells.	通常攻撃やスキルで敵ヒーローにダメージを与える。
+Dota 2 connection and overlay	Dota 2：接続とオーバーレイ
+Overlay renderer	描画モード
+Transparent window	透明ウィンドウ
+Vulkan integration	Vulkan 統合
+Save Dota setup	Dota 設定を保存
+Copy launch options	起動オプションをコピー
+Save installs GSI and updates Steam launch options. Close Steam first if options need changing.	保存すると GSI と Steam の起動オプションを設定します。変更が必要な場合は先に Steam を終了してください。
+Vulkan requires -vulkan and a Dota restart. Alt+D and Alt+I work in both modes.	Vulkan には -vulkan と Dota の再起動が必要です。Alt+D と Alt+I は両方のモードで使えます。
+Vulkan unavailable on this platform	この環境では Vulkan を利用できません
+Saving Dota setup…	Dota 設定を保存中…
+Vulkan integration error	Vulkan 統合エラー
+Vulkan layer connected	Vulkan レイヤーに接続済み
+Waiting for Dota Vulkan · restart Dota	Vulkan 待機中 · Dota を再起動
+Dota setup saved. Restart Dota.	Dota 設定を保存しました。Dota を再起動してください。
+Developer mode	開発者モード
+Developer settings	開発者設定
+Developer note · click to mark this moment	開発者メモ · この瞬間を記録
+Developer note	開発者メモ
+Comment (optional)	コメント（任意）
+Cancel note	メモを取り消す
+Done	完了
+Enable developer mode and configure a report server in Settings.	設定で開発者モードを有効にし、レポートサーバーを設定してください。
+Network	ネットワーク
+Network profile	ネットワークプロフィール
+Online contacts	オンラインの連絡先
+Invisible mode	オフライン表示
+Contacts	連絡先
+Live matches	進行中の試合
+Contact ID	連絡先 ID
+Add contact	追加
+Search contacts	連絡先を検索
+Request sent	申請済み
+Contact requests	連絡先の申請
+Add contacts once; matching games connect automatically.	連絡先を追加すると、同じ試合で自動接続します。
+In game	プレイ中
+Online	オンライン
+Dota 2	Dota 2
+No visible live matches	表示できる試合はありません
+Match	試合
+contacts in game	人がプレイ中
+Changing ID disconnects contacts. Share the new ID with your contacts.	ID を変更すると連絡先との接続が切れます。新しい ID を共有してください。
+Invisible	インビジブル
+No matching contacts	一致する連絡先がありません
+GB	GB
+History limit	履歴の上限
+Return to 1 GB?	上限を 1 GB に戻しますか？
+Oldest matches to delete: {0}	削除される古い試合数: {0}
+Turn off	オフにする
+Drag to adjust, or click the value and enter MB.	ドラッグで調整、数値をクリックして MB で入力。
+Vital stats	基礎能力
+Attack	攻撃
+Apply setup	設定を適用
+Open replay overlay	リプレイのオーバーレイを開く
+Item advice	アイテム提案
+AI item suggestions saved at this moment	この時点で記録されたAIのアイテム提案
+No item suggestions saved at this moment	この時点で記録されたアイテム提案はありません
+Distance: {0} units	距離: {0} ユニット
+{0} units · closing	{0} ユニット · 接近中
+{0} units · moving away	{0} ユニット · 離れています
+Expand chat	チャットを広げる
+Collapse chat	チャットを折りたたむ

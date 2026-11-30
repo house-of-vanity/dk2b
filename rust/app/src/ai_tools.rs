@@ -65,9 +65,9 @@ pub fn compact(raw: &Value) -> Value {
     }
     json!({"dk2b_game_version":raw["dk2b_game_version"],"map":select("map",&["matchid","clock_time","game_state","radiant_score","dire_score","win_team","paused","daytime","customgamename"]),
         "hero":select("hero",&["name","level","alive","health","max_health","mana","max_mana","respawn_seconds","buyback_cost","buyback_cooldown","stunned","silenced","hexed","smoked","aghanims_scepter","aghanims_shard"]),
-        "player":select("player",&["team_name","kills","deaths","assists","last_hits","denies","gold","gpm","xpm","net_worth"]),
+        "player":select("player",&["team_name","player_slot","kills","deaths","assists","last_hits","denies","gold","gpm","xpm","net_worth"]),
         "items":raw.get("items"),"owned_shop_items":raw["items"].as_object().map(|_| crate::purchase_progress::owned_items(raw).collect::<Vec<_>>()),
-        "abilities":raw.get("abilities"),"draft":raw.get("draft"),"buildings":raw.get("buildings"),"visible_heroes":seen,
+        "abilities":raw.get("abilities"),"draft":raw.get("draft"),"player_slot_roster":raw.get("dk2b_draft"),"buildings":raw.get("buildings"),"visible_heroes":seen,
         "limits":"Only observed GSI data. Missing enemy items, heroes, roles, events and gaps are unknown; do not invent them."})
 }
 
@@ -137,7 +137,7 @@ pub(crate) fn teammate_facts(
 #[test]
 fn teammate_prompt_differentiates_selected_casts_observed_ultimate_and_missing_data() {
     use crate::team_state::{TeamFrame, TeamMember};
-    let mut member = TeamMember { endpoint_id:"peer".into(), nickname:"One".into(), stale:false,
+    let mut member = TeamMember { proximity_trend: None, endpoint_id:"peer".into(), nickname:"One".into(), stale:false,
         frame:TeamFrame::from_gsi(&json!({"map":{"matchid":"123","clock_time":30},
             "player":{"steamid":"222","team_name":"radiant"}, "hero":{"name":"npc_dota_hero_enigma"},
             "abilities":{"ability3":{"name":"enigma_black_hole","ultimate":true,"level":1,"cooldown":22}}})).unwrap() };

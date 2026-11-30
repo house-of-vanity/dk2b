@@ -34,7 +34,8 @@ struct Card {
 
 pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &Entity) {
     ui.set_width(ui.available_width().clamp(160.0, 280.0));
-    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+    ui.spacing_mut().item_spacing = egui::vec2(3.0, 1.0);
+    ui.spacing_mut().interact_size.y = 12.;
     let definition = catalog.definition(entity);
     let title = definition
         .and_then(|d| d.get("dname").or_else(|| d.get("localized_name")))
@@ -44,11 +45,17 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
             "heroes" => crate::entities::hero_title(&entity.name),
             _ => human(&entity.name),
         });
+    if entity.kind == "heroes"
+        && let Some(d) = definition
+    {
+        hero_card(ui, icons, entity, &title, d);
+        return;
+    }
     ui.horizontal(|ui| {
         if let Some(texture) = icons.get(ui.ctx(), &entity.kind, &entity.name) {
-            ui.image((texture.id(), egui::vec2(32.0, 32.0)));
+            ui.image((texture.id(), egui::vec2(24.0, 24.0)));
         }
-        ui.add(egui::Label::new(RichText::new(&title).strong().size(16.0)).wrap());
+        ui.add(egui::Label::new(RichText::new(&title).strong().size(10.0)).wrap());
     });
     let Some(d) = definition else {
         ui.label(RichText::new(tr(ui, "No cached data")).color(MUTED));
@@ -59,14 +66,14 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
     if let Some(cost) = card.cost {
         values.push(format!("{} {cost}", icon("coins")));
     }
-    if !card.mana.is_empty() {
+    if !card.mana.is_empty() && !zero_stat(&card.mana) {
         values.push(format!("{} {}", icon("drop"), card.mana));
     }
-    if !card.cooldown.is_empty() {
+    if !card.cooldown.is_empty() && !zero_stat(&card.cooldown) {
         values.push(format!("{} {}", icon("timer"), card.cooldown));
     }
     if !values.is_empty() {
-        ui.add(egui::Label::new(RichText::new(values.join(" · ")).size(12.0)).wrap());
+        ui.add(egui::Label::new(RichText::new(values.join(" · ")).size(10.0)).wrap());
     }
     let mut flags: Vec<_> = card.flags.iter().collect();
     flags.sort_by_key(|flag| flag_order(flag.title));
@@ -75,18 +82,161 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
             paint_flag(ui, flag);
         }
     });
-    for stat in &card.stats {
+    for stat in card.stats.iter().filter(|stat| !zero_stat(&stat.value)) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(icon(stat.glyph)).color(MUTED));
             ui.add(
                 egui::Label::new(
-                    RichText::new(format!("{}: {}", stat.label, stat.value)).size(12.0),
+                    RichText::new(format!("{}: {}", stat.label, stat.value)).size(10.0),
                 )
                 .wrap(),
             );
         });
     }
 }
+
+fn hero_card(ui: &mut egui::Ui, icons: &mut Icons, entity: &Entity, title: &str, d: &Value) {
+    let l = lang(ui);
+    let width = if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+        (ui.ctx().content_rect().width() - 20.).clamp(170., 304.)
+    } else {
+        ui.available_width()
+    };
+    ui.set_width(width);
+    ui.spacing_mut().item_spacing = egui::vec2(5., 3.);
+    ui.horizontal(|ui| {
+        if let Some(texture) = icons.get(ui.ctx(), "heroes", &entity.name) {
+            ui.add(
+                egui::Image::new(&texture)
+                    .fit_to_exact_size(egui::vec2(54., 34.))
+                    .corner_radius(3),
+            );
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.;
+            ui.label(RichText::new(title).strong().size(15.));
+            let primary = match d["primary_attr"].as_str() {
+                Some("str") => "Strength",
+                Some("agi") => "Agility",
+                Some("int") => "Intelligence",
+                Some("all") => "Universal",
+                _ => "",
+            };
+            let tags: Vec<_> = [primary, d["attack_type"].as_str().unwrap_or("")]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| terms::translate(l, s))
+                .collect();
+            ui.label(RichText::new(tags.join("  ·  ")).small().color(MUTED));
+        });
+    });
+    ui.separator();
+    ui.columns(3, |columns| {
+        for (column, (key, gain, label, glyph, tint)) in columns.iter_mut().zip([
+            (
+                "base_str",
+                "str_gain",
+                "Strength",
+                "heart",
+                Color32::from_rgb(237, 144, 137),
+            ),
+            ("base_agi", "agi_gain", "Agility", "wind", GREEN),
+            ("base_int", "int_gain", "Intelligence", "brain", BLUE),
+        ]) {
+            column.spacing_mut().item_spacing.y = 0.;
+            column.add(
+                egui::Label::new(
+                    RichText::new(terms::translate(l, label))
+                        .size(10.)
+                        .color(MUTED),
+                )
+                .truncate(),
+            );
+            let base = value(&d[key]);
+            column.label(
+                RichText::new(format!(
+                    "{} {}",
+                    icon(glyph),
+                    if base.is_empty() { "—" } else { &base }
+                ))
+                .size(15.)
+                .strong()
+                .color(tint),
+            );
+            let growth = value(&d[gain]);
+            if !growth.is_empty() {
+                column.small(format!("+{growth}/{}", l.text("lvl")));
+            }
+        }
+    });
+    ui.separator();
+    let groups = [
+        (
+            "Vital stats",
+            &[
+                ("Base health", "base_health"),
+                ("Base mana", "base_mana"),
+                ("Base armor", "base_armor"),
+                ("Move speed", "move_speed"),
+            ][..],
+        ),
+        (
+            "Attack",
+            &[
+                ("Attack range", "attack_range"),
+                ("Base attack time", "attack_rate"),
+                ("Projectile speed", "projectile_speed"),
+            ][..],
+        ),
+    ];
+    let group = |ui: &mut egui::Ui, heading: &str, fields: &[(&str, &str)]| {
+        ui.label(
+            RichText::new(l.text(heading))
+                .size(11.)
+                .strong()
+                .color(GREEN),
+        );
+        for &(label, key) in fields {
+            let stat = value(&d[key]);
+            if stat.is_empty() {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                let translated = terms::translate(l, label);
+                let label_width = (ui.available_width() - 32.).max(30.);
+                ui.add_sized(
+                    [label_width, 15.],
+                    egui::Label::new(RichText::new(translated).size(10.).color(MUTED))
+                        .halign(egui::Align::Min)
+                        .truncate(),
+                )
+                .on_hover_text(translated);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(stat).size(11.));
+                });
+            });
+        }
+    };
+    if width >= 250. {
+        ui.columns(2, |columns| {
+            for (col, (title, fields)) in columns.iter_mut().zip(groups) {
+                group(col, title, fields);
+            }
+        });
+    } else {
+        for (title, fields) in groups {
+            group(ui, title, fields);
+        }
+    }
+}
+fn zero_stat(value: &str) -> bool {
+    let parts: Vec<_> = value
+        .split('/')
+        .map(|s| s.trim().trim_end_matches('%'))
+        .collect();
+    !parts.is_empty() && parts.iter().all(|part| part.parse::<f64>() == Ok(0.))
+}
+
 fn flag_order(title: &str) -> u8 {
     match title {
         "Primary attribute" | "Activation" => 0,
@@ -98,7 +248,7 @@ fn flag_order(title: &str) -> u8 {
     }
 }
 fn paint_flag(ui: &mut egui::Ui, flag: &Flag) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
     if flag.value == "Unknown" || flag.value.is_empty() {
         return response;
     }
@@ -106,7 +256,7 @@ fn paint_flag(ui: &mut egui::Ui, flag: &Flag) -> egui::Response {
         .rect_filled(rect, 3.0, flag.color.gamma_multiply(0.12));
     let galley = ui.painter().layout_no_wrap(
         icon(flag.glyph).into(),
-        egui::FontId::proportional(16.0),
+        egui::FontId::proportional(12.0),
         flag.color,
     );
     // Center the visible ink, not the font's varying ascent/descent boxes.

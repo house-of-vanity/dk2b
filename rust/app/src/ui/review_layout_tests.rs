@@ -11,7 +11,7 @@ const REQUESTED: f64 = 762.0;
 mod compact_overlay_tests;
 
 /// Uses the desktop layout and a real chat with an archived cursor, without native windows.
-fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
+pub(super) fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let summary = MatchSummary {
         id: MATCH,
@@ -59,6 +59,7 @@ fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
         error: None,
     };
     let snapshot = UiSnapshot {
+        dev_mode: true,
         protocol_version: crate::model::PROTOCOL_VERSION,
         overlay_ai_enabled: true,
         ai_requests: vec![job],
@@ -127,6 +128,8 @@ fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
         visual_proof: false,
         test_preview: false,
         native_opacity: Default::default(),
+        dev_note: Default::default(),
+        vulkan: vulkan::State::new(crate::config::Config { port: 0, ..Default::default() }),
     };
     (app, commands, directory)
 }
@@ -221,7 +224,7 @@ fn frame_at(
 }
 
 #[test]
-fn live_chat_replaces_all_four_picks_and_keeps_the_hero_and_composer_anchored() {
+fn live_chat_grows_over_the_shop_with_visible_margins_and_an_anchored_composer() {
     use crate::model::{OverlayPlan, PurchaseOption};
     for size in [egui::vec2(640., 480.), egui::vec2(1200., 760.)] {
         let (mut app, _commands, _dir) = archived_app();
@@ -247,7 +250,7 @@ fn live_chat_replaces_all_four_picks_and_keeps_the_hero_and_composer_anchored() 
         draw(&mut app, 0., vec![]);
         let base = draw(&mut app, 0.01, vec![]);
         let piece = |labels: &[Label], name: &str| visible(labels, name, size).rect;
-        let hero = piece(&base, "Sniper");
+        assert!(piece(&base, "Sniper").bottom() < piece(&base, "Assistant").top());
         let composer = piece(&base, "Ask about this match…");
         let initial = piece(&base, "Assistant").top();
         let picks = ["Blink", "Black King Bar", "Refresher", "Force Staff"];
@@ -276,10 +279,11 @@ fn live_chat_replaces_all_four_picks_and_keeps_the_hero_and_composer_anchored() 
             initial > piece(&mid, "Assistant").top() && piece(&mid, "Assistant").top() > expanded
         );
         assert!(initial - expanded > 100.);
-        assert!(!open.iter().any(|l| picks.contains(&l.text.as_str())));
-        assert_eq!(piece(&open, "Sniper"), hero);
+        assert!(piece(&open, "Sniper").center().y < expanded);
+        assert!(composer.left() > size.x * 0.05);
+        assert!(piece(&open, "Assistant").left() > size.x * 0.05);
         assert_eq!(piece(&open, "Ask about this match…"), composer);
-        press(&mut app, hero.center(), 2.);
+        press(&mut app, piece(&open, "Sniper").center(), 2.);
         let mid = draw(&mut app, 2.06, vec![]);
         assert!(
             expanded < piece(&mid, "Assistant").top() && piece(&mid, "Assistant").top() < initial
@@ -443,7 +447,16 @@ fn visible<'a>(labels: &'a [Label], name: &str, size: Vec2) -> &'a Label {
                     .expand(1.0)
                     .contains_rect(label.rect)
         })
-        .unwrap_or_else(|| panic!("{name:?} missing or clipped at {size:?}"))
+        .unwrap_or_else(|| {
+            panic!(
+                "{name:?} missing or clipped at {size:?}, found {:?}",
+                labels
+                    .iter()
+                    .filter(|l| l.text == name)
+                    .map(|l| (l.rect, l.clip))
+                    .collect::<Vec<_>>()
+            )
+        })
 }
 
 fn click(ctx: &egui::Context, app: &mut BuddyApp, size: Vec2, at: Pos2) {
@@ -485,6 +498,61 @@ struct OverlayLayout {
 
 fn events_empty(input: &egui::RawInput) -> bool {
     input.events.is_empty()
+}
+
+#[test]
+fn developer_badge_and_note_popup_preserve_overlay_geometry_and_cancel_the_mark() {
+    for vulkan in [false,true] {
+        let (mut app,commands,_dir)=archived_app();
+        app.interactive=true;
+        app.prefs.scale_percent=[100,100];
+        let s=std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+        s.live_match_id=Some(MATCH);
+        s.live=Some(s.selected.as_ref().unwrap().latest.clone());
+        s.dev_mode=false;
+        let ctx=egui::Context::default();
+        ctx.data_mut(|d|d.insert_temp(egui::Id::new("vulkan_backend"),vulkan));
+        let size=egui::vec2(480.,600.);
+        let before=overlay_layout(&ctx,&mut app,size,vec![]);
+        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).dev_mode=true;
+        let marked=overlay_layout(&ctx,&mut app,size,vec![]);
+        assert_eq!(before.height,marked.height);
+        for label in &before.labels {
+            assert!(marked.labels.iter().any(|l|l.text==label.text && l.rect==label.rect),"Dev mode moved {}",label.text);
+        }
+        let beta=visible(&marked.labels,"β",size).rect.center();
+        for pressed in [true,false] { overlay_layout(&ctx,&mut app,size,vec![egui::Event::PointerMoved(beta),egui::Event::PointerButton{pos:beta,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]); }
+        let pending=commands.try_iter().find_map(|cmd|if let ClientCommand::SaveDevNote{id,match_id,clock,comment}=cmd {Some((id,match_id,clock,comment))}else{None}).expect("Click must create a note immediately");
+        assert_eq!(pending.1,MATCH); assert_eq!(pending.2,Some(760.)); assert!(pending.3.is_empty());
+        let popup=overlay_layout(&ctx,&mut app,size,vec![]);
+        assert_eq!(popup.height,marked.height);
+        let cancel=visible(&popup.labels,"Cancel note",size).rect.center();
+        for pressed in [true,false] { overlay_layout(&ctx,&mut app,size,vec![egui::Event::PointerMoved(cancel),egui::Event::PointerButton{pos:cancel,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]); }
+        assert!(commands.try_iter().any(|cmd|matches!(cmd,ClientCommand::DeleteDevNote(id) if id==pending.0)));
+    }
+}
+
+#[test]
+fn developer_controls_expand_together_and_normal_history_hides_diagnostics() {
+    for size in [egui::vec2(640.,480.),egui::vec2(1120.,780.)] {
+        let (mut app,_commands,_dir)=archived_app();
+        app.tab=Tab::Settings;
+        let ctx=egui::Context::default();
+        frame(&ctx,&mut app,size,vec![]);
+        let enabled=frame(&ctx,&mut app,size,vec![]);
+        for key in ["Report server","History limit","Record matches"] { visible(&enabled,key,size); }
+        assert!(!enabled.iter().any(|l|l.text=="Waiting for Dota Vulkan · restart Dota"));
+        let stable=visible(&enabled,"Scale",size).rect;
+        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).dev_mode=false;
+        let mut off=vec![];
+        for _ in 0..24 {off=frame(&ctx,&mut app,size,vec![]);}
+        assert_eq!(visible(&off,"Scale",size).rect,stable);
+        assert!(!off.iter().any(|l|matches!(l.text.as_str(),"Report server"|"Record matches"|"History limit")));
+        app.tab=Tab::History;
+        let normal=frame(&ctx,&mut app,size,vec![]);
+        assert!(normal.iter().any(|l|l.text==crate::phosphor::glyph("game-controller")));
+        assert!(!app.raw_snapshot_open);
+    }
 }
 
 fn overlay_layout(
@@ -570,6 +638,7 @@ fn teammate_cooldown_repaints_without_a_plan_and_archive_uses_its_own_view() {
     let (mut app, _commands, _dir) = archived_app();
     let teammate = |cd: f64| {
         TeamMember {
+        proximity_trend: None,
         endpoint_id:"test-ally".into(),nickname:"Purple".into(),stale:false,
         frame:TeamFrame::from_gsi(&json!({"map":{"matchid":"123","clock_time":760},
             "player":{"steamid":"222","team_name":"radiant"},"hero":{"name":"npc_dota_hero_enigma","alive":true,"mana":600},
@@ -609,13 +678,17 @@ fn teammate_cooldown_repaints_without_a_plan_and_archive_uses_its_own_view() {
     expect_timer(&overlay_frame(&ctx, &mut app, vec![]).0, OVERLAY_SIZE, "30");
     std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).teammates[0].stale = true;
     let stale = overlay_frame(&ctx, &mut app, vec![]).0;
-    assert!(!stale.iter().any(|l| l.text == "Purple"));
+    assert!(stale.iter().any(|l| l.text == "Purple"));
     assert!(!stale.iter().any(|l| l.text == "30"));
     let size = egui::vec2(1200.0, 820.0);
     let ctx = egui::Context::default();
     frame(&ctx, &mut app, size, vec![]);
     let archive = frame(&ctx, &mut app, size, vec![]);
-    expect_timer(&archive, size, "0");
+    let header_y = visible(&archive, crate::phosphor::glyph("database"), size).rect.center().y;
+    let team_icon = archive.iter().find(|l| l.text == crate::phosphor::glyph("users") && (l.rect.center().y-header_y).abs()<4.).unwrap();
+    click(&ctx, &mut app, size, team_icon.rect.center());
+    frame(&ctx, &mut app, size, vec![]);
+    expect_timer(&frame(&ctx, &mut app, size, vec![]), size, "0");
 }
 
 #[test]
@@ -671,125 +744,80 @@ fn overlay_drag_starts_on_dashboard_text_empty_space_and_frame_padding() {
 }
 
 #[test]
-fn compact_party_footer_accepts_invites_and_shows_only_acknowledged_pings() {
-    use crate::model::{PartyCommand, PartyPeer, PartyProbe, now_ms};
-    let (mut app, commands, _directory) = archived_app();
-    let size = egui::vec2(640., 480.);
-    let ctx = egui::Context::default();
-    let peer = PartyPeer {
-        endpoint_id: "peer-b".into(),
-        nickname: "Nova".into(),
-        online: true,
-        ..Default::default()
-    };
-    let p = &mut std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).party;
-    p.endpoint_id = "peer-a".into();
-    p.nickname = "Atlas".into();
-    p.incoming.push(peer.clone());
-    frame(&ctx, &mut app, size, vec![]);
-    let labels = frame(&ctx, &mut app, size, vec![]);
-    let inbox = format!("{} 1", crate::phosphor::glyph("chat-circle"));
-    click(
-        &ctx,
-        &mut app,
-        size,
-        visible(&labels, &inbox, size).rect.center(),
-    );
-    let labels = frame(&ctx, &mut app, size, vec![]);
-    visible(&labels, "Nova", size);
-    click(
-        &ctx,
-        &mut app,
-        size,
-        visible(&labels, "Accept", size).rect.center(),
-    );
-    assert!(commands.try_iter().any(
-        |cmd| matches!(cmd, ClientCommand::Party(PartyCommand::Accept(id)) if id == "peer-b")
-    ));
-    frame(
-        &ctx,
-        &mut app,
-        size,
-        vec![egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }],
-    );
-    let p = &mut std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).party;
-    p.incoming.clear();
-    p.party_id = Some("party-ab".into());
-    p.members.push(peer);
-    frame(&ctx, &mut app, size, vec![]);
-    let labels = frame(&ctx, &mut app, size, vec![]);
-    visible(&labels, "2/5", size);
-    let ping = visible(&labels, crate::phosphor::glyph("target"), size);
-    click(&ctx, &mut app, size, ping.rect.center());
-    assert!(
-        commands.try_iter().any(
-            |cmd| matches!(cmd, ClientCommand::Party(PartyCommand::Ping(id)) if id == "peer-b")
-        )
-    );
-    let now = now_ms();
-    std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
-        .party
-        .members[0]
-        .probe = Some(PartyProbe {
-        requested_at: now,
-        ..Default::default()
-    });
-    let labels = frame(&ctx, &mut app, size, vec![]);
-    visible(&labels, crate::phosphor::glyph("hourglass"), size);
-    std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
-        .party
-        .members[0]
-        .probe = Some(PartyProbe {
-        requested_at: now,
-        completed_at: Some(now),
-        version: Some("0.1.0".into()),
-        rtt_ms: Some(1),
-        error: None,
-    });
-    let labels = frame(&ctx, &mut app, size, vec![]);
-    let ack = visible(&labels, crate::phosphor::glyph("check"), size)
-        .rect
-        .center();
-    ctx.style_mut(|s| {
-        s.interaction.tooltip_delay = 0.;
-        s.interaction.show_tooltips_only_when_still = false;
-    });
-    frame(&ctx, &mut app, size, vec![egui::Event::PointerMoved(ack)]);
-    let labels = frame(&ctx, &mut app, size, vec![]);
-    visible(&labels, "Last reply · dk2b 0.1.0 · 1 ms", size);
+fn compact_network_footer_accepts_contacts_and_hides_invisible_match_members() {
+    use crate::model::{PartyCommand,PartyPeer,NetworkGame};
+    let (mut app,commands,_directory)=archived_app();
+    let size=egui::vec2(640.,480.);let ctx=egui::Context::default();
+    let peer=PartyPeer{endpoint_id:"peer-b".into(),nickname:"Nova".into(),online:true,..Default::default()};
+    let p=&mut std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).party;
+    p.endpoint_id="peer-a".into();p.nickname="Atlas".into();p.incoming.push(peer.clone());
+    frame(&ctx,&mut app,size,vec![]);let page=frame(&ctx,&mut app,size,vec![]);
+    let inbox=format!("{}  Contacts",crate::phosphor::glyph("users"));
+    click(&ctx,&mut app,size,visible(&page,&inbox,size).rect.center());
+    let popup=frame(&ctx,&mut app,size,vec![]);visible(&popup,"Nova",size);
+    click(&ctx,&mut app,size,visible(&popup,crate::phosphor::glyph("check"),size).rect.center());
+    assert!(commands.try_iter().any(|cmd|matches!(cmd,ClientCommand::Party(PartyCommand::AcceptContact(id)) if id=="peer-b")));
+    frame(&ctx,&mut app,size,vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);
+    let p=&mut std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).party;
+    p.incoming.clear();p.contacts.push(peer.clone());p.match_members.push(peer);
+    p.contacts.push(PartyPeer{endpoint_id:"hidden".into(),nickname:"HiddenPlayer".into(),online:false,game:Some(NetworkGame{match_id:"123".into(),hero:"npc_dota_hero_axe".into(),..Default::default()}),..Default::default()});
+    frame(&ctx,&mut app,size,vec![]);let footer=frame(&ctx,&mut app,size,vec![]);
+    visible(&footer,"1/2",size);
+    assert!(!footer.iter().any(|l|l.text.contains("HiddenPlayer")||l.text=="2/5"||l.text=="Leave party"));
+}
 
-    let p = &mut std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).party;
-    for i in 2..=4 {
-        p.members.push(PartyPeer {
-            endpoint_id: format!("peer-{i}"),
-            nickname: format!("Partner-with-a-long-name-{i}"),
-            ..Default::default()
-        });
+#[test]
+fn visibility_changes_before_network_ack_and_keeps_the_control_in_place() {
+    let (mut app, commands, _directory) = archived_app();
+    let ctx = egui::Context::default();
+    let size = egui::vec2(640., 480.);
+    frame(&ctx, &mut app, size, vec![]);
+    let first = frame(&ctx, &mut app, size, vec![]);
+    let count = visible(&first, "0/0", size).rect;
+    let eye = first.iter().find(|r| r.text == crate::phosphor::glyph("eye") && (r.rect.center().y - count.center().y).abs() < 4.).unwrap().rect;
+    click(&ctx, &mut app, size, eye.center());
+    assert!(commands.try_iter().any(|c| matches!(c, ClientCommand::Party(crate::model::PartyCommand::SetInvisible(true)))));
+    let pending = frame(&ctx, &mut app, size, vec![]);
+    let hidden = visible(&pending, crate::phosphor::glyph("eye-slash"), size).rect;
+    assert_eq!(hidden.center(), eye.center());
+    assert_eq!(visible(&first, "0/0", size).rect, visible(&pending, "0/0", size).rect);
+    std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).party.invisible = true;
+    app.party_ui.observe_presence(true, false);
+    let confirmed = frame(&ctx, &mut app, size, vec![]);
+    assert_eq!(visible(&confirmed, crate::phosphor::glyph("eye-slash"), size).rect, hidden);
+}
+
+#[test]
+fn live_network_cards_filter_offline_peers_and_keep_footer_and_card_dimensions_stable() {
+    for size in [egui::vec2(640.,480.),egui::vec2(1120.,780.)] {
+        for language in [Language::English,Language::Russian] {
+            let (mut app,_,_dir)=archived_app();
+            let ctx=egui::Context::default();app.apply_language(&ctx,language);
+            let game=crate::model::NetworkGame{match_id:"123456".into(),hero:"npc_dota_hero_axe".into(),team:"radiant".into(),mode:"All Pick".into(),clock:123,..Default::default()};
+            let network=&mut std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).party;
+            network.endpoint_id="viewer".into();
+            for (name,online) in [("Alpha",true),("Bravo",true),("Invisible",false)] {
+                network.contacts.push(crate::model::PartyPeer{endpoint_id:name.into(),nickname:name.into(),online,game:Some(game.clone()),..Default::default()});
+            }
+            frame(&ctx,&mut app,size,vec![]);
+            let before=frame(&ctx,&mut app,size,vec![]);
+            let games=visible(&before,&format!("{}  {}",crate::phosphor::glyph("game-controller"),language.text("Live matches")),size).rect;
+            click(&ctx,&mut app,size,games.center());
+            let cards=frame(&ctx,&mut app,size,vec![]);
+            visible(&cards,"Alpha",size);visible(&cards,"Bravo",size);
+            visible(&cards,&format!("2 {}",language.text("contacts in game")),size);
+            assert!(!cards.iter().any(|l|l.text.contains("Invisible")));
+            let title=format!("{} #123456",language.text("Match"));
+            let title_rect=visible(&cards,&title,size).rect;
+            let footer_rect=visible(&cards,&format!("{}  {}",crate::phosphor::glyph("users"),language.text("Contacts")),size).rect;
+            let network=&mut std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).party;
+            network.contacts.push(crate::model::PartyPeer{endpoint_id:"charlie".into(),nickname:"Charlie".into(),online:true,game:Some(game),..Default::default()});
+            let updated=frame(&ctx,&mut app,size,vec![]);
+            visible(&updated,&format!("3 {}",language.text("contacts in game")),size);
+            assert_eq!(visible(&updated,&title,size).rect,title_rect);
+            assert_eq!(visible(&updated,&format!("{}  {}",crate::phosphor::glyph("users"),language.text("Contacts")),size).rect,footer_rect);
+        }
     }
-    frame(&ctx, &mut app, size, vec![]);
-    let labels = frame(&ctx, &mut app, size, vec![]);
-    let add = visible(&labels, "+", size);
-    let leave = visible(&labels, crate::phosphor::glyph("sign-out"), size);
-    assert!(visible(&labels, "5/5", size).rect.right() < add.rect.left());
-    assert!(add.rect.right() < leave.rect.left());
-    click(&ctx, &mut app, size, add.rect.center());
-    frame(&ctx, &mut app, size, vec![]);
-    let expanded = frame(&ctx, &mut app, size, vec![]);
-    visible(&expanded, "Partner’s Endpoint ID", size);
-    visible(&expanded, "Copy my ID", size);
-    click(&ctx, &mut app, size, add.rect.center());
-    click(&ctx, &mut app, size, leave.rect.center());
-    assert!(
-        commands
-            .try_iter()
-            .any(|cmd| matches!(cmd, ClientCommand::Party(PartyCommand::Leave)))
-    );
 }
 
 #[test]
@@ -827,7 +855,7 @@ fn language_dropdown_updates_settings_archive_and_chart_without_applying_provide
     let history = frame(&ctx, &mut app, size, vec![]);
     for label in [
         "Sniper",
-        "Время матча",
+        &format!("{}  Советы по предметам", crate::phosphor::glyph("coins")),
         crate::phosphor::glyph("database"),
         "Вопрос об этом матче…",
     ] {
@@ -899,12 +927,11 @@ fn every_registered_locale_switches_at_runtime_without_saving_provider_drafts() 
             "AI coach",
             "Token limit",
             "Save",
-            "Party profile",
-            "New ID…",
+            "Network profile",
+            crate::phosphor::glyph("sparkle"),
             "Scale",
-            "Report server",
+            "Developer mode",
             "Record matches",
-            "Database path",
         ] {
             visible(&page, locale.text(key), size);
         }
@@ -924,14 +951,13 @@ fn settings_reflow_without_clipping_and_keep_cli_drafts_separate() {
         assert!(!page.iter().any(|l| l.text == "Save"));
         for key in [
             "AI coach",
-            "Party profile",
+            "Network profile",
             "Interface",
             "Scale",
-            "Match data",
+            "History limit",
             "Record matches",
-            "Repair GSI",
-            "Database path",
-            "Report server",
+            &format!("{}  Apply setup", crate::phosphor::glyph("floppy-disk")),
+            "Developer mode",
             "Token limit",
             "Thinking",
             "History and reference",
@@ -977,10 +1003,10 @@ fn identity_confirmation_stays_anchored_and_does_not_apply_the_ai_draft() {
             &ctx,
             &mut app,
             size,
-            visible(&closed, "New ID…", size).rect.center(),
+            visible(&closed, crate::phosphor::glyph("sparkle"), size).rect.center(),
         );
         let popup = frame(&ctx, &mut app, size, vec![]);
-        for label in ["New ID…", "Party profile", "Repair GSI", "Save"] {
+        for label in [crate::phosphor::glyph("sparkle"), "Network profile", &format!("{}  Apply setup", crate::phosphor::glyph("floppy-disk")), "Save"] {
             assert_eq!(
                 visible(&closed, label, size).rect,
                 visible(&popup, label, size).rect
@@ -1093,8 +1119,8 @@ fn model_check_and_selection_apply_only_on_save() {
         "Save" | "Saving…" | "Unsaved changes" | "Changes saved"
     )));
     assert_eq!(
-        visible(&acknowledged, "Party profile", size).rect,
-        visible(&edited, "Party profile", size).rect
+        visible(&acknowledged, "Network profile", size).rect,
+        visible(&edited, "Network profile", size).rect
     );
     worker.join().unwrap();
 }
@@ -1178,7 +1204,7 @@ fn archive_snapshot_stays_above_scrollable_chat_and_sends_at_selected_time() {
             );
         }
         let composer = visible(&labels, "Ask about this match…", size);
-        let footer = visible(&labels, "1/5", size);
+        let footer = visible(&labels, "0/0", size);
         assert!(
             composer.rect.bottom() >= footer.rect.top() - 30.
                 && composer.rect.bottom() <= footer.rect.top(),
@@ -1225,6 +1251,105 @@ fn archive_snapshot_stays_above_scrollable_chat_and_sends_at_selected_time() {
 }
 
 #[test]
+fn archive_discussion_keeps_the_rail_sidebar_and_composer_anchored() {
+    for size in [egui::vec2(640., 480.), egui::vec2(1280., 780.)] {
+        let (mut app, commands, _dir) = archived_app();
+        let ctx = egui::Context::default();
+        let draw = |app: &mut BuddyApp, t, events| frame_at(&ctx, app, size, events, Some(t));
+        draw(&mut app, 0., vec![]);
+        let before = draw(&mut app, 0.1, vec![]);
+        let rect = |labels: &[Label], name| visible(labels, name, size).rect;
+        let composer = rect(&before, "Ask about this match…");
+        let detail_left = rect(&before, "Match #15").left();
+        let gutter = (composer.left() - detail_left) / (size.x - detail_left);
+        assert!((0.05..0.10).contains(&gutter));
+        let pos = composer.center();
+        for (time, pressed) in [(1., true), (1.01, false)] {
+            draw(
+                &mut app,
+                time,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        let mid = draw(&mut app, 1.1, vec![]);
+        let open = draw(&mut app, 1.3, vec![]);
+        assert!(rect(&open, "Assistant").top() < rect(&mid, "Assistant").top());
+        assert!(rect(&mid, "Assistant").top() < rect(&before, "Assistant").top());
+        for label in ["Ask about this match…", "0:06", "14:40"] {
+            assert_eq!(rect(&open, label), rect(&before, label));
+        }
+        for label in ["HP", "MP", "3/0/2", "A8 · 2", "N"] {
+            assert!(rect(&open, label).bottom() <= rect(&open, "Assistant").top());
+        }
+        if size.x > 1000. {
+            assert_eq!(rect(&before, "Victory"), rect(&open, "Victory"));
+        }
+        let close = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        draw(&mut app, 1.4, vec![close]);
+        let closed = draw(&mut app, 1.6, vec![]);
+        assert_eq!(rect(&closed, "Assistant"), rect(&before, "Assistant"));
+        assert!(commands.try_recv().is_err());
+    }
+}
+
+#[test]
+fn dota_setup_has_one_explanation_per_hover() {
+    let (mut app, _commands, _dir) = archived_app();
+    app.tab = Tab::Settings;
+    let size = egui::vec2(920., 750.);
+    let ctx = egui::Context::default();
+    ctx.style_mut(|s| {
+        s.interaction.tooltip_delay = 0.;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    frame(&ctx, &mut app, size, vec![]);
+    let page = frame(&ctx, &mut app, size, vec![]);
+    let save = format!("{}  Apply setup", crate::phosphor::glyph("floppy-disk"));
+    for (control, expected) in [
+        (
+            save.as_str(),
+            "Save installs GSI and updates Steam launch options. Close Steam first if options need changing.",
+        ),
+        (
+            "Use mouse in overlay",
+            "Turn off to use the mouse in Dota. Alt+I switches between game and overlay.",
+        ),
+    ] {
+        let pos = visible(&page, control, size).rect.center();
+        frame(&ctx, &mut app, size, vec![egui::Event::PointerMoved(pos)]);
+        let mut hover = Vec::new();
+        for _ in 0..45 {
+            hover = frame(&ctx, &mut app, size, vec![]);
+        }
+        assert_eq!(
+            hover.iter().filter(|l| l.text == expected).count(),
+            1,
+            "{control} at {pos:?}: {:?}",
+            hover
+                .iter()
+                .filter(|l| !page.iter().any(|p| p.text == l.text))
+                .map(|l| &l.text)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(hover.iter().filter(|l| l.text == control).count(), 1);
+    }
+}
+
+#[test]
 fn recorded_purchase_popover_preserves_archive_controls_and_updates_at_the_cursor() {
     use crate::model::{OverlayPlan, PurchaseOption};
     for size in [egui::vec2(640.0, 480.0), egui::vec2(1200.0, 820.0)] {
@@ -1248,7 +1373,8 @@ fn recorded_purchase_popover_preserves_archive_controls_and_updates_at_the_curso
         install_font(&ctx);
         frame(&ctx, &mut app, size, vec![]);
         let baseline = frame(&ctx, &mut app, size, vec![]);
-        let names = ["Recorded picks", "HP", "Assistant", "Ask about this match…"];
+        let advice = format!("{}  Item advice", crate::phosphor::glyph("coins"));
+        let names = [advice.as_str(), "HP", "Assistant", "Ask about this match…"];
         let expected: Vec<_> = names
             .iter()
             .map(|name| visible(&baseline, name, size).rect)
@@ -1468,179 +1594,55 @@ fn replay_frame(ctx: &egui::Context, app: &mut BuddyApp, events: Vec<egui::Event
     frame_labels(ctx.run(input, |ctx| app.archive_panel(ctx)))
 }
 
-fn replay_click(ctx: &egui::Context, app: &mut BuddyApp, label: &str) {
-    let size = egui::vec2(430., 680.);
-    let labels = replay_frame(ctx, app, vec![]);
-    let pos = visible(&labels, label, size).rect.center();
-    for pressed in [true, false] {
-        replay_frame(
-            ctx,
-            app,
-            vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                },
-            ],
-        );
+#[test]
+fn dev_exit_shows_the_count_and_sends_only_the_selected_decision() {
+    for (button, confirm) in [("Cancel", false), ("Turn off", true)] {
+        let (mut app, commands, _dir) = archived_app();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(640., 480.);
+        app.tab = Tab::Settings;
+        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).history_confirmation =
+            Some(("plan-token".into(), 7));
+        frame(&ctx, &mut app, size, vec![]);
+        let prompt = frame(&ctx, &mut app, size, vec![]);
+        visible(&prompt, "Oldest matches to delete: 7", size);
+        assert!(commands.try_recv().is_err());
+        click(&ctx, &mut app, size, visible(&prompt, button, size).rect.center());
+        match commands.try_recv().unwrap() {
+            ClientCommand::ConfirmDevExit(token) if confirm => assert_eq!(token, "plan-token"),
+            ClientCommand::CancelDevExit if !confirm => {},
+            _ => panic!("Unexpected retention decision"),
+        }
+        assert!(app.dev_mode());
     }
 }
 
 #[test]
-fn archive_overlay_refresh_pins_its_cursor_ignores_other_replies_and_preserves_recorded_plan() {
-    use crate::model::{OverlayPlan, PurchaseOption, ReplayRun};
-    let (mut app, commands, _dir) = archived_app();
-    let plan = |reason: &str| OverlayPlan {
-        hero: "sniper".into(),
-        purchases: vec![PurchaseOption {
-            item: "blink".into(),
-            reason: reason.into(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let snap = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
-    snap.overlay_plan = Some(plan("Live plan"));
-    snap.live_match_id = Some(999);
-    let detail = snap.selected.as_mut().unwrap();
-    detail.replay.recorded = Some(plan("Recorded at the first cursor"));
-    let ctx = egui::Context::default();
-    let desktop = egui::vec2(1200., 820.);
-    let size = egui::vec2(430., 680.);
-    frame(&ctx, &mut app, desktop, vec![]);
-    let labels = frame(&ctx, &mut app, desktop, vec![]);
-    click(
-        &ctx,
-        &mut app,
-        desktop,
-        visible(&labels, "Archive overlay", desktop).rect.center(),
-    );
-    assert!(app.archive_overlay.is_some());
-    assert!(
-        commands.try_recv().is_err(),
-        "Opening the recorded view contacted AI"
-    );
-    let first = replay_frame(&ctx, &mut app, vec![]);
-    visible(&first, "Recorded at the first cursor", size);
-    assert!(!first.iter().any(|l| l.text == "Live plan"));
-    let refresh = format!("{} Refresh", crate::phosphor::glyph("arrow-clockwise"));
-
-    app.review_target = Some(MatchSelection {
-        id: MATCH,
-        clock: Some(800.),
-    });
-    replay_click(&ctx, &mut app, &refresh);
-    assert!(
-        commands.try_recv().is_err(),
-        "Refresh consumed the old packet while a seek was in flight"
-    );
-    let snap = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
-    let selected = snap.selected.as_mut().unwrap();
-    selected.packet_id = 45;
-    selected.clock = Some(799.);
-    selected.requested_clock = Some(800.);
-    selected.replay.recorded = Some(plan("Recorded at the second cursor"));
-    let before = replay_frame(&ctx, &mut app, vec![]);
-    visible(&before, "Recorded at the first cursor", size);
-    replay_click(&ctx, &mut app, &refresh);
-    let ClientCommand::SimulateOverlay {
-        match_id,
-        request_id,
-        cursor,
-    } = commands.try_recv().unwrap()
-    else {
-        panic!("Archive sent a live command");
-    };
-    assert_eq!(
-        (match_id, cursor.packet_id, cursor.requested_clock),
-        (MATCH, 45, Some(800.))
-    );
+fn archive_follows_history_and_renders_the_game_widget_without_network_commands(){
+    let (mut app,commands,_dir)=archived_app();
+    let ctx=egui::Context::default();
+    let first=app.snapshot.as_ref().unwrap().selected.as_ref().unwrap().clone();
+    app.open_archive_overlay(&ctx,&first);
+    replay_frame(&ctx,&mut app,vec![]);
+    let labels=replay_frame(&ctx,&mut app,vec![]);
+    assert!(labels.iter().any(|l|l.text.starts_with("GPM ")));
+    assert!(!labels.iter().any(|l|l.text=="Simulation" || l.text.contains("Refresh")));
+    let live=app.snapshot.as_ref().unwrap().live_match_id;
+    let snapshot=std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+    let next=snapshot.selected.as_mut().unwrap();
+    next.packet_id+=10;
+    next.replay.metrics.gpm=Some(637.);
+    next.replay.recorded=Some(crate::model::OverlayPlan{hero:"sniper".into(),..Default::default()});
+    next.replay.simulated=Some(crate::model::OverlayPlan{hero:"unrecorded".into(),..Default::default()});
+    next.summary.id=777;
+    app.review_target=None;
+    let labels=replay_frame(&ctx,&mut app,vec![]);
+    assert!(labels.iter().any(|l|l.text=="GPM 637"));
+    let window=app.archive_overlay.as_ref().unwrap();
+    assert_eq!(window.view.live_match_id,Some(777));
+    assert_eq!(window.view.overlay_plan.as_ref().unwrap().hero,"sniper");
+    assert_eq!(app.snapshot.as_ref().unwrap().live_match_id,live);
     assert!(commands.try_recv().is_err());
-    let mut result = ReplayRun {
-        request_id: "another window".into(),
-        match_id,
-        cursor,
-        pending: false,
-        plan: Some(plan("Recalculated at the second cursor")),
-        error: None,
-    };
-    app.archive_overlay.as_mut().unwrap().receive(&result);
-    let waiting = replay_frame(&ctx, &mut app, vec![]);
-    assert!(!waiting.iter().any(|l| l.text.starts_with("Recalculated")));
-    // A seek in the main window during inference must not replace the frozen inputs.
-    app.review_target.as_mut().unwrap().clock = Some(811.);
-    result.request_id = request_id;
-    app.archive_overlay.as_mut().unwrap().receive(&result);
-    visible(
-        &replay_frame(&ctx, &mut app, vec![]),
-        "Recalculated at the second cursor",
-        size,
-    );
-    replay_click(&ctx, &mut app, "Recorded");
-    visible(
-        &replay_frame(&ctx, &mut app, vec![]),
-        "Recorded at the second cursor",
-        size,
-    );
-    assert_eq!(
-        app.snapshot.as_ref().unwrap().overlay_plan,
-        Some(plan("Live plan"))
-    );
-    assert!(commands.try_recv().is_err());
-}
-
-#[test]
-fn archive_refresh_without_ai_still_updates_rust_metrics_and_failed_simulation_can_retry() {
-    let (mut app, commands, _dir) = archived_app();
-    let ctx = egui::Context::default();
-    let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
-    snapshot.overlay_ai_enabled = false;
-    let first = snapshot.selected.as_ref().unwrap().clone();
-    app.open_archive_overlay(&ctx, &first);
-    let size = egui::vec2(430., 680.);
-    let refresh = format!("{} Refresh", crate::phosphor::glyph("arrow-clockwise"));
-    let next = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
-        .selected
-        .as_mut()
-        .unwrap();
-    next.packet_id += 1;
-    next.replay.farm.gpm = Some(637.);
-    replay_click(&ctx, &mut app, &refresh);
-    let labels = replay_frame(&ctx, &mut app, vec![]);
-    visible(&labels, "637", size);
-    visible(&labels, "AI is off in Settings.", size);
-    assert!(commands.try_recv().is_err());
-    std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).overlay_ai_enabled = true;
-    replay_click(&ctx, &mut app, &refresh);
-    let ClientCommand::SimulateOverlay {
-        request_id,
-        match_id,
-        cursor,
-    } = commands.try_recv().unwrap()
-    else {
-        panic!("Not a simulation")
-    };
-    let failed = crate::model::ReplayRun {
-        request_id: request_id.clone(),
-        match_id,
-        cursor,
-        pending: false,
-        plan: None,
-        error: Some("Provider unavailable".into()),
-    };
-    app.archive_overlay.as_mut().unwrap().receive(&failed);
-    visible(
-        &replay_frame(&ctx, &mut app, vec![]),
-        "Provider unavailable",
-        size,
-    );
-    replay_click(&ctx, &mut app, &refresh);
-    assert!(
-        matches!(commands.try_recv(),Ok(ClientCommand::SimulateOverlay{request_id:id,cursor:retry,..}) if id!=request_id && retry==cursor)
-    );
 }
 
 #[test]
@@ -1652,12 +1654,12 @@ fn archive_actions_fit_both_languages_at_the_minimum_window_width() {
         (
             Language::English,
             crate::phosphor::glyph("database"),
-            "Archive overlay",
+            crate::phosphor::glyph("game-controller"),
         ),
         (
             Language::Russian,
             crate::phosphor::glyph("database"),
-            "Архивный оверлей",
+            crate::phosphor::glyph("game-controller"),
         ),
     ] {
         app.apply_language(&ctx, language);
@@ -1683,7 +1685,7 @@ fn sending_report_from_history_freezes_the_displayed_packet_and_chat_choice() {
             &ctx,
             &mut app,
             size,
-            visible(&initial, "Report", size).rect.center(),
+            visible(&initial, crate::phosphor::glyph("warning-circle"), size).rect.center(),
         );
         frame(&ctx, &mut app, size, vec![]);
         let form = frame(&ctx, &mut app, size, vec![]);

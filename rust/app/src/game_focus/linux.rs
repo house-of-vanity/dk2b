@@ -95,7 +95,9 @@ fn client_rect(
 
 fn identify(own: bool, executable: Option<&OsStr>, class: &[u8], title: &[u8]) -> Foreground {
     if own {
-        return if title == super::OVERLAY_TITLE.as_bytes() {
+        return if (title == super::OVERLAY_TITLE.as_bytes()
+            || title == super::PICKER_TITLE.as_bytes())
+        {
             Foreground::Overlay
         } else {
             Foreground::Other

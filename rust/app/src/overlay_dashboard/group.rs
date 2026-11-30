@@ -2,7 +2,7 @@ use super::*;
 use crate::overlay_tooltip::Hover as _;
 use crate::{
     history_row::{clock_label, hero_name},
-    overlay_metrics::{GroupRange, PlayerMetrics, group_range},
+    overlay_metrics::{GroupRange, PlayerMetrics},
     readiness::death::{self, Buyback},
     readiness::spell_timing::{self, Timer, Timing},
     team_state::TeamMember,
@@ -39,12 +39,13 @@ pub(crate) fn row_width(compact: bool, spells: usize) -> f32 {
 struct Row<'a> {
     id: &'a str,
     nickname: &'a str,
-    avatar: Option<&'a str>,
     raw: &'a Value,
     metrics: PlayerMetrics,
     observed: Option<f64>,
     elapsed: f64,
     range: Option<GroupRange>,
+    distance: Option<f64>,
+    trend: Option<crate::team_state::proximity::Trend>,
     stale: bool,
     timing: Timing<'a>,
 }
@@ -52,8 +53,8 @@ struct Row<'a> {
 impl<'a> Row<'a> {
     fn peer(
         member: &'a TeamMember,
-        avatar: Option<&'a str>,
-        range: Option<GroupRange>,
+        local: &Value,
+        local_age: f64,
         clock: Option<f64>,
         knowledge: &ChatText,
     ) -> Self {
@@ -61,15 +62,26 @@ impl<'a> Row<'a> {
         let metrics: PlayerMetrics =
             serde_json::from_value(raw["metrics"].clone()).unwrap_or_default();
         let age = (clock.unwrap_or(member.frame.clock) - member.frame.clock).max(0.);
+        let stale = member.stale || age * 1000. > crate::team_state::STALE_AFTER_MS as f64;
+        let (range, distance) =
+            if stale || local_age * 1000. > crate::team_state::STALE_AFTER_MS as f64 {
+                (GroupRange::Unknown, None)
+            } else {
+                crate::overlay_metrics::group_location(local, raw)
+            };
         Self {
             id: &member.endpoint_id,
             nickname: &member.nickname,
-            avatar,
             raw,
             observed: Some(member.frame.clock),
             elapsed: age,
-            range,
-            stale: member.stale || age > 25.,
+            range: Some(range),
+            distance: distance
+                .filter(|_| local["hero"]["alive"] == true && raw["hero"]["alive"] == true),
+            trend: member
+                .proximity_trend
+                .filter(|_| age <= 3. && local_age <= 3. && local["map"]["paused"] != true),
+            stale,
             timing: spell_timing::project(raw, knowledge, metrics.mana_regen, age),
             metrics,
         }
@@ -137,12 +149,13 @@ fn rows<'a>(
         } else {
             &snapshot.party.nickname
         },
-        avatar: snapshot.party.avatar_hash.as_deref(),
         raw,
         metrics: snapshot.metrics.clone(),
         observed,
         elapsed: age,
         range: None,
+        distance: None,
+        trend: None,
         stale: age > 25.,
         timing: spell_timing::project(raw, knowledge, snapshot.metrics.mana_regen, age),
     });
@@ -154,21 +167,12 @@ fn rows<'a>(
     peers.sort_by(|a, b| a.endpoint_id.cmp(&b.endpoint_id));
     local
         .into_iter()
-        .chain(peers.into_iter().take(4).map(|member| {
-            let avatar = snapshot
-                .party
-                .members
-                .iter()
-                .chain(&snapshot.party.contacts)
-                .find(|p| p.endpoint_id == member.endpoint_id)
-                .and_then(|p| p.avatar_hash.as_deref());
-            let range = if age > 25. {
-                GroupRange::Unknown
-            } else {
-                group_range(raw, &member.frame.state)
-            };
-            Row::peer(member, avatar, Some(range), clock, knowledge)
-        }))
+        .chain(
+            peers
+                .into_iter()
+                .take(4)
+                .map(|member| Row::peer(member, raw, age, clock, knowledge)),
+        )
         .collect()
 }
 
@@ -180,7 +184,10 @@ pub(super) fn show(
     knowledge: &ChatText,
     cursor: Option<f64>,
 ) {
-    let rows = rows(snapshot, raw, knowledge, cursor, lang(ui), cursor.is_some());
+    if cursor.is_none() {
+        return show_live(ui, snapshot, raw, icons, knowledge, false);
+    }
+    let rows = rows(snapshot, raw, knowledge, cursor, lang(ui), true);
     draw_rows(ui, &rows, icons, knowledge, false);
 }
 
@@ -197,9 +204,16 @@ pub(super) fn show_live(
         snapshot.health.last_received,
         crate::model::now_ms(),
     );
-    let mut rows = rows(snapshot, raw, knowledge, clock, lang(ui), false);
-    if stale && let Some(local) = rows.iter_mut().find(|row| row.range.is_none()) {
-        local.stale = true;
+    let mut rows = rows(snapshot, raw, knowledge, clock, lang(ui), true);
+    if stale {
+        for row in &mut rows {
+            row.distance = None;
+            if row.range.is_none() {
+                row.stale = true;
+            } else {
+                row.range = Some(GroupRange::Unknown);
+            }
+        }
     }
     draw_rows(ui, &rows, icons, knowledge, compact);
 }
@@ -219,13 +233,17 @@ fn live_clock(map: &Value, received_ms: Option<i64>, now_ms: i64) -> (Option<f64
 pub(super) fn show_recorded_peers(
     ui: &mut Ui,
     members: &[TeamMember],
+    local: &Value,
     clock: Option<f64>,
     icons: &mut Icons,
     knowledge: &ChatText,
 ) {
+    let local_age = clock
+        .zip(local["map"]["clock_time"].as_f64())
+        .map_or(0., |(now, observed)| (now - observed).max(0.));
     let rows: Vec<_> = members
         .iter()
-        .map(|member| Row::peer(member, None, None, clock, knowledge))
+        .map(|member| Row::peer(member, local, local_age, clock, knowledge))
         .collect();
     draw_rows(ui, &rows, icons, knowledge, false);
 }
@@ -250,10 +268,7 @@ fn draw_rows(
 }
 
 fn portrait(ui: &Ui, row: &Row<'_>, rect: Rect, dead: bool, icons: &mut Icons) {
-    let texture = row
-        .avatar
-        .and_then(|hash| icons.get(ui.ctx(), "avatars", hash))
-        .or_else(|| icons.get(ui.ctx(), "heroes", row.hero()));
+    let texture = icons.get(ui.ctx(), "heroes", row.hero());
     let p = ui.painter_at(rect);
     if let Some(tex) = texture {
         let [w, h] = tex.size();
@@ -295,25 +310,24 @@ fn player_hint(
     row: &Row<'_>,
     hint: &str,
     color: Color32,
-    compact: bool,
+    _compact: bool,
     icons: &mut Icons,
     knowledge: &ChatText,
 ) {
     let language = lang(ui);
     ui.set_max_width(186.);
+    ui.spacing_mut().item_spacing = egui::vec2(3., 1.);
+    ui.spacing_mut().interact_size.y = 12.;
     let hero = hero_name(row.hero(), knowledge, language);
     ui.add(
         egui::Label::new(RichText::new(format!("{} · {hero}", row.nickname)).strong()).truncate(),
     );
     ui.colored_label(color, hint);
-    if compact {
-        return;
-    }
     if let Some(clock) = row.observed {
         ui.small(clock_label(clock));
     }
     if let Some(range) = row.range {
-        ui.small(match range {
+        ui.small(match if row.stale { GroupRange::Unknown } else { range } {
             GroupRange::SameLane => language.text("Same lane"),
             GroupRange::Nearby => language.text("Nearby"),
             GroupRange::Distant => language.text("Distant"),
@@ -329,14 +343,29 @@ fn player_hint(
             }
         });
         for (field, label, rate) in [
-            ("health", language.text("Health"), row.metrics.hp_regen),
-            ("mana", language.text("Mana"), row.metrics.mana_regen),
+            ("health", glyph("heart"), row.metrics.hp_regen),
+            ("mana", glyph("drop"), row.metrics.mana_regen),
         ] {
             if let Some(n) = row.raw["hero"][field].as_f64() {
-                ui.small(match rate {
-                    Some(r) => format!("{label} · {n:.0} (+{r:.1}/{})", language.text("s")),
-                    None => format!("{label} · {n:.0}"),
-                });
+                let label = match rate {
+                    Some(r) => format!("{label} {n:.0} +{r:.1}/{}", language.text("s")),
+                    None => format!("{label} {n:.0}"),
+                };
+                let maximum = row.raw["hero"][format!("max_{field}")].as_f64();
+                let ratio = maximum
+                    .filter(|m| *m > 0.)
+                    .map_or(0., |m| (n / m).clamp(0., 1.) as f32);
+                ui.add(
+                    egui::ProgressBar::new(ratio)
+                        .desired_width(176.)
+                        .desired_height(12.)
+                        .fill(if field == "health" {
+                            Color32::from_rgb(121, 66, 67)
+                        } else {
+                            Color32::from_rgb(55, 91, 126)
+                        })
+                        .text(label),
+                );
             }
         }
         if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
@@ -549,6 +578,13 @@ fn death_badge(ui: &mut Ui, rect: Rect, id: egui::Id, buyback: Buyback) {
     .hud_hover(tr(ui, hint));
 }
 
+fn proximity_color(units: f64) -> Color32 {
+    let far = (units / crate::overlay_metrics::NEARBY_RADIUS).clamp(0., 1.) as f32;
+    let near = egui::Rgba::from(Color32::from_rgb(92, 224, 153));
+    let distant = egui::Rgba::from(Color32::from_rgb(134, 144, 154));
+    (near * (1. - far) + distant * far).into()
+}
+
 fn draw_row(
     ui: &mut Ui,
     row: &Row<'_>,
@@ -601,6 +637,25 @@ fn draw_row(
         egui::Vec2::splat(AVATAR),
     );
     portrait(ui, row, avatar, death.is_some(), icons);
+    if let Some(units) = row.distance {
+        let stripe = Rect::from_min_size(avatar.min, egui::vec2(3., avatar.height()));
+        painter.rect_filled(stripe.expand(0.5), 1., ICON_DETAIL);
+        painter.rect_filled(stripe, 1., proximity_color(units));
+        ui.interact(avatar, response.id.with("proximity"), Sense::hover())
+            .hud_hover_ui(|ui| {
+                use crate::team_state::proximity::Trend;
+                let (label, ink) = match row.trend {
+                    Some(Trend::Closing) => ("{0} units · closing", MINT),
+                    Some(Trend::Opening) => {
+                        ("{0} units · moving away", Color32::from_rgb(241, 147, 149))
+                    }
+                    None => ("Distance: {0} units", MUTED),
+                };
+                ui.label(
+                    RichText::new(language.format(label, &[format!("{units:.0}")])).color(ink),
+                );
+            });
+    }
     let name_rect = Rect::from_min_size(
         egui::pos2(avatar.right() + GAP, top),
         egui::vec2(name_width, row_height),
@@ -653,7 +708,11 @@ fn draw_row(
         painter.galley(number_pos, number, tint);
     }
     ui.interact(
-        avatar.union(name_rect),
+        if row.distance.is_some() {
+            name_rect
+        } else {
+            avatar.union(name_rect)
+        },
         response.id.with("player"),
         Sense::hover(),
     )
@@ -984,6 +1043,7 @@ mod tests {
             let peer = player(peer_count, false, 20);
             let snapshot = UiSnapshot {
                 teammates: vec![TeamMember {
+                    proximity_trend: None,
                     endpoint_id: "peer".into(),
                     nickname: "Peer".into(),
                     frame: TeamFrame::from_gsi(&peer).unwrap(),
@@ -1346,6 +1406,7 @@ mod tests {
         });
         let mut snapshot = UiSnapshot {
             teammates: vec![TeamMember {
+                proximity_trend: None,
                 endpoint_id: "peer".into(),
                 nickname: "Peer".into(),
                 frame: TeamFrame::from_gsi(&remote).unwrap(),
@@ -1377,7 +1438,7 @@ mod tests {
             );
             let text = text_shapes(&output);
             if disconnected {
-                assert!(text.is_empty());
+                assert!(text.iter().any(|(s, _, _)| s == "Peer" || s == "—"));
                 continue;
             }
             assert!(text.iter().any(|(s, _, _)| s == seconds));
@@ -1421,6 +1482,7 @@ mod tests {
         });
         let mut snapshot = UiSnapshot {
             teammates: vec![TeamMember {
+                proximity_trend: None,
                 endpoint_id: "peer".into(),
                 nickname: "Far".into(),
                 frame,
@@ -1431,7 +1493,7 @@ mod tests {
         for stale in [false, true] {
             snapshot.teammates[0].stale = stale;
             for compact in [false, true] {
-                let text = text_shapes(&render(
+                let output = render(
                     &ctx,
                     &snapshot,
                     &raw,
@@ -1439,13 +1501,19 @@ mod tests {
                     &knowledge,
                     (252., compact),
                     None,
-                ));
+                );
+                let stripes = output.shapes.iter().filter(|s| matches!(&s.shape,
+                    egui::Shape::Rect(r) if r.fill == proximity_color(6000.) && r.rect.width() == 3.
+                )).count();
+                assert_eq!(stripes, usize::from(!stale));
+                let text = text_shapes(&output);
                 let (_, local, _) = text
                     .iter()
                     .find(|(s, _, color)| s == "0" && *color == Color32::WHITE)
                     .expect("Ready local timer");
                 if stale {
-                    assert!(!text.iter().any(|(s, _, _)| s == "30" || s == "Far"));
+                    assert!(!text.iter().any(|(s, _, _)| s == "30"));
+                    assert!(text.iter().any(|(s, _, _)| s == "Far"));
                     continue;
                 }
                 let (_, remote, color) = text

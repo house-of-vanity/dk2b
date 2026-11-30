@@ -181,6 +181,9 @@ impl Store {
 
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
+        if db.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? == 0 {
+            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
+        }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         anyhow::ensure!(
             version <= 2,
@@ -205,6 +208,7 @@ impl Store {
             CREATE INDEX IF NOT EXISTS packets_by_match ON gsi_packets(match_id,id);
             CREATE INDEX IF NOT EXISTS packets_by_clock ON gsi_packets(match_id,game_clock,id);
             CREATE INDEX IF NOT EXISTS matches_by_time ON matches(last_seen DESC);
+            CREATE TABLE IF NOT EXISTS history_watermark(singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL);
             PRAGMA user_version=2;
             UPDATE capture_sessions SET ended_at=(SELECT MAX(received_at) FROM gsi_packets WHERE session_id=capture_sessions.id), close_reason='interrupted' WHERE ended_at IS NULL;")?;
         crate::overlay_coach::initialize(&db)?;
@@ -213,6 +217,7 @@ impl Store {
         crate::tavern::initialize(&db)?;
         crate::team_state::initialize(&db)?;
         crate::replay::initialize(&db)?;
+        crate::dev_notes::initialize(&db)?;
         Ok(Self {
             db,
             run_id: uuid::Uuid::new_v4().to_string(),
@@ -256,7 +261,6 @@ impl Store {
         let hero = text_at(packet, "/hero/name");
         let mode = mode_name(packet);
         let result = result_name(packet);
-        let raw = serde_json::to_string(packet)?;
         let tx = self.db.transaction()?;
         if let Some(old) = legacy_key {
             tx.execute(
@@ -265,8 +269,8 @@ impl Store {
                 params![id, old, account],
             )?;
         }
-        tx.execute("INSERT INTO matches(dota_match_id,account_id,hero,mode,result,first_seen,last_seen,packets)
-            VALUES(?1,?2,?3,?4,?5,?6,?6,1)
+        tx.execute("INSERT INTO matches(id,dota_match_id,account_id,hero,mode,result,first_seen,last_seen,packets)
+            VALUES((SELECT MAX(COALESCE(MAX(id),0), COALESCE((SELECT last_id FROM history_watermark WHERE singleton=1),0)) + 1 FROM matches),?1,?2,?3,?4,?5,?6,?6,1)
             ON CONFLICT(dota_match_id,account_id) DO UPDATE SET
             hero=CASE WHEN excluded.hero<>'' THEN excluded.hero ELSE matches.hero END,
             mode=CASE WHEN excluded.mode NOT LIKE 'Mode unavailable%' THEN excluded.mode ELSE matches.mode END,
@@ -278,6 +282,10 @@ impl Store {
             params![id, account],
             |r| r.get(0),
         )?;
+        let mut enriched = packet.clone();
+        crate::draft::inherit(&tx, match_id, &mut enriched)?;
+        let packet = &enriched;
+        let raw = serde_json::to_string(packet)?;
         // Each run/resume and each transition away/back creates a distinct capture session.
         tx.execute("UPDATE capture_sessions SET ended_at=(SELECT MAX(received_at) FROM gsi_packets WHERE session_id=capture_sessions.id),close_reason='match changed' WHERE ended_at IS NULL AND match_id<>?1", [match_id])?;
         let session: Option<i64> = tx.query_row("SELECT id FROM capture_sessions WHERE match_id=?1 AND run_id=?2 AND ended_at IS NULL", params![match_id,self.run_id], |r| r.get(0)).optional()?;
@@ -365,6 +373,14 @@ impl Store {
                 "SELECT id,game_clock,raw_json FROM gsi_packets WHERE match_id=?1 ORDER BY id DESC LIMIT 1",
                 [id], fields)?,
         };
+        let latest = serde_json::from_str(&raw)?;
+        let teammates = if let Some(t) = requested_clock.or(clock) {
+            let mut members = crate::team_state::history_at(&self.db, id, t)?;
+            crate::team_state::proximity_at(&self.db, id, t, &latest, &mut members)?;
+            members
+        } else {
+            Vec::new()
+        };
         Ok(MatchDetail {
             replay: self.review_cache.borrow_mut().review(
                 &self.db,
@@ -373,13 +389,11 @@ impl Store {
                 clock,
                 requested_clock.or(clock),
             )?,
-            teammates: match requested_clock.or(clock) {
-                Some(t) => crate::team_state::history_at(&self.db, id, t)?,
-                None => Vec::new(),
-            },
+            teammates,
             summary: row,
-            latest: serde_json::from_str(&raw)?,
+            latest,
             timeline: crate::model::ArchiveTimeline {
+                notes: crate::dev_notes::notes(&self.db, id)?,
                 events: crate::kill_events::local_marks(&self.db, id)?,
                 tavern: crate::tavern::intervals(&self.db, id)?,
             },
@@ -406,6 +420,7 @@ impl Store {
 }
 
 use rusqlite::OptionalExtension;
+pub(crate) mod retention;
 
 #[cfg(test)]
 mod tests {

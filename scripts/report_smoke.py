@@ -171,6 +171,8 @@ def exercise(args, root, collector, model):
         with closing(WebSocket(agent.port)) as ws:
             ws.send("party", {"action":"set_nickname", "value":"Smoke Reviewer"})
             wait_ws(ws, lambda m: True if (m.get("party") or {}).get("nickname") == "Smoke Reviewer" else None)
+            ws.send("set_dev_mode", True)
+            wait_ws(ws, lambda m: True if m.get("dev_mode") else None)
             ws.send("set_report_endpoint", server_id)
             wait_ws(ws, lambda m: True if m.get("report_endpoint") == server_id else None)
             ws.send("seek_match", {"match_id": match, "clock_seconds": CLOCK})

@@ -79,6 +79,7 @@ fn hud_and_combo_use_grayscale_blue_and_original_art_as_cast_state_changes() {
                             None,
                             &mut icons,
                             &knowledge,
+                            0.,
                         );
                     }
                 });

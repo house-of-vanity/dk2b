@@ -66,16 +66,56 @@ pub fn show(
     source: egui::Id,
     mut content: impl FnMut(&mut egui::Ui),
 ) -> Option<egui::Rect> {
+    show_card(ctx, anchor, source, false, 196., &mut content)
+}
+
+/// The same native card surface can own search fields and clickable entity grids.
+pub fn interactive(
+    ctx: &egui::Context,
+    anchor: egui::Rect,
+    source: egui::Id,
+    content: impl FnMut(&mut egui::Ui),
+) -> Option<egui::Rect> {
+    show_card(ctx, anchor, source, true, 340., content)
+}
+
+fn show_card(
+    ctx: &egui::Context,
+    anchor: egui::Rect,
+    source: egui::Id,
+    interactive: bool,
+    preferred_width: f32,
+    mut content: impl FnMut(&mut egui::Ui),
+) -> Option<egui::Rect> {
     let window = ctx.input(|i| i.viewport().inner_rect);
-    let id = egui::ViewportId::from_hash_of(("hud_native_tooltip", ctx.viewport_id()));
+    let id = egui::ViewportId::from_hash_of(("hud_native_tooltip", ctx.viewport_id(), interactive));
     if ctx.embed_viewports() || window.is_none() {
+        if interactive {
+            return Some(
+                egui::Area::new(source.with("interactive_card"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(anchor.left_bottom() + egui::vec2(0., 3.))
+                    .show(ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_width(preferred_width);
+                            content(ui);
+                        })
+                    })
+                    .response
+                    .rect,
+            );
+        }
+        let bounds_key = egui::Id::new(("hud_bounds", ctx.viewport_id()));
+        let hover_anchor = ctx
+            .data(|d| d.get_temp::<egui::Rect>(bounds_key))
+            .unwrap_or(anchor);
         // Embedded/backends without native viewport geometry still need a
         // real anchored card, including its hoverable bounds.
         return egui::Tooltip::always_open(
             ctx.clone(),
             egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hud_tooltip")),
             egui::Id::new(("hud_tooltip", id)),
-            anchor,
+            hover_anchor,
         )
         .gap(3.0)
         .show(|ui| content(ui))
@@ -94,7 +134,7 @@ pub fn show(
     } else {
         bounds
     };
-    let width = 196.0_f32.min(bounds.width()).max(12.);
+    let width = preferred_width.min(bounds.width()).max(12.);
     let key = source.with(("tip_size", ctx.viewport_id()));
     let previous = ctx.data(|d| d.get_temp::<egui::Vec2>(key));
     let estimate = previous.unwrap_or(egui::vec2(width, 80.));
@@ -103,14 +143,18 @@ pub fn show(
     let measured = ctx.show_viewport_immediate(
         id,
         egui::ViewportBuilder::default()
-            .with_title("dk2b tooltip")
+            .with_title(if interactive {
+                crate::game_focus::PICKER_TITLE
+            } else {
+                "dk2b tooltip"
+            })
             .with_decorations(false)
             .with_resizable(false)
             .with_transparent(true)
             .with_always_on_top()
-            .with_active(false)
+            .with_active(interactive)
             .with_taskbar(false)
-            .with_mouse_passthrough(true)
+            .with_mouse_passthrough(!interactive)
             .with_position(initial.min)
             .with_inner_size(initial.size())
             .with_visible(previous.is_some()),
@@ -126,7 +170,8 @@ pub fn show(
                         .show(ui, |ui| {
                             ui.set_width(width - 10.);
                             ui.style_mut().override_font_id = Some(egui::FontId::proportional(10.));
-                            ui.spacing_mut().item_spacing = egui::vec2(3., 2.);
+                            ui.spacing_mut().item_spacing = egui::vec2(3., 1.);
+                            ui.spacing_mut().interact_size.y = 14.;
                             for font in ui.style_mut().text_styles.values_mut() {
                                 font.size = 10.;
                             }

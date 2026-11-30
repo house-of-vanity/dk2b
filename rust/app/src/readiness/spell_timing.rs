@@ -25,6 +25,9 @@ pub(crate) fn visible_ability(ability: &Value) -> bool {
         crate::assets::valid("abilities", name)
             && !name.starts_with("special_bonus")
             && !name.starts_with("generic_hidden")
+            // Cosmetic/event actions occupy GSI ability slots but are not hero spells.
+            && !name.starts_with("seasonal_")
+            && !matches!(name, "high_five" | "guild_banner")
             && !matches!(name, "attribute_bonus" | "generic_attributes")
             && !matches!(last, "empty" | "hidden")
     })
@@ -387,6 +390,30 @@ mod tests {
             ]
         );
         assert_eq!(view.timer, expected(13, false));
+    }
+
+    #[test]
+    fn cosmetic_actions_do_not_occupy_slots_or_delay_spell_readiness() {
+        let mut abilities = json!({});
+        for (index, name) in [
+            "seasonal_ti9_banner",
+            "seasonal_ti9_high_five",
+            "high_five",
+            "guild_banner",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            abilities[format!("ability{index}")] = spell(name, 1, 60, 0, false);
+        }
+        abilities["ability4"] = spell("weaver_shukuchi", 1, 0, 0, true);
+        let raw = json!({"hero":{"alive":true,"mana":100},"abilities":abilities});
+        let view = projection(&raw, None, 0.);
+        assert_eq!(
+            view.slots.iter().map(|s| s.name).collect::<Vec<_>>(),
+            ["weaver_shukuchi"]
+        );
+        assert_eq!(view.timer, Timer::Ready);
     }
 
     #[test]

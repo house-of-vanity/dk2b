@@ -142,6 +142,29 @@ pub(super) fn rail(
             seek = Some(chosen.clamp(first, last));
         }
     }
+    for note in &history.notes {
+        let Some(clock) = note.clock.filter(|t| *t >= first && *t <= last) else {
+            continue;
+        };
+        let mark = Rect::from_center_size(pos2(x(clock), rect.center().y), vec2(12., height));
+        let response = ui.interact(mark, ui.id().with(("dev_note", &note.id)), Sense::click());
+        ui.painter().text(
+            mark.center(),
+            Align2::CENTER_CENTER,
+            "β",
+            FontId::proportional(12.),
+            Color32::from_rgb(255, 195, 95),
+        );
+        let response = response.on_hover_text(format!(
+            "{} · {}\n{}",
+            tr(ui, "Developer note"),
+            clock_label(clock),
+            note.comment
+        ));
+        if response.clicked() {
+            seek = Some(clock);
+        }
+    }
     let thumb = Rect::from_center_size(
         pos2(x(seek.unwrap_or(clock)), rect.center().y),
         vec2(5.0, height.min(16.0)),
@@ -271,6 +294,7 @@ mod tests {
     fn paints_only_observed_tavern_intervals_and_keeps_short_spans_visible() {
         let ctx = egui::Context::default();
         let history = ArchiveTimeline {
+            notes: vec![],
             events: vec![],
             tavern: vec![
                 TavernInterval {

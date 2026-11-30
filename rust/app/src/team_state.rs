@@ -1,7 +1,8 @@
 //! The portion of a player's GSI that can be shared with agents in the same match.
 //! Absence is meaningful: a missing slot, ability or health value must not become zero.
 mod archive;
-pub use archive::{history_at, history_known_at, initialize, record, record_stale};
+pub mod proximity;
+pub use archive::{history_at, history_known_at, initialize, proximity_at, record, record_stale};
 
 // GSI sends a heartbeat every ten seconds. Two missed heartbeats plus jitter
 // are enough to treat an ally's last observed cooldown as historical.
@@ -21,6 +22,8 @@ pub struct TeamFrame {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TeamMember {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proximity_trend: Option<proximity::Trend>,
     pub endpoint_id: String,
     pub nickname: String,
     pub frame: TeamFrame,
@@ -60,6 +63,7 @@ const HERO_BOOL: &[&str] = &[
     "aghanims_shard",
 ];
 const PLAYER_NUM: &[&str] = &[
+    "player_slot",
     "kills",
     "deaths",
     "assists",

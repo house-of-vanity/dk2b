@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    model::{ReportDraft, ReportStatus},
-    phosphor::glyph,
-};
+use crate::model::{ReportDraft, ReportStatus};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -103,14 +100,21 @@ impl BuddyApp {
         supported: bool,
     ) {
         let l = lang(ui);
-        let label = if ui.available_width() >= 280. {
-            l.text("Report")
+        let configured = self.dev_mode()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| !s.report_endpoint.is_empty());
+        let hint = if configured {
+            l.text("Report this moment")
         } else {
-            glyph("chat-circle")
+            l.text("Enable developer mode and configure a report server in Settings.")
         };
-        let anchor = ui
-            .add_enabled(supported, egui::Button::new(label).small())
-            .on_hover_text(l.text("Report this moment"));
+        let anchor = desktop::icon_action(ui, "warning-circle", hint, supported && configured);
+        if !configured {
+            self.report_ui.open = false;
+            return;
+        }
         let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };

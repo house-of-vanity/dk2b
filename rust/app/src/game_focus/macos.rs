@@ -111,7 +111,10 @@ fn sample(last: &mut Option<Game>) -> Foreground {
         };
         if !window.isVisible()
             || window.isMiniaturized()
-            || window.title().to_string() != OVERLAY_TITLE
+            || !matches!(
+                window.title().to_string().as_str(),
+                OVERLAY_TITLE | super::PICKER_TITLE
+            )
         {
             return Foreground::Other;
         }

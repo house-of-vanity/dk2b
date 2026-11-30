@@ -401,7 +401,7 @@ mod tests {
                             .job
                             .sections
                             .iter()
-                            .any(|s| s.format.font_id.size == 16.0)
+                            .any(|s| s.format.font_id.size == if name == "Lion" { 15.0 } else { 10.0 })
                 }
                 egui::epaint::Shape::Vec(v) => v.iter().any(|s| title(s, name)),
                 _ => false,

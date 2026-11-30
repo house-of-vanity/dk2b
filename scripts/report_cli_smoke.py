@@ -48,6 +48,8 @@ def exercise(args, root, url):
             if cursor is None:
                 match = agent.ingest(sample(90, 714))["match_id"]
                 with closing(WebSocket(agent.port)) as ws:
+                    ws.send("set_dev_mode", True)
+                    wait_ws(ws, lambda m: True if m.get("dev_mode") else None)
                     ws.send("set_report_endpoint", endpoint)
                     wait_ws(ws, lambda m: True if m.get("report_endpoint") == endpoint else None)
                     ws.send("seek_match", {"match_id": match, "clock_seconds": 90.0})

@@ -152,6 +152,103 @@ async fn form_party(a: &Node, b: &Node, alice: &str, bob: &str) -> Result<()> {
 }
 
 #[tokio::test]
+async fn saved_contacts_auto_connect_and_invisible_players_exchange_without_presence_leaks()
+-> Result<()> {
+    let lookup = MemoryLookup::new();
+    let (alice, bob, carol, viewer) = (
+        Installation::new()?,
+        Installation::new()?,
+        Installation::new()?,
+        Installation::new()?,
+    );
+    let (mut a, mut b, mut c, d) = tokio::try_join!(
+        alice.start(&lookup),
+        bob.start(&lookup),
+        carol.start(&lookup),
+        viewer.start(&lookup)
+    )?;
+    let ids = [alice.id(), bob.id(), carol.id(), viewer.id()];
+    for (index, node) in [&a, &b, &c, &d].into_iter().enumerate() {
+        for (other, id) in ids.iter().enumerate() {
+            if index != other {
+                node.command(PartyCommand::AddContact(id.clone())).await?;
+            }
+        }
+    }
+    c.command(PartyCommand::SetInvisible(true)).await?;
+    a.observe(observation("101", "radiant", 300., 1));
+    b.observe(observation("102", "radiant", 300., 2));
+    c.observe(observation("103", "radiant", 300., 3));
+    tokio::try_join!(
+        a.next_team(&ids[2], |f| f.is_some()),
+        c.next_team(&ids[0], |f| f.is_some()),
+        b.next_team(&ids[0], |f| f.is_some())
+    )?;
+    let public = d
+        .wait_for("two visible players, invisible contact offline", |s| {
+            s.contacts
+                .iter()
+                .filter(|p| p.online && p.game.is_some())
+                .count()
+                == 2
+                && s.contacts
+                    .iter()
+                    .any(|p| p.endpoint_id == ids[2] && !p.online && p.game.is_none())
+        })
+        .await?;
+    assert!(public.party_id.is_none());
+    let playing = a
+        .wait_for("automatic match members", |s| {
+            s.match_members.len() == 1 && s.match_members[0].endpoint_id == ids[1]
+        })
+        .await?;
+    assert!(playing.members.is_empty(), "No manual group was created");
+    b.command(PartyCommand::SetInvisible(true)).await?;
+    d.wait_for("invisible has no game card", |s| {
+        s.contacts
+            .iter()
+            .filter(|p| p.online && p.game.is_some())
+            .count()
+            == 1
+    })
+    .await?;
+    b.observe(observation("102", "radiant", 305., 77));
+    a.next_team(&ids[1], |f| f.is_some_and(|f| f.clock == 305.))
+        .await?;
+    a.observe(observation("101", "radiant", 306., 88));
+    b.next_team(&ids[0], |f| f.is_some_and(|f| f.clock == 306.))
+        .await?;
+    let mut other = observation("102", "radiant", 307., 0);
+    other.dota_match_id = "999999".into();
+    b.observe(other);
+    a.next_team(&ids[1], |f| f.is_none()).await?;
+    c.stop().await?;
+    let mut c = carol.start(&lookup).await?;
+    assert!(c.state.borrow().invisible);
+    c.observe(observation("103", "radiant", 310., 9));
+    a.next_team(&ids[2], |f| f.is_some_and(|f| f.clock == 310.))
+        .await?;
+    c.next_team(&ids[0], |f| f.is_some()).await?;
+    // Opposing contacts in the same match receive the compact statistics without
+    // entering the ally cooldown feed or exposing either invisible contact to viewers.
+    a.observe(observation("101", "radiant", 312., 0));
+    c.observe(observation("103", "dire", 312., 0));
+    tokio::try_join!(
+        a.wait_for("opponent stats", |s| s
+            .opponent_stats
+            .iter()
+            .any(|g| g.team == "dire" && g.clock == 312)),
+        c.wait_for("reciprocal opponent stats", |s| s
+            .opponent_stats
+            .iter()
+            .any(|g| g.team == "radiant" && g.clock == 312))
+    )?;
+    assert!(d.state.borrow().opponent_stats.is_empty());
+    tokio::try_join!(a.stop(), b.stop(), c.stop(), d.stop())?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn accepted_teammates_push_black_hole_changes_in_both_directions() -> Result<()> {
     let lookup = MemoryLookup::new();
     let (alice, bob) = (Installation::new()?, Installation::new()?);
@@ -193,6 +290,12 @@ async fn accepted_teammates_push_black_hole_changes_in_both_directions() -> Resu
     );
 
     b.command(PartyCommand::Leave).await?;
+    // Legacy party departure no longer disables telemetry between saved contacts.
+    b.observe(observation("2", "radiant", 304., 25));
+    a.next_team(&bob_id, |f| f.is_some_and(|f| f.clock == 304.))
+        .await?;
+    b.command(PartyCommand::ForgetContact(alice_id.clone()))
+        .await?;
     b.next_team(&alice_id, |f| f.is_none()).await?;
     a.next_team(&bob_id, |f| f.is_none()).await?;
     tokio::try_join!(a.stop(), b.stop())?;

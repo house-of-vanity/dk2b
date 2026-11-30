@@ -288,27 +288,24 @@ pub enum GroupRange {
 /// World units. A reproducible local circle works in both live play and when scrubbing
 /// a recording backwards; it does not imply a lane, path length, or spell reach.
 pub const NEARBY_RADIUS: f64 = 2000.0;
-pub fn group_range(local: &Value, remote: &Value) -> GroupRange {
+pub fn group_location(local: &Value, remote: &Value) -> (GroupRange, Option<f64>) {
+    let other = world_position(remote);
     let distance = world_position(local)
-        .zip(world_position(remote))
+        .zip(other)
         .map(|((x, y), (a, b))| (x - a).hypot(y - b));
-    if distance.is_some_and(|d| d <= NEARBY_RADIUS) {
-        return GroupRange::Nearby;
-    }
-    if observed_lane(local)
-        .zip(
-            observed_lane(remote)
-                .or_else(|| lanes::lane_at(&local["minimap"], world_position(remote)?)),
-        )
+    let range = if distance.is_some_and(|d| d <= NEARBY_RADIUS) {
+        GroupRange::Nearby
+    } else if observed_lane(local)
+        .zip(observed_lane(remote).or_else(|| lanes::lane_at(&local["minimap"], other?)))
         .is_some_and(|(a, b)| a == b)
     {
-        return GroupRange::SameLane;
-    }
-    if distance.is_some() {
+        GroupRange::SameLane
+    } else if distance.is_some() {
         GroupRange::Distant
     } else {
         GroupRange::Unknown
-    }
+    };
+    (range, distance)
 }
 
 #[cfg(test)]
@@ -405,13 +402,13 @@ mod tests {
     fn group_range_compares_observed_positions() {
         let local = json!({"hero":{"xpos":-500,"ypos":-500}});
         assert_eq!(
-            group_range(&local, &json!({"position":{"x":-750,"y":-500}})),
+            group_location(&local, &json!({"position":{"x":-750,"y":-500}})).0,
             GroupRange::Nearby
         );
         assert_eq!(
-            group_range(&local, &json!({"position":{"x":5000,"y":4000}})),
+            group_location(&local, &json!({"position":{"x":5000,"y":4000}})).0,
             GroupRange::Distant
         );
-        assert_eq!(group_range(&local, &json!({})), GroupRange::Unknown);
+        assert_eq!(group_location(&local, &json!({})).0, GroupRange::Unknown);
     }
 }

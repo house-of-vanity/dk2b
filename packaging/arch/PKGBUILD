@@ -1,6 +1,6 @@
 # CI copies the tagged source tree next to this PKGBUILD.
 pkgname=dk2b
-pkgver=0.1.0rc4
+pkgver=0.1.0rc8
 pkgrel=1
 pkgdesc='Dota 2 recorder, desktop manager and external overlay'
 arch=('x86_64')
@@ -12,16 +12,17 @@ options=('!lto' '!debug')
 
 build() {
     cd "$startdir/source"
-    cargo build --release --locked -p dk2b
+    cargo build --release --locked -p dk2b -p dk2b-vulkan-layer
 }
 
 check() {
     cd "$startdir/source"
-    cargo test --release --locked -p dk2b
+    cargo test --release --locked -p dk2b -p dk2b-overlay-wire -p dk2b-vulkan-layer
 }
 
 package() {
     install -Dm755 "$startdir/source/target/release/dk2b" "$pkgdir/usr/bin/dk2b"
+    install -Dm755 "$startdir/source/target/release/libdk2b_vulkan_layer.so" "$pkgdir/usr/lib/dk2b/libdk2b_vulkan_layer.so"
     install -Dm644 "$startdir/source/README.md" "$pkgdir/usr/share/doc/dk2b/README.md"
     install -Dm644 "$startdir/source/packaging/arch/dk2b.desktop" "$pkgdir/usr/share/applications/cy.hexor.dk2b.desktop"
     install -Dm644 "$startdir/source/packaging/arch/cy.hexor.dk2b.metainfo.xml" "$pkgdir/usr/share/metainfo/cy.hexor.dk2b.metainfo.xml"

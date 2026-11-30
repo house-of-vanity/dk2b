@@ -70,6 +70,7 @@ pub(crate) fn export(
         teammates: teammates(&db, match_id)?,
         chat: include_chat.then(|| chat(&db, match_id)).transpose()?,
         timeline: json!({
+            "notes": crate::dev_notes::notes(&db, match_id)?,
             "events": crate::kill_events::local_marks(&db, match_id)?,
             "tavern": crate::tavern::intervals(&db, match_id)?,
             "sessions": sessions(&db, match_id)?,
@@ -265,6 +266,7 @@ mod tests {
             ally["hero"]["mana"] = json!(mana);
             ally["map"]["clock_time"] = json!(75 + k);
             let member = TeamMember {
+                proximity_trend: None,
                 endpoint_id: "private-peer-address".into(),
                 nickname: "Teammate".into(),
                 frame: TeamFrame::from_gsi(&ally).unwrap(),

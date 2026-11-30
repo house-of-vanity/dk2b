@@ -17,6 +17,7 @@ fn sample(clock: f64, cooldown: i64) -> Value {
 
 fn peer(clock: f64, cd: i64) -> TeamMember {
     TeamMember {
+        proximity_trend: None,
         endpoint_id: "peer-a".into(),
         nickname: "Purple".into(),
         stale: false,
@@ -131,6 +132,35 @@ fn init(db: &Connection) -> Result<()> {
         CREATE TABLE gsi_packets(id INTEGER PRIMARY KEY,match_id INTEGER,game_clock REAL,received_at INTEGER);
         CREATE INDEX game_cursor ON gsi_packets(match_id,game_clock,id);")?;
     initialize(db)
+}
+
+#[test]
+fn archived_distance_trend_uses_only_the_seconds_before_the_cursor() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    init(&db)?;
+    db.execute_batch("ALTER TABLE gsi_packets ADD COLUMN raw_json TEXT")?;
+    for tick in 0..=12 {
+        let clock = tick as f64;
+        let local = json!({"map":{"clock_time":clock},"hero":{"alive":true,"xpos":0,"ypos":0}});
+        db.execute(
+            "INSERT INTO gsi_packets(match_id,game_clock,received_at,raw_json) VALUES(1,?1,?2,?3)",
+            params![clock, tick * 1000, local.to_string()],
+        )?;
+        let mut other = peer(clock, 0);
+        other.frame.state["position"] = json!({"x":200+(6_i64-tick).abs()*100,"y":0});
+        record(&db, 1, &other, tick * 1000)?;
+    }
+    for (clock, expected) in [
+        (12., Some(proximity::Trend::Opening)),
+        (6., Some(proximity::Trend::Closing)),
+        (1., None),
+    ] {
+        let local = json!({"map":{"clock_time":clock},"hero":{"alive":true,"xpos":0,"ypos":0}});
+        let mut members = history_at(&db, 1, clock)?;
+        proximity_at(&db, 1, clock, &local, &mut members)?;
+        assert_eq!(members[0].proximity_trend, expected);
+    }
+    Ok(())
 }
 
 #[test]

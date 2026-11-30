@@ -63,9 +63,9 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: python scripts/release.py prepare $env:RELEASE_TAG
       - name: Test desktop application before packaging
-        run: cargo test --locked -p dk2b --target x86_64-pc-windows-msvc
+        run: cargo test --locked -p dk2b -p dk2b-overlay-wire -p dk2b-vulkan-layer --target x86_64-pc-windows-msvc
       - name: Build Windows x64
-        run: cargo build --release --locked -p dk2b --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked -p dk2b -p dk2b-vulkan-layer --target x86_64-pc-windows-msvc
       - name: Package executable and portable archive
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -74,6 +74,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path dist,portable | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/dk2b.exe portable/dk2b.exe
+          Copy-Item target/x86_64-pc-windows-msvc/release/dk2b_vulkan_layer.dll portable/dk2b_vulkan_layer.dll
           Copy-Item README.md portable/README.md
           Copy-Item rust/app/assets/phosphor/LICENSE portable/phosphor-LICENSE
           Copy-Item rust/app/assets/noto-sans-jp/OFL.txt portable/NotoSansJP-OFL.txt

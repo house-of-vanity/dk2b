@@ -1,205 +1,73 @@
 use super::*;
-use crate::model::{OverlayPlan, ReplayRun};
-use crate::overlay_tooltip::Hover as _;
+use std::sync::{Arc, Weak};
 
-/// A frozen view of one packet. Periodic live updates and seeks in the main
-/// window never replace its inputs. Only an explicit Refresh captures a new one.
+pub(crate) fn viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("dk2b_archive")
+}
+
 pub(super) struct ArchiveOverlay {
-    view: UiSnapshot,
-    match_id: i64,
-    cursor: ReviewCursor,
-    hero: String,
-    clock: Option<f64>,
-    recorded: Option<OverlayPlan>,
-    simulated: Option<OverlayPlan>,
-    source: Source,
-    request_id: Option<String>,
-    pending: bool,
-    error: Option<String>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Source {
-    Recorded,
-    Simulated,
-}
-
-fn cursor(detail: &MatchDetail) -> ReviewCursor {
-    ReviewCursor {
-        packet_id: detail.packet_id,
-        requested_clock: detail.requested_clock,
-    }
-}
-
-fn observed_hero(detail: &MatchDetail) -> &str {
-    detail.latest["hero"]["name"].as_str().unwrap_or("")
+    pub(super) view: Arc<UiSnapshot>,
+    pub(super) pause: pause_review::PauseReview,
+    pub(super) shop_expanded: bool,
+    source: Weak<UiSnapshot>,
+    packet: i64,
+    slots: usize,
+    size: egui::Vec2,
 }
 
 impl ArchiveOverlay {
-    fn capture(detail: &MatchDetail) -> Self {
-        let recorded = detail.replay.recorded.clone();
-        Self {
-            view: UiSnapshot {
-                protocol_version: crate::model::PROTOCOL_VERSION,
-                live_match_id: Some(detail.summary.id),
-                live: Some(detail.latest.clone()),
-                farm: detail.replay.farm,
-                metrics: detail.replay.metrics.clone(),
-                teammates: detail.teammates.clone(),
-                overlay_plan: recorded.clone(),
-                ..Default::default()
-            },
-            match_id: detail.summary.id,
-            cursor: cursor(detail),
-            hero: observed_hero(detail).to_owned(),
-            clock: detail.clock,
-            recorded,
-            simulated: detail.replay.simulated.clone(),
-            source: Source::Recorded,
-            request_id: None,
-            pending: false,
-            error: None,
-        }
-    }
-
-    fn select(&mut self, source: Source) {
-        self.source = source;
-        self.view.overlay_plan = match source {
-            Source::Recorded => self.recorded.clone(),
-            Source::Simulated => self.simulated.clone(),
+    fn capture(detail: &MatchDetail, source: &Arc<UiSnapshot>, expanded: bool) -> Self {
+        let mut window = Self {
+            view: Default::default(),
+            pause: Default::default(),
+            shop_expanded: expanded,
+            source: Weak::new(),
+            packet: 0,
+            slots: 4,
+            size: egui::vec2(300., 140.),
         };
+        window.update(detail, source);
+        window
     }
-
-    fn matches(&self, detail: &MatchDetail) -> bool {
-        self.match_id == detail.summary.id && self.cursor == cursor(detail)
-    }
-
-    fn refresh(&mut self, detail: &MatchDetail) -> ClientCommand {
-        *self = Self::capture(detail);
-        self.select(Source::Simulated);
-        let request_id = uuid::Uuid::new_v4().to_string();
-        self.request_id = Some(request_id.clone());
-        self.pending = true;
-        ClientCommand::SimulateOverlay {
-            request_id,
-            match_id: self.match_id,
-            cursor: self.cursor,
-        }
-    }
-
-    pub(super) fn receive(&mut self, run: &ReplayRun) {
-        if self.request_id.as_deref() != Some(&run.request_id)
-            || self.match_id != run.match_id
-            || self.cursor != run.cursor
-        {
+    fn update(&mut self, detail: &MatchDetail, source: &Arc<UiSnapshot>) {
+        if self.source.ptr_eq(&Arc::downgrade(source)) {
             return;
         }
-        self.pending = run.pending;
-        self.error.clone_from(&run.error);
-        if !run.pending {
-            self.request_id = None;
-            if let Some(plan) = &run.plan {
-                self.simulated = Some(plan.clone());
-                if self.source == Source::Simulated {
-                    self.view.overlay_plan = Some(plan.clone());
-                }
-            }
+        if self.view.live_match_id != Some(detail.summary.id) {
+            self.slots = 4;
         }
-    }
-
-    pub(super) fn interrupted(&mut self, error: &str) {
-        if self.pending {
-            self.pending = false;
-            self.error = Some(error.to_owned());
+        if self.view.live_match_id != Some(detail.summary.id) || self.packet != detail.packet_id {
+            self.pause = Default::default();
         }
-    }
-
-    fn header(
-        &mut self,
-        ui: &mut egui::Ui,
-        selected: Option<&MatchDetail>,
-        catalog: &crate::chat_text::ChatText,
-    ) -> bool {
-        let mut refresh = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.heading(hero_name(&self.hero, catalog, lang(ui)));
-            if let Some(clock) = self.cursor.requested_clock.or(self.clock) {
-                ui.monospace(clock_label(clock));
-            }
-            ui.weak(localized_format!(ui, "Match #{0}", self.match_id));
+        self.packet = detail.packet_id;
+        self.source = Arc::downgrade(source);
+        let health = crate::model::Health {
+            db_path: source.health.db_path.clone(),
+            ..Default::default()
+        };
+        self.view = Arc::new(UiSnapshot {
+            protocol_version: crate::model::PROTOCOL_VERSION,
+            live_match_id: Some(detail.summary.id),
+            live: Some(detail.latest.clone()),
+            farm: detail.replay.farm,
+            metrics: detail.replay.metrics.clone(),
+            teammates: detail.teammates.clone(),
+            overlay_plan: detail.replay.recorded.clone(),
+            language: source.language,
+            health,
+            ..Default::default()
         });
-        if let (Some(requested), Some(observed)) = (self.cursor.requested_clock, self.clock)
-            && requested != observed
-        {
-            ui.weak(localized_format!(
-                ui,
-                "Snapshot at {0}",
-                clock_label(observed)
-            ));
+        for raw in self.view.live.iter().chain(
+            self.view
+                .teammates
+                .iter()
+                .filter(|p| !p.stale)
+                .map(|p| &p.frame.state),
+        ) {
+            self.slots = self
+                .slots
+                .max(crate::readiness::spell_timing::visible_slots(&raw["abilities"]).len());
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(self.source == Source::Recorded, tr(ui, "Recorded"))
-                .clicked()
-            {
-                self.select(Source::Recorded);
-            }
-            let available = self.simulated.is_some() || self.pending || self.error.is_some();
-            if ui
-                .add_enabled(
-                    available,
-                    egui::Button::selectable(
-                        self.source == Source::Simulated,
-                        tr(ui, "Simulation"),
-                    ),
-                )
-                .clicked()
-            {
-                self.select(Source::Simulated);
-            }
-            ui.separator();
-            let can_refresh = selected.is_some_and(|d| !self.pending || !self.matches(d));
-            let label = format!(
-                "{} {}",
-                crate::phosphor::glyph("arrow-clockwise"),
-                tr(ui, "Refresh")
-            );
-            refresh = ui
-                .add_enabled(can_refresh, egui::Button::new(label))
-                .hud_hover(tr(ui, "Recalculate the moment selected in Saved matches"))
-                .clicked();
-            if self.pending {
-                ui.add(egui::Spinner::new().size(15.));
-            }
-        });
-        if let Some(selected) = selected.filter(|d| !self.matches(d)) {
-            let hero = hero_name(observed_hero(selected), catalog, lang(ui));
-            let clock = selected
-                .requested_clock
-                .or(selected.clock)
-                .map(clock_label)
-                .unwrap_or_else(|| "—".into());
-            let id = selected.summary.id;
-            ui.weak(localized_format!(
-                ui,
-                "Selected in history: {0} · #{1} · {2}",
-                hero,
-                id,
-                clock
-            ));
-        }
-        if self.source == Source::Simulated
-            && let Some(error) = &self.error
-            && self
-                .view
-                .overlay_plan
-                .as_ref()
-                .and_then(|p| p.error.as_ref())
-                != Some(error)
-        {
-            ui.colored_label(Color32::LIGHT_RED, diagnostic(lang(ui), error));
-        }
-        refresh
     }
 }
 
@@ -213,92 +81,117 @@ impl BuddyApp {
     }
     pub(super) fn open_archive_overlay(&mut self, ctx: &egui::Context, detail: &MatchDetail) {
         if self.archive_overlay.is_some() {
-            ctx.send_viewport_cmd_to(
-                egui::ViewportId::from_hash_of("dk2b_archive"),
-                egui::ViewportCommand::Focus,
-            );
-        } else {
-            self.archive_overlay = Some(ArchiveOverlay::capture(detail));
+            ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
+        }
+        if let Some(source) = &self.snapshot {
+            self.archive_overlay = Some(ArchiveOverlay::capture(
+                detail,
+                source,
+                self.prefs.shop_expanded,
+            ));
         }
     }
-
     pub(super) fn archive_viewport(&mut self, ctx: &egui::Context) {
-        let title = i18n::current(ctx).text("dk2b · Archive overlay");
-        let builder = egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_transparent(false)
-            .with_inner_size([430.0, 580.0])
-            .with_min_inner_size([285.0, 230.0]);
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("dk2b_archive"),
-            builder,
-            |ctx, _| {
-                if ctx.input(|i| i.viewport().close_requested()) {
-                    self.archive_overlay = None;
-                    return;
-                }
-                self.archive_panel(ctx);
-                self.chat_text.show_active_card(ctx, &mut self.icons);
-            },
-        );
-    }
-
-    pub(super) fn archive_panel(&mut self, ctx: &egui::Context) {
-        let selected = self
-            .snapshot
-            .as_ref()
-            .and_then(|s| s.selected.as_ref())
-            .filter(|d| self.selected_cursor_ready(d));
-        let Some(window) = &mut self.archive_overlay else {
+        let Some(window) = &self.archive_overlay else {
             return;
         };
-        let ai_enabled = self.snapshot.as_ref().is_some_and(|s| s.overlay_ai_enabled);
-        let mut refresh = false;
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::central_panel(&ctx.style())
-                    .fill(Color32::from_rgb(18, 25, 35))
-                    .inner_margin(12),
-            )
-            .show(ctx, |ui| {
-                refresh = window.header(ui, selected, &self.chat_text);
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt((
-                        "archive_dashboard",
-                        window.match_id,
-                        window.cursor.packet_id,
-                    ))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        crate::overlay_dashboard::show_replay(
-                            ui,
-                            &window.view,
-                            &mut self.icons,
-                            &self.chat_text,
-                            window.cursor.requested_clock.or(window.clock),
-                        );
-                        if window.source == Source::Recorded && window.recorded.is_none() {
-                            ui.weak(tr(
-                                ui,
-                                "No purchase or combo plan was recorded at this moment.",
-                            ));
-                        }
-                        if !ai_enabled {
-                            ui.weak(tr(ui, "AI is off in Settings."));
-                        }
-                    });
-            });
-        if refresh && let Some(selected) = selected {
-            if ai_enabled {
-                let command = window.refresh(selected);
-                if self.tx.send(command).is_err() {
-                    window.interrupted("Daemon connection worker stopped");
-                }
-            } else {
-                *window = ArchiveOverlay::capture(selected);
+        crate::overlay_scale::configure(ctx, viewport_id(), self.prefs.scale());
+        let builder = egui::ViewportBuilder::default()
+            .with_title(i18n::current(ctx).text("dk2b · Archive overlay"))
+            .with_transparent(false)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_inner_size(window.size);
+        ctx.show_viewport_immediate(viewport_id(), builder, |ctx, _| {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                self.archive_overlay = None;
+                return;
             }
-            ctx.request_repaint();
+            self.archive_panel(ctx);
+            self.chat_text.show_active_card(ctx, &mut self.icons);
+        });
+    }
+    pub(super) fn archive_panel(&mut self, ctx: &egui::Context) {
+        let Some(mut window) = self.archive_overlay.take() else {
+            return;
+        };
+        if let Some(source) = &self.snapshot {
+            if let Some(detail) = source
+                .selected
+                .as_ref()
+                .filter(|d| self.selected_cursor_ready(d))
+            {
+                window.update(detail, source);
+            } else if source.selected.is_none()
+                && !self.seek_pending
+                && !source
+                    .matches
+                    .iter()
+                    .any(|m| Some(m.id) == window.view.live_match_id)
+            {
+                return;
+            }
+        }
+        window.pause.observe(&window.view, ctx, &self.chat_text);
+        let width = self.prefs.overlay_width(window.slots);
+        let margin = self.prefs.panel_margin();
+        let bar = 18.;
+        let mut close = false;
+        egui::Area::new(egui::Id::new("archive_title"))
+            .fixed_pos(egui::Pos2::ZERO)
+            .movable(false)
+            .show(ctx, |ui| {
+                let (rect, drag) =
+                    ui.allocate_exact_size(egui::vec2(width, bar), egui::Sense::drag());
+                ui.painter()
+                    .rect_filled(rect, 0., Color32::from_rgb(18, 25, 35));
+                if drag.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                let clock = window
+                    .view
+                    .live
+                    .as_ref()
+                    .and_then(|r| r["map"]["clock_time"].as_f64())
+                    .map(clock_label)
+                    .unwrap_or_default();
+                ui.painter().text(
+                    rect.left_center() + egui::vec2(4., 0.),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{}   {clock}", i18n::current(ctx).text("Archive overlay")),
+                    egui::FontId::proportional(10.),
+                    MUTED,
+                );
+                let hit = egui::Rect::from_min_max(
+                    rect.right_top() - egui::vec2(20., 0.),
+                    rect.right_bottom(),
+                );
+                let action = ui.put(
+                    hit,
+                    egui::Button::new(crate::phosphor::glyph("x")).frame(false),
+                );
+                close = action
+                    .on_hover_text(i18n::current(ctx).text("Close"))
+                    .clicked();
+            });
+        let panel = Self::hud_surface(
+            ctx,
+            egui::Id::new("archive_hud"),
+            egui::pos2(0., bar),
+            width - 2. * margin - 1.4,
+            margin,
+            1.,
+            |ui| self.render_overlay_view(ui, Some(&mut window)),
+        );
+        let bounds_key = egui::Id::new(("hud_bounds", ctx.viewport_id()));
+        ctx.data_mut(|d| d.insert_temp(bounds_key, panel.response.rect));
+        let size = egui::vec2(width, bar + panel.inner.y.ceil()) * self.prefs.scale();
+        if (size - window.size).abs().max_elem() >= 1. {
+            window.size = size;
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        }
+        if !close {
+            self.archive_overlay = Some(window);
         }
     }
 }

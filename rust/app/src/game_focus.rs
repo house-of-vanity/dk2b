@@ -2,6 +2,7 @@ use eframe::egui;
 use std::time::Duration;
 
 pub(crate) const OVERLAY_TITLE: &str = "dk2b overlay";
+pub(crate) const PICKER_TITLE: &str = "dk2b hero picker";
 const CHECK_INTERVAL: Duration = Duration::from_millis(90);
 
 #[cfg(windows)]
@@ -130,7 +131,7 @@ impl GameFocus {
     }
 }
 
-fn game_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+pub(crate) fn game_rect(ctx: &egui::Context) -> Option<egui::Rect> {
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = ctx;

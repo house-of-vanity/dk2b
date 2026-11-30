@@ -1,5 +1,7 @@
 # dk2b
 
+Overlay renderer selection and developer playtesting: [Vulkan overlay setup](docs/vulkan-overlay.md).
+
 Native Rust Dota 2 recorder, desktop manager and external overlay. No Electron,
 Node runtime, injected DLLs, render hooks, game-memory access or automated game inputs.
 
@@ -78,11 +80,9 @@ If the tray cannot initialize, closing minimizes the window instead.
    In a capture gap, the view shows both the cursor and the actual snapshot time.
    Questions use the displayed snapshot. With match tools enabled, the coach can
    also inspect earlier and later observations captured by the time of the question.
-   **Archive overlay** opens the gameplay dashboard in a separate opaque window.
-   The recorded view shows the decision saved at that time. **Refresh** takes
-   the selected snapshot and, when AI is enabled, runs the current planner on
-   the observations available then. The simulation is saved separately.
-   Older recordings without decision revisions support a fresh simulation.
+   **Archive overlay** opens the in-game HUD in a separate opaque window. Select a
+   match or move the history clock to update it. Its purchases come from the AI
+   recommendations recorded at that moment. Replay reads the archive and makes no AI requests.
 6. Choose **Settings → Interface language → Русский** for the Russian interface.
    The overlay, desktop, tray and shopping advice switch immediately. New chat
    replies use the selected language and keep Dota entity names in English.
@@ -91,23 +91,22 @@ The daemon binds only `127.0.0.1:3001` by default. If the port is occupied, chan
 `port` in `config.json` while the app is stopped, then repair the GSI config.
 Do not run the old JS tracker on the same port.
 
-## Party
+## Contacts and live matches
 
 Copy your Endpoint ID from the desktop app and share it with a teammate.
-Open the party picker, paste their ID and invite them. Accepting the invitation
-saves both contacts. Future invitations can be sent by selecting the saved name.
+Open **Contacts** in the footer, click the add-contact icon and paste their ID.
+Accepting the request saves both contacts. The agents reconnect automatically.
 In Settings, edit the nickname initially taken from the computer's hostname.
 Connected peers see name changes immediately and reconnecting peers get the latest name.
 The agent reads the selected account's portrait from Steam's local avatar cache.
 It shares a 48 × 48 PNG with contacts over iroh when the picture changes. Saved
 portraits are available offline. A contact without a picture appears with initials.
 
-The ping action beside a teammate asks their agent for its dk2b version.
-A green flash signals a reply and the tooltip shows its round-trip time.
-Hiding the window keeps the daemon connected. Peers try to reconnect after
-an interruption. Leaving ends your membership and keeps the saved contact.
-A party expires after three hours without observed gameplay from any member,
-counting from its creation until someone plays.
+**Live matches** groups visible contacts by their current match. Each card shows the
+mode, clock, heroes and K/D/A. Hover a player to see level, last hits, GPM and XPM.
+The green eye means **Online**. Click it to appear offline to contacts. The grey
+crossed eye means **Invisible**. Invisible contacts disappear from live match cards,
+participant counts and footer portraits. Teammates still exchange match telemetry.
 
 While both agents record the same Dota match on the same side, each publishes its
 own hero, resources, item slots, spell levels, cooldowns and build direction.
@@ -119,7 +118,7 @@ marked stale. Reconnecting establishes a fresh baseline.
 SQLite stores teammate observations and gaps by match, player, source and game clock.
 Select a time in Saved matches to inspect the observations available at that time.
 Chat uses that selection for a historical question and the latest received state
-for a live question. Party telemetry requires a shared positive Dota match ID.
+for a live question. Teammate telemetry requires a shared positive Dota match ID.
 Local bot recordings with a machine-specific match ID remain local.
 
 The peer connection uses iroh with Endpoint ID lookup and relay fallback.
@@ -387,3 +386,22 @@ thread's `dk2b overlay`; no game HWND, memory or rendering hook is touched.
 runs a short request against the configured real provider using a synthetic match.
 It checks a real `current_state` tool call followed by a final answer. Unlike the
 mock test, this consumes inference on the configured server; it is opt-in.
+
+### Overlay views and draft slots
+
+The external HUD resolves Party, Draft, Match and Pause through one phase renderer
+(`ui/overlay_views.rs`). Closing Pause returns to the same live Match renderer;
+view changes do not reset telemetry. Expired peer observations keep their row and
+resume in place on the next valid packet.
+
+Draft shows the ten Radiant/Dire positions. Click a position to open the existing
+native tooltip surface in interactive mode: search filters the hero thumbnail grid,
+click or Enter assigns a hero and advances to the next empty position. The roster
+is optional. GSI identities take priority, including supported party player slots.
+Assignments are scoped to the match and included in subsequent recorded snapshots,
+AI context and local opponent evidence; replay uses the roster known at its cursor.
+
+Item suggestions have six cached directions: Balance, Damage, Survivability,
+Control, Support and Mobility. One AI response supplies all six. Switching icons
+only changes the displayed purchases; refresh updates the full batch. Direction
+icons and refresh disappear with the collapsed suggestion block.

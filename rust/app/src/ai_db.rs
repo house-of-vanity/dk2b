@@ -388,6 +388,7 @@ mod tests {
         let (_dir, store, db, match_id) = fixture()?;
         let member = |clock: f64, cd: f64| {
             TeamMember {
+            proximity_trend: None,
             nickname: "Purple".into(), endpoint_id: "peer-a".into(), stale:false,
             frame:TeamFrame::from_gsi(&json!({"map":{"matchid":"123","clock_time":clock},
                 "player":{"steamid":"222","team_name":"radiant"},

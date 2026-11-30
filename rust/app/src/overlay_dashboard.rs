@@ -38,43 +38,6 @@ pub fn show(
     desktop_shop::show(ui, &grid, s, raw, icons, knowledge, interactive)
 }
 
-pub fn show_replay(
-    ui: &mut Ui,
-    snapshot: &UiSnapshot,
-    icons: &mut Icons,
-    knowledge: &ChatText,
-    clock: Option<f64>,
-) {
-    ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
-    let Some(raw) = snapshot.live.as_ref() else {
-        ui.weak(tr(ui, "Waiting for a match"));
-        return;
-    };
-    team_overview(ui, snapshot, raw, icons, knowledge, clock);
-    let hero = raw["hero"]["name"]
-        .as_str()
-        .unwrap_or("")
-        .trim_start_matches("npc_dota_hero_");
-    if let Some(plan) = snapshot
-        .overlay_plan
-        .as_ref()
-        .filter(|p| p.hero.trim_start_matches("npc_dota_hero_") == hero)
-    {
-        ui.separator();
-        for pick in &plan.purchases {
-            purchase(ui, pick, raw, icons, knowledge, true);
-        }
-        if let Some(error) = &plan.error {
-            let error = diagnostic(lang(ui), error);
-            ui.add(
-                egui::Label::new(RichText::new(&error).size(12.).color(Color32::LIGHT_RED))
-                    .truncate(),
-            )
-            .hud_hover(error);
-        }
-    }
-}
-
 pub(crate) fn team_overview(
     ui: &mut Ui,
     snapshot: &UiSnapshot,
@@ -94,6 +57,7 @@ fn section(ui: &mut Ui, label: &str) {
 pub fn teammates(
     ui: &mut Ui,
     members: &[crate::team_state::TeamMember],
+    local: &Value,
     clock: Option<f64>,
     icons: &mut Icons,
     knowledge: &ChatText,
@@ -103,7 +67,7 @@ pub fn teammates(
     }
     ui.separator();
     section(ui, tr(ui, "Teammates"));
-    group::show_recorded_peers(ui, members, clock, icons, knowledge);
+    group::show_recorded_peers(ui, members, local, clock, icons, knowledge);
 }
 
 fn farm(ui: &mut Ui, pace: &FarmPace) {
@@ -565,10 +529,11 @@ mod tests {
             .1;
         frame(vec![egui::Event::PointerMoved(save)], &snapshot, true);
         let (_, hovered) = frame(vec![], &snapshot, true);
-        assert!(hovered.iter().any(|(s, _)| {
-            s.contains(BuildPurpose::SaveAllies.label(Language::Russian))
-                && s.contains(BuildPurpose::SaveAllies.description(Language::Russian))
-        }));
+        assert!(
+            hovered
+                .iter()
+                .any(|(s, _)| { s == BuildPurpose::SaveAllies.label(Language::Russian) })
+        );
         frame(
             vec![egui::Event::PointerMoved(save), click(save, true)],
             &snapshot,

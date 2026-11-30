@@ -125,9 +125,14 @@ impl Party {
             events,
         )
     }
-    pub fn set_local_team(&self, frame: Option<TeamFrame>, age: Duration) {
+    pub fn set_local_game(
+        &self,
+        frame: Option<TeamFrame>,
+        age: Duration,
+        game: Option<crate::model::NetworkGame>,
+    ) {
         self.local_team
-            .send_replace(telemetry::Observation::new(frame, age));
+            .send_replace(telemetry::Observation::with_game(frame, age, game));
     }
     pub async fn command(&self, cmd: PartyCommand) -> Result<()> {
         let (tx, rx) = oneshot::channel();
@@ -196,6 +201,8 @@ struct Actor {
     downloads: JoinSet<(String, String, bool)>,
     retry_avatar: HashMap<String, (String, Instant)>,
     team: telemetry::TeamSync,
+    remote_games: HashMap<String, (crate::model::NetworkGame, Instant)>,
+    opponents: HashMap<String, (crate::model::NetworkGame, Instant)>,
 }
 impl Actor {
     fn open(
@@ -235,6 +242,8 @@ impl Actor {
             downloads: JoinSet::new(),
             retry_avatar: HashMap::new(),
             team,
+            remote_games: Default::default(),
+            opponents: Default::default(),
         };
         actor.save()?;
         actor.publish(None);
@@ -288,6 +297,47 @@ impl Actor {
             &self.cached,
         );
         next.error = error;
+        next.local_game = if self.book.invisible() {
+            None
+        } else {
+            self.team.game()
+        };
+        for peer in &mut next.contacts {
+            peer.game = if peer.online {
+                self.remote_games
+                    .get(&peer.endpoint_id)
+                    .filter(|(_, at)| at.elapsed() < PRESENT_FOR)
+                    .map(|(g, _)| g.clone())
+            } else {
+                None
+            };
+        }
+        next.match_members = next
+            .contacts
+            .iter()
+            .filter(|p| {
+                p.online
+                    && p.game
+                        .as_ref()
+                        .is_some_and(|g| Some(g.match_id.as_str()) == self.team.match_id())
+            })
+            .cloned()
+            .collect();
+        next.opponent_stats = next
+            .contacts
+            .iter()
+            .filter_map(|p| {
+                let (stats, at) = self.opponents.get(&p.endpoint_id)?;
+                (at.elapsed() < PRESENT_FOR
+                    && Some(stats.match_id.as_str()) == self.team.match_id()
+                    && self.team.opposing_contact(&p.endpoint_id))
+                .then(|| stats.clone())
+            })
+            .collect();
+        next.incoming
+            .retain(|p| p.online || !self.book.hidden(&p.endpoint_id));
+        next.outgoing
+            .retain(|p| p.online || !self.book.hidden(&p.endpoint_id));
         self.view.send_if_modified(|view| {
             if *view == next {
                 false
@@ -299,15 +349,65 @@ impl Actor {
     }
     fn frame_for(&self, peer: &str) -> Frame {
         let mut frame = self.book.frame(peer, now_ms());
-        if self.book.member(peer) {
+        if self.book.has_contact(peer) {
             frame.telemetry = self.team.scope().cloned().map(Box::new);
+            frame.network = true;
+            if self.team.opposing_contact(peer) {
+                frame.match_stats = self.team.game();
+            }
+            frame.game = if self.book.invisible() {
+                None
+            } else {
+                self.team.game()
+            };
         }
         frame
     }
     fn receive_frame(&mut self, peer: &str, mut frame: Frame) -> Result<bool> {
-        let advertised = frame.take_team_scope();
+        let network = frame.network;
+        let game = frame.game.take();
+        let match_stats = frame.match_stats.take();
+        ensure!(
+            game.iter()
+                .chain(&match_stats)
+                .all(crate::model::NetworkGame::valid),
+            "Invalid live game status"
+        );
+        let advertised = if network {
+            frame.telemetry.take().map(|s| (String::new(), *s))
+        } else {
+            frame.take_team_scope()
+        };
         let (accepted, _) = self.change(|book| book.receive(peer, frame, now_ms()))?;
         if accepted {
+            if !self.book.hidden(peer) && self.book.has_contact(peer) {
+                if let Some(game) = game {
+                    self.remote_games
+                        .insert(peer.into(), (game, Instant::now()));
+                } else {
+                    self.remote_games.remove(peer);
+                }
+            } else {
+                self.remote_games.remove(peer);
+            }
+            if network {
+                self.team
+                    .negotiate_contact(&self.book, peer, advertised.map(|(_, scope)| scope));
+                match match_stats.filter(|s| {
+                    self.book.has_contact(peer)
+                        && Some(s.match_id.as_str()) == self.team.match_id()
+                        && self.team.opposing_contact(peer)
+                }) {
+                    Some(summary) => {
+                        self.opponents
+                            .insert(peer.into(), (summary, Instant::now()));
+                    }
+                    None => {
+                        self.opponents.remove(peer);
+                    }
+                }
+                return Ok(true);
+            }
             let scope = advertised
                 .filter(|(group, _)| self.book.member_group(peer) == Some(group.as_str()))
                 .map(|(_, scope)| scope);
@@ -419,7 +519,7 @@ impl Actor {
     }
     fn announce_scope(&mut self) {
         for (peer, route) in &mut self.routes {
-            if self.book.member(peer) {
+            if self.book.member(peer) || self.book.has_contact(peer) {
                 route.due = None;
                 route.refresh |= route.busy;
             }
@@ -505,6 +605,8 @@ impl Actor {
         let mut ids = self.book.connected_ids();
         self.pump_avatars(&ids);
         self.routes.retain(|id, _| ids.binary_search(id).is_ok());
+        self.opponents
+            .retain(|id, (_, at)| self.book.has_contact(id) && at.elapsed() < PRESENT_FOR);
         self.probes.retain(|id, _| ids.binary_search(id).is_ok());
         // Oldest unserved contact gets a turn, even if several endpoints are offline.
         ids.sort_by_key(|id| {
@@ -693,7 +795,7 @@ impl Actor {
                 route.seen = Some(Instant::now());
                 if self.book.queued(id) || route.refresh {
                     0
-                } else if self.book.priority(id) {
+                } else if self.book.priority(id) || self.book.has_contact(id) {
                     3
                 } else {
                     8

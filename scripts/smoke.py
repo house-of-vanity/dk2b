@@ -387,6 +387,7 @@ def run(binary):
             ws = WebSocket(agent.port)
             snapshot = ws.command("refresh")
             require(snapshot["health"]["saved"] == 12, "Socket save counter wrong")
+            ws.command("set_dev_mode", True)
             paused = ws.command("set_recording", False)
             require(not paused["health"]["recording"], "Pause command ignored")
             agent.ingest(packet(), saved=False)

@@ -1,0 +1,82 @@
+# Overlay modes and playtesting
+
+The default **Transparent window** backend is unchanged. **Vulkan integration** sends
+the existing egui HUD's meshes and textures from dk2b to a named Vulkan layer in Dota.
+The game-side library does no database, AI, GSI or game-memory work. Local transport is
+authenticated with a per-session token and has bounded messages and timeouts.
+
+## Setup
+
+Use the full Windows installer/portable ZIP, rather than the standalone EXE: the
+`dk2b_vulkan_layer.dll` must be beside `dk2b.exe`. Arch packages include
+`/usr/lib/dk2b/libdk2b_vulkan_layer.so`.
+
+In Settings → **Dota 2 connection and overlay**, select the renderer and save.
+This installs/repairs GSI and adds `-gamestateintegration`; Vulkan additionally adds
+`-vulkan` and removes conflicting graphics flags. Other launch arguments and other
+games' settings are preserved. A backup of `localconfig.vdf` is written before editing.
+Steam must be closed if its launch options need changing, because Steam caches that
+file. The adjacent copy button provides the required flags for manual setup.
+
+Restart Dota after first enabling the layer. Hover the plug beside the renderer
+to check the connection. The disk icon saves the setup and the copy icon copies the Steam flags.
+Switching back to the transparent-window renderer unregisters
+the per-user layer; it does not change the game's graphics API back. Already running
+games stop drawing the Vulkan HUD immediately when dk2b changes mode or hides it.
+
+`Alt+D` toggles the HUD; `Alt+I` toggles interaction. On Windows, input is routed through
+the game's window message handler while interaction is active, with system shortcuts
+preserved. On Linux, the passive HUD is Vulkan-integrated; `Alt+I` uses the existing
+native interactive window at the HUD's location, avoiding an untested SDL input hook.
+Linux graphics code is shared with Windows and cross-checked for compilation; Linux
+desktop/input behavior still needs testing on an actual Linux machine. macOS exposes
+only the existing window renderer.
+
+The layer is registered per-user through the standard Vulkan loader locations. Its
+name is `VK_LAYER_DK2B_overlay`, and its rendering is restricted to `dota2`. To disable
+loading for a particular process, set `DK2B_DISABLE_VULKAN=1` before launch. Loader
+integration does not establish anti-cheat approval; no bypass or concealment is used.
+
+## Developer mode
+
+The **Developer mode** card expands to show recording, history size and the report
+server. The database icon opens packet diagnostics. Recording runs by default. The
+agent evicts the oldest archived match when allocated data exceeds 1 GB and protects
+open captures. In developer mode, drag the logarithmic size slider or enter a value
+in MB (1000 MB = 1 GB). Returning to the default limit asks for confirmation if it
+would delete matches. Until confirmed the agent keeps both the history and developer mode.
+Raw snapshots and tool diagnostics are developer controls. The
+report button stays disabled unless developer mode and a report endpoint are configured.
+
+In either HUD backend a fixed **β** badge marks a playtest moment immediately. The
+anchored editor has optional text, **Done**, and **Cancel note**. Text is saved as it
+changes; closing/leaving the editor retains even an empty note. Cancel deletes it.
+The packet and game clock are frozen at the initial click. Notes appear on the archive
+timeline and are included in exported reports.
+
+With developer mode and a report endpoint enabled, completed matches containing notes
+enter an automatic delivery queue. An open editor prevents auto-upload. There is a short
+quiet period after editing so accidental marks can be cancelled. Delivery uses the
+existing persistent outbox and immutable payload/retry identity. Automatic reports
+omit AI chat. A compact history badge shows sending, failed, or acknowledged delivery;
+acknowledgment survives restarts and prevents automatic duplicate uploads.
+
+## Build and verify
+
+```powershell
+cargo build --release -p dk2b -p dk2b-vulkan-layer
+cargo test -p dk2b -p dk2b-overlay-wire -p dk2b-vulkan-layer
+powershell -NoProfile -File scripts/vulkan-smoke.ps1
+```
+
+The Windows GPU probe uses its own temporary layer manifest, test window and local
+paint server. It does not install a registry entry or touch Steam/Dota settings. It
+checks loader chaining, alpha blending and preservation of background pixels by GPU
+readback, enable/disable, two swapchain lifetimes, and destruction. Run it outside
+environments that prohibit loopback sockets. `DK2B_VULKAN_TRACE=1` enables layer diagnostics;
+`DK2B_VULKAN_ENDPOINT` overrides bridge discovery for isolated tests/custom deployments.
+
+On Linux build both packages with the same Cargo command. Native Steam is the supported
+initial target; Flatpak/container runtimes may require exposing the layer and endpoint
+paths inside their sandbox. HDR swapchains and non-graphics present queues currently
+leave the original frame untouched and report an unsupported-configuration error.

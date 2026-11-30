@@ -44,24 +44,25 @@ pub fn packet(
     health: Option<&Health>,
     icons: &mut Icons,
     knowledge: &ChatText,
+    focus: f32,
 ) {
     let width = ui.available_width();
     ui.scope(|ui| {
         ui.set_width(width);
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
-        if width >= 680.0 || (health.is_some() && width >= 570.) {
+        ui.spacing_mut().item_spacing = egui::vec2(egui::lerp(4.0..=2.0, focus), 2.0 - focus);
+        if width >= 460. {
             let summary_width = (width * 0.45).min(480.0);
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(summary_width);
-                    archive_summary(ui, v, icons, knowledge);
+                    archive_summary(ui, v, icons, knowledge, focus);
                 });
                 ui.add_space(8.0);
-                ui.vertical(|ui| archive_slots(ui, v, icons, knowledge));
+                ui.vertical(|ui| archive_slots(ui, v, icons, knowledge, focus));
             });
         } else {
-            archive_summary(ui, v, icons, knowledge);
-            archive_slots(ui, v, icons, knowledge);
+            archive_summary(ui, v, icons, knowledge, focus);
+            archive_slots(ui, v, icons, knowledge, focus);
         }
         ui.horizontal_wrapped(|ui| {
             footer(ui, v, health);
@@ -71,14 +72,27 @@ pub fn packet(
     });
 }
 
-fn archive_summary(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &ChatText) {
+fn archive_summary(
+    ui: &mut egui::Ui,
+    v: &Value,
+    icons: &mut Icons,
+    knowledge: &ChatText,
+    focus: f32,
+) {
     let hero = v["hero"]["name"]
         .as_str()
         .unwrap_or("")
         .trim_start_matches("npc_dota_hero_");
     let width = ui.available_width();
     ui.horizontal(|ui| {
-        portrait(ui, icons, knowledge, hero, egui::vec2(50.0, 29.0), 1.0);
+        portrait(
+            ui,
+            icons,
+            knowledge,
+            hero,
+            egui::vec2(50.0, 29.0) * egui::lerp(1.0..=0.78, focus),
+            1.0,
+        );
         ui.vertical(|ui| {
             ui.set_width((width * 0.34).min(180.0));
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -103,13 +117,15 @@ fn archive_summary(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &
                 .hud_hover(tr(ui, "Radiant : Dire"));
             });
         });
-        ui.vertical(|ui| bars(ui, v, 1.0, 14.0));
+        ui.vertical(|ui| bars(ui, v, 1.0, egui::lerp(14.0..=11.0, focus)));
     });
     let cell_width = (width - 3.0 * ui.spacing().item_spacing.x) / 4.0;
     ui.horizontal(|ui| {
         for (label, value, color) in combat_stats(v, lang(ui)) {
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(cell_width, 29.0), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(cell_width, egui::lerp(29.0..=24.0, focus)),
+                egui::Sense::hover(),
+            );
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 4.0, tint([28, 42, 57], 0.8));
             let origin = rect.min + egui::vec2(5.0, 1.0);
@@ -124,14 +140,20 @@ fn archive_summary(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &
                 origin + egui::vec2(0.0, 10.0),
                 Align2::LEFT_TOP,
                 value,
-                FontId::proportional(14.0),
+                FontId::proportional(egui::lerp(14.0..=12.0, focus)),
                 color,
             );
         }
     });
 }
 
-fn archive_slots(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &ChatText) {
+fn archive_slots(
+    ui: &mut egui::Ui,
+    v: &Value,
+    icons: &mut Icons,
+    knowledge: &ChatText,
+    focus: f32,
+) {
     let abilities = ability_slots(v);
     // Each row has a label and up to eight slots. Size them together so the last
     // slot and its tooltip hit area stay fully inside the review pane.
@@ -146,7 +168,8 @@ fn archive_slots(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &Ch
         })
         .fold(38., f32::max);
     let width = ui.available_width();
-    let tile_width = ((width - label_width) / 8.0 - ui.spacing().item_spacing.x).clamp(20.0, 39.0);
+    let tile_width = ((width - label_width) / 8.0 - ui.spacing().item_spacing.x)
+        .clamp(18.0, egui::lerp(39.0..=28.0, focus));
     let tile_height = tile_width * 0.78;
     let mut tiles = TileContext {
         icons,

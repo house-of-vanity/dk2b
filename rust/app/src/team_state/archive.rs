@@ -6,6 +6,62 @@ use std::collections::BTreeMap;
 
 const CHECKPOINT_INTERVAL: i64 = 32;
 
+/// Recompute the short distance trend at the cursor, independently of the
+/// order in which the viewer opens or seeks through an existing recording.
+pub fn proximity_at(
+    db: &Connection,
+    match_id: i64,
+    cursor: f64,
+    local: &Value,
+    members: &mut [TeamMember],
+) -> Result<()> {
+    if members.is_empty() {
+        return Ok(());
+    }
+    let mut windows: Vec<_> = members
+        .iter()
+        .map(|_| super::proximity::Samples::default())
+        .collect();
+    let mut point = db.prepare_cached("SELECT game_clock,raw_json FROM gsi_packets
+        WHERE match_id=?1 AND game_clock BETWEEN ?2-2 AND ?2 ORDER BY game_clock DESC,id DESC LIMIT 1")?;
+    for seconds in [6., 4., 2.] {
+        let t = cursor - seconds;
+        let packet = point
+            .query_row(params![match_id, t], |r| {
+                Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()?;
+        let Some((observed, json)) = packet else {
+            continue;
+        };
+        let raw: Value = serde_json::from_str(&json)?;
+        let peers = history_at(db, match_id, observed)?;
+        for (window, member) in windows.iter_mut().zip(members.iter()) {
+            if let Some(peer) = peers.iter().find(|p| {
+                !p.stale
+                    && p.endpoint_id == member.endpoint_id
+                    && p.frame.same_player(&member.frame)
+            }) {
+                window.observe(observed, &raw, peer.frame.clock, &peer.frame.state);
+            } else {
+                *window = Default::default();
+            }
+        }
+    }
+    if let Some(clock) = local["map"]["clock_time"]
+        .as_f64()
+        .filter(|t| (cursor - t).abs() <= 3.)
+    {
+        for (mut window, member) in windows.into_iter().zip(members.iter_mut()) {
+            if !member.stale {
+                member.proximity_trend =
+                    window.observe(clock, local, member.frame.clock, &member.frame.state);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS teammate_changes(
@@ -127,6 +183,7 @@ pub fn record_stale(
         && !prior.stale
     {
         let member = TeamMember {
+            proximity_trend: None,
             endpoint_id: endpoint_id.to_owned(),
             nickname: prior.nickname.clone(),
             frame: prior.frame.clone(),
@@ -289,6 +346,7 @@ pub fn history_known_at(
         players.insert(
             frame.account_id.clone(),
             TeamMember {
+                proximity_trend: None,
                 endpoint_id: row.get(1)?,
                 nickname: row.get(2)?,
                 frame,

@@ -4333,3 +4333,75 @@ Game data is not yet verified for this build. Updates are automatic.	Game data i
 Hide item suggestions	Hide item suggestions
 Show item suggestions	Show item suggestions
 No current item suggestions.	No current item suggestions.
+Balance	Balance
+Survivability	Survivability
+Control	Control
+Support	Support
+Mobility	Mobility
+Draft	Draft
+Search heroes	Search heroes
+No heroes found	No heroes found
+Click a slot to choose a hero	Click a slot to choose a hero
+Invitations	Invitations
+Deal damage to enemy heroes with attacks or spells.	Deal damage to enemy heroes with attacks or spells.
+Dota 2 connection and overlay	Dota 2 connection and overlay
+Overlay renderer	Overlay renderer
+Transparent window	Transparent window
+Vulkan integration	Vulkan integration
+Save Dota setup	Save Dota setup
+Copy launch options	Copy launch options
+Save installs GSI and updates Steam launch options. Close Steam first if options need changing.	Save installs GSI and updates Steam launch options. Close Steam first if options need changing.
+Vulkan requires -vulkan and a Dota restart. Alt+D and Alt+I work in both modes.	Vulkan requires -vulkan and a Dota restart. Alt+D and Alt+I work in both modes.
+Vulkan unavailable on this platform	Vulkan unavailable on this platform
+Saving Dota setup…	Saving Dota setup…
+Vulkan integration error	Vulkan integration error
+Vulkan layer connected	Vulkan layer connected
+Waiting for Dota Vulkan · restart Dota	Waiting for Dota Vulkan · restart Dota
+Dota setup saved. Restart Dota.	Dota setup saved. Restart Dota.
+Developer mode	Developer mode
+Developer settings	Developer settings
+Developer note · click to mark this moment	Developer note · click to mark this moment
+Developer note	Developer note
+Comment (optional)	Comment (optional)
+Cancel note	Cancel note
+Done	Done
+Enable developer mode and configure a report server in Settings.	Enable developer mode and configure a report server in Settings.
+Network	Network
+Network profile	Network profile
+Online contacts	Online contacts
+Invisible mode	Invisible mode
+Contacts	Contacts
+Live matches	Live matches
+Contact ID	Contact ID
+Add contact	Add contact
+Search contacts	Search contacts
+Request sent	Request sent
+Contact requests	Contact requests
+Add contacts once; matching games connect automatically.	Add contacts once; matching games connect automatically.
+In game	In game
+Online	Online
+Dota 2	Dota 2
+No visible live matches	No visible live matches
+Match	Match
+contacts in game	contacts in game
+Changing ID disconnects contacts. Share the new ID with your contacts.	Changing ID disconnects contacts. Share the new ID with your contacts.
+Invisible	Invisible
+No matching contacts	No matching contacts
+GB	GB
+History limit	History limit
+Return to 1 GB?	Return to 1 GB?
+Oldest matches to delete: {0}	Oldest matches to delete: {0}
+Turn off	Turn off
+Drag to adjust, or click the value and enter MB.	Drag to adjust, or click the value and enter MB.
+Vital stats	Vital stats
+Attack	Attack
+Apply setup	Apply setup
+Open replay overlay	Open replay overlay
+Item advice	Item advice
+AI item suggestions saved at this moment	AI item suggestions saved at this moment
+No item suggestions saved at this moment	No item suggestions saved at this moment
+Distance: {0} units	Distance: {0} units
+{0} units · closing	{0} units · closing
+{0} units · moving away	{0} units · moving away
+Expand chat	Expand chat
+Collapse chat	Collapse chat

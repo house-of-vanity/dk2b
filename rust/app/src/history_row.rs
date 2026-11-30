@@ -41,6 +41,38 @@ fn age(ms: i64, language: Language) -> String {
     }
 }
 
+pub(super) fn mode_label(game: &MatchSummary, language: Language) -> String {
+    let mode = match game.mode.as_str() {
+        "Local bots / test" => language.text("Local bots"),
+        s if s.starts_with("Mode unavailable") => language.text("Online match"),
+        "All Pick" => language.text("All Pick"),
+        "Ranked All Pick" => language.text("Ranked All Pick"),
+        "Captains Mode" => language.text("Captains Mode"),
+        "Random Draft" => language.text("Random Draft"),
+        "Single Draft" => language.text("Single Draft"),
+        "All Random" => language.text("All Random"),
+        "Turbo" => language.text("Turbo"),
+        s => s,
+    };
+    match mode.strip_prefix("Mode ") {
+        Some(code) => format!("{} {code}", language.text("Mode")),
+        None => mode.to_owned(),
+    }
+}
+
+pub(super) fn outcome(
+    game: &MatchSummary,
+    live: bool,
+    language: Language,
+) -> (&'static str, Color32) {
+    match game.result.as_str() {
+        "Win" => (language.text("Victory"), ACTIVE),
+        "Loss" => (language.text("Defeat"), Color32::from_rgb(239, 146, 138)),
+        _ if live => (language.text("Live"), ACTIVE),
+        _ => (language.text("Partial"), SECONDARY),
+    }
+}
+
 pub fn show(
     ui: &mut Ui,
     game: &MatchSummary,
@@ -87,28 +119,8 @@ pub fn show(
             SECONDARY,
         );
     }
-    let mode = match game.mode.as_str() {
-        "Local bots / test" => language.text("Local bots"),
-        s if s.starts_with("Mode unavailable") => language.text("Online match"),
-        "All Pick" => language.text("All Pick"),
-        "Ranked All Pick" => language.text("Ranked All Pick"),
-        "Captains Mode" => language.text("Captains Mode"),
-        "Random Draft" => language.text("Random Draft"),
-        "Single Draft" => language.text("Single Draft"),
-        "All Random" => language.text("All Random"),
-        "Turbo" => language.text("Turbo"),
-        s => s,
-    };
-    let mode = match mode.strip_prefix("Mode ") {
-        Some(code) => format!("{} {code}", language.text("Mode")),
-        None => mode.to_owned(),
-    };
-    let (result, color) = match game.result.as_str() {
-        "Win" => (language.text("Victory"), ACTIVE),
-        "Loss" => (language.text("Defeat"), Color32::from_rgb(239, 146, 138)),
-        _ if live => (language.text("Live"), ACTIVE),
-        _ => (language.text("Partial"), SECONDARY),
-    };
+    let mode = mode_label(game, language);
+    let (result, color) = outcome(game, live, language);
     let result_box = p.text(
         egui::pos2(right, row.top() + 12.),
         Align2::RIGHT_CENTER,
