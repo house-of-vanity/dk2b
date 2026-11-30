@@ -119,6 +119,7 @@ pub(crate) fn project<'a>(
     mana_regen: Option<f64>,
     age: f64,
 ) -> Timing<'a> {
+    let mana_regen = mana_regen.or_else(|| raw["hero"]["mana_regen"].as_f64());
     project_with(raw, mana_regen, age, |name, ability| {
         knowledge.with_definition("abilities", name, |definition| {
             evidence(ability, &raw["hero"], definition)
@@ -296,6 +297,27 @@ fn project_with<'a>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn live_regen_is_used_when_snapshot_metrics_are_not_yet_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let knowledge = ChatText::new(dir.path().into());
+        let raw = json!({"hero":{"alive":true,"mana":40,"max_mana":200,"mana_regen":2},
+            "abilities":{"ability0":{"name":"test_spell","level":1,"mana_cost":100,
+                "cooldown":5,"can_cast":false}}});
+        assert_eq!(
+            project(&raw, &knowledge, None, 0.).timer,
+            expected(30, true)
+        );
+        assert_eq!(
+            project(&raw, &knowledge, None, 5.).timer,
+            expected(25, true)
+        );
+        assert_eq!(
+            project(&raw, &knowledge, Some(4.), 0.).timer,
+            expected(15, true)
+        );
+    }
 
     fn projection(raw: &Value, regen: Option<f64>, age: f64) -> Timing<'_> {
         project_with(raw, regen, age, |_, ability| {

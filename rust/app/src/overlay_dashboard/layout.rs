@@ -68,16 +68,6 @@ pub(super) fn text(ui: &mut Ui, rect: Rect, id: egui::Id, text: &str, size: f32,
     }
 }
 
-pub(super) fn numeric(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
-    ui.painter_at(rect).text(
-        rect.right_center(),
-        egui::Align2::RIGHT_CENTER,
-        text,
-        FontId::monospace(size),
-        color,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

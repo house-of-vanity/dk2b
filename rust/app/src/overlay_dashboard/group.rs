@@ -9,7 +9,7 @@ use crate::{
 };
 
 const MANA_TIMER: Color32 = Color32::from_rgb(84, 153, 211);
-const BUYBACK_SPACE: f32 = 17.;
+const BUYBACK_SPACE: f32 = 12.;
 
 enum MiniState {
     Ready,
@@ -115,7 +115,21 @@ impl<'a> Row<'a> {
             ),
             Timer::Dead => ("—".into(), MUTED, language.text("Hero is dead")),
             Timer::NoActiveSpells => ("—".into(), MUTED, language.text("No learned active spells")),
-            Timer::Unknown(reason) => ("—".into(), MUTED, reason.text(language)),
+            Timer::Unknown(reason) => (
+                "—".into(),
+                if matches!(
+                    reason,
+                    spell_timing::Reason::RegenUnknown
+                        | spell_timing::Reason::NoRegen
+                        | spell_timing::Reason::ManaCapacity
+                        | spell_timing::Reason::ConflictingMana
+                ) {
+                    MANA_TIMER
+                } else {
+                    MUTED
+                },
+                reason.text(language),
+            ),
         };
         (value, color, hint)
     }
@@ -426,7 +440,7 @@ fn draw_teleport(
 
 fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText, compact: bool) {
     let language = lang(ui);
-    let mini = compact.then(|| MiniState::from_row(row));
+    let mini = Some(MiniState::from_row(row));
     let unconfirmed_life =
         matches!(mini, Some(MiniState::Unconfirmed)) && row.raw["hero"]["alive"] != true;
     let unconfirmed_spells = row.stale || unconfirmed_life;
@@ -461,14 +475,14 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
     let row_rect = bounds.shrink2(egui::vec2(if compact { 2. } else { 4. }, 0.));
     let mid = row_rect.center().y;
     let painter = ui.painter_at(row_rect);
-    let label = if let Ok(seconds) = label.parse::<f64>() {
+    let label = if let (Some(MiniState::Dead(_)), Ok(seconds)) = (&mini, label.parse::<f64>()) {
         super::layout::clock(seconds)
     } else {
         label
     };
     let timer = painter.layout_no_wrap(label, FontId::monospace(10.), color);
-    // Always budget the coin and a minutes-and-seconds respawn clock, even while this player is alive.
-    let timer_width = if compact { 45. } else { 25. };
+    // One stable badge holds readiness or the stacked respawn and buyback state.
+    let timer_width = 28.;
     let tp_width = if compact { 27. } else { 22. };
     let timer_rect = Rect::from_min_max(
         egui::pos2(row_rect.right() - timer_width - tp_width, row_rect.top()),
@@ -476,7 +490,7 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
     );
     let count = row.timing.slots.len().min(8);
     let gap = 1.;
-    let fixed_name = if compact { 42. } else { 51. };
+    let fixed_name = if compact { 54. } else { 58. };
     let area =
         timer_rect.left() - row_rect.left() - avatar_side - fixed_name - gap * (count as f32 + 1.);
     let side = if count == 0 {
@@ -484,7 +498,7 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
     } else {
         (area / count as f32).clamp(1., max_icon)
     };
-    let name_width = fixed_name;
+    let name_width = fixed_name + (area - count as f32 * side).max(0.);
     let avatar = Rect::from_min_size(
         egui::pos2(row_rect.left(), mid - avatar_side / 2.),
         egui::Vec2::splat(avatar_side),
@@ -517,10 +531,7 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
             let value = (!row.stale)
                 .then(|| row.raw["hero"][field].as_f64())
                 .flatten();
-            let track = Rect::from_min_size(
-                line.min + egui::vec2(0., 2.),
-                egui::vec2((line.width() - 33.).max(1.), 3.),
-            );
+            let track = Rect::from_min_size(line.min, egui::vec2(line.width(), 7.));
             painter.rect_filled(track, 0., Color32::from_white_alpha(24));
             if let Some(ratio) = value
                 .zip(row.raw["hero"][maximum].as_f64())
@@ -536,7 +547,24 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
                     tint,
                 );
             }
-            super::layout::numeric(ui, line, &super::layout::number(value), 8., tint);
+            let digits = match value {
+                Some(v) if field == "health" && v > 5000. => format!("{:.1}k", v / 1000.),
+                _ => super::layout::number(value),
+            };
+            painter.text(
+                line.right_center() + egui::vec2(1., 1.),
+                Align2::RIGHT_CENTER,
+                &digits,
+                FontId::monospace(8.),
+                Color32::BLACK,
+            );
+            painter.text(
+                line.right_center(),
+                Align2::RIGHT_CENTER,
+                digits,
+                FontId::monospace(8.),
+                Color32::WHITE,
+            );
         }
         identity = identity.union(name_rect);
         x += name_width;
@@ -599,17 +627,26 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
         egui::vec2(21., 16.),
     );
     draw_teleport(ui, row, tp, response.id.with("tp"), icons, knowledge);
-    let text_at = egui::pos2(
-        timer_rect.right() - timer.size().x,
-        mid - timer.size().y * 0.5,
-    );
-    ui.painter_at(timer_rect).galley(text_at, timer, color);
+    painter.rect_filled(timer_rect.shrink(1.), 3., color.gamma_multiply(0.10));
     let mut timer_hover = timer_rect;
     if let Some(MiniState::Dead(death)) = mini {
-        timer_hover.min.x = timer_rect.left() + BUYBACK_SPACE;
-        let buyback_rect = Rect::from_min_max(
-            egui::pos2(timer_rect.left(), row_rect.top()),
-            egui::pos2(timer_rect.left() + BUYBACK_SPACE - 1., row_rect.bottom()),
+        painter.text(
+            egui::pos2(timer_rect.center().x, timer_rect.top() + 6.),
+            Align2::CENTER_CENTER,
+            &timer.job.text,
+            FontId::monospace(10.),
+            Color32::WHITE,
+        );
+        painter.text(
+            egui::pos2(timer_rect.left() + 7., timer_rect.bottom() - 6.),
+            Align2::CENTER_CENTER,
+            glyph("skull"),
+            FontId::proportional(12.),
+            Color32::WHITE,
+        );
+        let buyback_rect = Rect::from_center_size(
+            egui::pos2(timer_rect.right() - 7., timer_rect.bottom() - 6.),
+            egui::vec2(BUYBACK_SPACE, 11.),
         );
         let (coin, hint) = match death.buyback {
             Buyback::Available => (GOLD, language.text("Buyback available")),
@@ -620,11 +657,26 @@ fn draw_row(ui: &mut Ui, row: &Row<'_>, icons: &mut Icons, knowledge: &ChatText,
             buyback_rect.center(),
             Align2::CENTER_CENTER,
             glyph("coins"),
-            FontId::proportional(13.),
+            FontId::proportional(11.),
             coin,
         );
+        if death.buyback != Buyback::Available {
+            painter.line_segment(
+                [buyback_rect.left_bottom(), buyback_rect.right_top()],
+                egui::Stroke::new(1.3_f32, Color32::GRAY),
+            );
+        }
+        timer_hover.max.y = timer_rect.center().y;
         ui.interact(buyback_rect, response.id.with("buyback"), Sense::hover())
             .hud_hover(hint);
+    } else {
+        painter.text(
+            timer_rect.center(),
+            Align2::CENTER_CENTER,
+            &timer.job.text,
+            FontId::monospace(15.0_f32.min(26. / (timer.job.text.len().max(1) as f32 * 0.61))),
+            color,
+        );
     }
     ui.interact(timer_hover, response.id.with("time"), Sense::hover())
         .hud_hover_ui(|ui| player_hint(ui, row, hint, color, compact, icons, knowledge));
@@ -902,12 +954,12 @@ mod tests {
                     })
                     .unwrap()
                     .1;
-                assert!((timer.right() - 205.).abs() < 0.5);
+                assert!((timer.center().x - 191.).abs() < 0.5);
                 assert!(!text.iter().any(|(s, _, _)| ["Ready", "Dead", "Готово", "Мёртв"].contains(&s.as_str())));
                 let shown = text.iter().find(|(s, _, _)| s == glyph("coins"));
                 assert_eq!(shown.map(|(_, _, c)| *c), coin);
                 if let Some((_, icon, _)) = shown {
-                    assert!(spells[5].right() < icon.left() && icon.right() < timer.left());
+                    assert!(spells[5].right() < icon.left() && icon.top() > timer.center().y);
                     frame(Some(icon.center()));
                     let tooltip = text_shapes(&frame(None));
                     assert!(tooltip.iter().any(|(text, _, _)| text == hint), "{hint}");
@@ -941,6 +993,8 @@ mod tests {
                     });
                 }
                 for (compact, width) in [
+                    (true, 184.),
+                    (false, 192.),
                     (true, 234.),
                     (true, 244.),
                     (true, 260.),
@@ -1106,7 +1160,7 @@ mod tests {
                     .find(|(s, _, _)| s == if stale { "—" } else { "30" })
                     .expect("Peer timer");
                 assert!(remote.top() > local.bottom());
-                assert!((remote.right() - local.right()).abs() < 1.);
+                assert!((remote.center().x - local.center().x).abs() < 1.);
                 assert_eq!(*color, if stale { MUTED } else { MANA_TIMER });
                 assert_eq!(text.iter().any(|(s, _, _)| s == "2"), !stale);
             }
