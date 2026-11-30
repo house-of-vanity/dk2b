@@ -43,8 +43,9 @@ If the tray cannot initialize, closing minimizes the window instead.
    Each player has one row with an avatar and up to six spell icons in HUD slot
    order. Hero status and teleport align at the right edge across all party rows.
    Spells and the TP scroll share a radial cooldown sweep. The scroll shows its
-   remaining time in small outlined digits at the center of the icon. A dead hero
-   has a respawn timer above a skull and a buyback indicator. A gold coin means
+   remaining time in small outlined digits at the center of the icon. A dead hero's
+   portrait turns red with a skull in the center. The status column shows the
+   respawn timer and buyback indicator. A gold coin means
    buyback is available, a crossed gray coin means unavailable, and a question
    mark means the game has not supplied enough data. The outward arrows restore the
    full dashboard. The app remembers the last size mode.

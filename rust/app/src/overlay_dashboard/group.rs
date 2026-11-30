@@ -11,6 +11,7 @@ use crate::{
 const MANA_TIMER: Color32 = Color32::from_rgb(143, 205, 255);
 const ICON_DETAIL: Color32 = Color32::from_rgb(26, 31, 37);
 const DEATH_INK: Color32 = Color32::from_rgb(251, 221, 212);
+const DEAD_PORTRAIT_WASH: Color32 = Color32::from_rgba_unmultiplied_const(134, 18, 34, 98);
 const BUYBACK_MUTED: Color32 = Color32::from_rgb(155, 164, 175);
 const AVATAR: f32 = 18.;
 const BADGE: f32 = 24.;
@@ -248,7 +249,7 @@ fn draw_rows(
     }
 }
 
-fn portrait(ui: &Ui, row: &Row<'_>, rect: Rect, icons: &mut Icons) {
+fn portrait(ui: &Ui, row: &Row<'_>, rect: Rect, dead: bool, icons: &mut Icons) {
     let texture = row
         .avatar
         .and_then(|hash| icons.get(ui.ctx(), "avatars", hash))
@@ -258,13 +259,15 @@ fn portrait(ui: &Ui, row: &Row<'_>, rect: Rect, icons: &mut Icons) {
         let [w, h] = tex.size();
         let half = (h as f32 / w.max(1) as f32).min(1.) * 0.5;
         let uv = Rect::from_min_max(egui::pos2(0.5 - half, 0.), egui::pos2(0.5 + half, 1.));
-        p.image(
-            tex.id(),
-            rect,
-            uv,
-            if row.stale { MUTED } else { Color32::WHITE },
-        );
-    } else {
+        let tint = if dead {
+            Color32::from_rgb(226, 95, 98)
+        } else if row.stale {
+            MUTED
+        } else {
+            Color32::WHITE
+        };
+        p.image(tex.id(), rect, uv, tint);
+    } else if !dead {
         p.rect_filled(rect, 3., Color32::from_white_alpha(18));
         let initial = row
             .nickname
@@ -280,6 +283,10 @@ fn portrait(ui: &Ui, row: &Row<'_>, rect: Rect, icons: &mut Icons) {
             FontId::proportional(12.),
             MUTED,
         );
+    }
+    if dead {
+        p.rect_filled(rect, 0., DEAD_PORTRAIT_WASH);
+        paint_skull(&p, rect.center(), 1.35);
     }
 }
 
@@ -464,25 +471,28 @@ fn draw_teleport(
     ));
 }
 
-/// Two silhouettes stay distinct at the HUD's native size, even over a bright game scene.
-fn death_badge(ui: &mut Ui, rect: Rect, id: egui::Id, buyback: Buyback) {
-    let p = ui.painter_at(rect);
-    let y = rect.bottom() - 6.5;
-    let skull = egui::pos2(rect.left() + 6.5, y);
-    p.circle_filled(skull - egui::vec2(0., 0.7), 3.8, DEATH_INK);
+fn paint_skull(p: &egui::Painter, center: egui::Pos2, scale: f32) {
+    let at = |x, y| center + egui::vec2(x, y) * scale;
+    p.circle_filled(at(0., -0.5), 3.75 * scale, DEATH_INK);
     p.rect_filled(
-        Rect::from_center_size(skull + egui::vec2(0., 2.), egui::vec2(4.8, 3.5)),
+        Rect::from_center_size(at(0., 2.5), egui::vec2(4.8, 3.5) * scale),
         1.,
         DEATH_INK,
     );
     for x in [-1.65, 1.65] {
-        p.circle_filled(skull + egui::vec2(x, -0.4), 0.95, ICON_DETAIL);
+        p.circle_filled(at(x, -0.2), 0.95 * scale, ICON_DETAIL);
     }
     p.line_segment(
-        [skull + egui::vec2(0., 2.6), skull + egui::vec2(0., 4.)],
-        egui::Stroke::new(0.9_f32, ICON_DETAIL),
+        [at(0., 2.8), at(0., 4.1)],
+        egui::Stroke::new(0.9 * scale, ICON_DETAIL),
     );
+}
 
+/// Two silhouettes stay distinct at the HUD's native size, even over a bright game scene.
+fn death_badge(ui: &mut Ui, rect: Rect, id: egui::Id, buyback: Buyback) {
+    let p = ui.painter_at(rect);
+    let y = rect.bottom() - 6.5;
+    paint_skull(&p, egui::pos2(rect.left() + 6.5, y), 1.);
     let coin = egui::pos2(rect.right() - 6.5, y);
     let hint = match buyback {
         Buyback::Available => {
@@ -590,7 +600,7 @@ fn draw_row(
         egui::pos2(bounds.left(), mid - AVATAR / 2.),
         egui::Vec2::splat(AVATAR),
     );
-    portrait(ui, row, avatar, icons);
+    portrait(ui, row, avatar, death.is_some(), icons);
     let name_rect = Rect::from_min_size(
         egui::pos2(avatar.right() + GAP, top),
         egui::vec2(name_width, row_height),
@@ -1121,6 +1131,7 @@ mod tests {
                     language.text("Buyback status unknown"),
                 ),
                 (&unconfirmed, "—", None, ""),
+                (&ready, "0", None, ""),
             ] {
                 let mut frame = |pointer| {
                     render(
@@ -1158,15 +1169,50 @@ mod tests {
                     .1;
                 assert!(timer.left() > spells[5].right());
                 assert!(!text.iter().any(|(s, _, _)| ["Ready", "Dead", "Готово", "Мёртв"].contains(&s.as_str())));
+                let dead_portrait = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == DEAD_PORTRAIT_WASH => Some(r.rect),
+                    _ => None,
+                });
+                assert_eq!(dead_portrait.is_some(), buyback.is_some());
+                if let Some(avatar) = dead_portrait {
+                    assert_eq!(avatar.size(), egui::Vec2::splat(AVATAR));
+                    let silhouette = output
+                        .shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            egui::Shape::Circle(c)
+                                if c.fill == DEATH_INK && avatar.contains(c.center) =>
+                            {
+                                Some(Rect::from_center_size(
+                                    c.center,
+                                    egui::Vec2::splat(2. * c.radius),
+                                ))
+                            }
+                            egui::Shape::Rect(r)
+                                if r.fill == DEATH_INK && avatar.contains_rect(r.rect) =>
+                            {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .fold(Rect::NOTHING, Rect::union);
+                    assert!(avatar.contains_rect(silhouette));
+                    assert!(silhouette.center().distance(avatar.center()) < 0.01);
+                    assert!(silhouette.width() > AVATAR / 2.);
+                }
                 let skull = output.shapes.iter().find_map(|s| match &s.shape {
-                    egui::Shape::Circle(c) if c.fill == DEATH_INK => Some(c),
+                    egui::Shape::Circle(c)
+                        if c.fill == DEATH_INK && c.center.x > spells[5].right() =>
+                    {
+                        Some(c)
+                    }
                     _ => None,
                 });
                 assert_eq!(skull.is_some(), buyback.is_some());
                 if let Some(expected) = buyback {
                     let skull = skull.unwrap();
                     assert!(skull.center.y - skull.radius >= timer.bottom() - 1.);
-                    let coin = egui::pos2(badge_x + BADGE / 2. - 6.5, skull.center.y + 0.7);
+                    let coin = egui::pos2(badge_x + BADGE / 2. - 6.5, skull.center.y + 0.5);
                     assert!(skull.center.x + skull.radius < coin.x - 4.);
                     assert_eq!(
                         output.shapes.iter().any(|s| matches!(&s.shape,
@@ -1285,7 +1331,7 @@ mod tests {
     }
 
     #[test]
-    fn expired_peer_respawn_or_disconnect_clears_the_buyback_and_row_tint() {
+    fn expired_peer_respawn_or_disconnect_clears_the_portrait_and_buyback() {
         let dir = tempfile::tempdir().unwrap();
         let knowledge = ChatText::new(dir.path().into());
         let mut icons = Icons::new(crate::config::Config {
@@ -1323,6 +1369,12 @@ mod tests {
                 None,
             );
             let confirmed = seconds == "5";
+            assert_eq!(
+                output.shapes.iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == DEAD_PORTRAIT_WASH)
+                ),
+                confirmed
+            );
             let text = text_shapes(&output);
             if disconnected {
                 assert!(text.is_empty());
