@@ -142,6 +142,14 @@ impl BuddyApp {
                     .on_hover_text(s.map(|s| diagnostic(l, &s.health.message)).unwrap_or_default());
                 ui.separator();
                 ui.small(l.text(if s.is_some_and(|s| s.overlay_ai_enabled) { "AI enabled" } else { "AI off" }));
+                if let Some(raw) = s.and_then(|s|s.live.as_ref()) {
+                    let reference = s.and_then(|s|s.overlay_plan.as_ref()).and_then(|p|p.reference.as_ref());
+                    let verified = reference.is_some_and(|v| v["verified"] == true);
+                    let build = raw["dk2b_game_version"]["client"].as_str().unwrap_or("?");
+                    let label = format!("Dota {build} {}", if verified { "✓" } else { "~" });
+                    let hint = l.text(if verified { "Game data matches this build." } else { "Game data is not yet verified for this build. Updates are automatic." });
+                    ui.add_sized([96.,18.],egui::Label::new(RichText::new(label).small().color(if verified { MINT } else { MUTED })).truncate()).on_hover_text(hint);
+                }
                 if self.test_preview { ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.small(l.text("Demo")).on_hover_text(l.text("TEST PREVIEW · synthetic data; demonstration text is not an AI response"));
                 }); }

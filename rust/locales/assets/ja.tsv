@@ -4322,3 +4322,14 @@ Database path	DB パス
 Packets received	受信
 Packets saved	保存
 Packets ignored	スキップ
+Physical defense	物理防御
+Magic defense	魔法防御
+Continue your current inventory and adapt to this match.	現在の装備を活かして試合に適応する。
+Survive attacks and physical damage.	通常攻撃と物理ダメージに耐える。
+Survive spell damage and enemy disables.	魔法ダメージと行動阻害に耐える。
+Keep buying items to get recommendations.	アイテムを購入すると、おすすめが表示されます。
+Game data matches this build.	ゲームのバージョンとデータが一致しています。
+Game data is not yet verified for this build. Updates are automatic.	このバージョンのデータは未確認です。自動更新されます。
+Hide item suggestions	おすすめを閉じる
+Show item suggestions	おすすめを開く
+No current item suggestions.	現在、新しいおすすめはありません。

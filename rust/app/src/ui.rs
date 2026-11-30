@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct OverlayPrefs {
+    shop_expanded: bool,
     opacity: f32,
     position: [f32; 2],
     compact: bool,
@@ -38,6 +39,7 @@ struct OverlayPrefs {
 impl Default for OverlayPrefs {
     fn default() -> Self {
         Self {
+            shop_expanded: true,
             opacity: 0.78,
             position: [30.0, 70.0],
             compact: false,
@@ -52,7 +54,7 @@ impl OverlayPrefs {
     }
 
     fn overlay_width(&self) -> f32 {
-        if self.compact { 198.0 } else { 212.0 }
+        if self.compact { 190.0 } else { 198.0 }
     }
 
     fn panel_margin(&self) -> f32 {
@@ -1218,6 +1220,7 @@ impl BuddyApp {
                 &self.chat_text,
                 self.interactive,
                 self.prefs.compact,
+                &mut self.prefs.shop_expanded,
             ) {
                 self.send(command);
             }
@@ -1378,7 +1381,13 @@ impl eframe::App for BuddyApp {
                     self.overlay = false;
                 }
                 if compact == self.prefs.compact {
-                    let min_height = if compact { 32.0 } else { 85.0 };
+                    let min_height = if !self.prefs.shop_expanded {
+                        24.0
+                    } else if compact {
+                        32.0
+                    } else {
+                        85.0
+                    };
                     let height = panel_size.y.ceil().clamp(min_height, 850.0);
                     let mut target =
                         egui::vec2(self.prefs.overlay_width(), height) * self.prefs.scale();

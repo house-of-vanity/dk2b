@@ -63,7 +63,7 @@ pub fn compact(raw: &Value) -> Value {
             }
         }
     }
-    json!({"map":select("map",&["matchid","clock_time","game_state","radiant_score","dire_score","win_team","paused","daytime","customgamename"]),
+    json!({"dk2b_game_version":raw["dk2b_game_version"],"map":select("map",&["matchid","clock_time","game_state","radiant_score","dire_score","win_team","paused","daytime","customgamename"]),
         "hero":select("hero",&["name","level","alive","health","max_health","mana","max_mana","respawn_seconds","buyback_cost","buyback_cooldown","stunned","silenced","hexed","smoked","aghanims_scepter","aghanims_shard"]),
         "player":select("player",&["team_name","kills","deaths","assists","last_hits","denies","gold","gpm","xpm","net_worth"]),
         "items":raw.get("items"),"owned_shop_items":raw["items"].as_object().map(|_| crate::purchase_progress::owned_items(raw).collect::<Vec<_>>()),
@@ -365,16 +365,6 @@ fn loadout_signature(raw: &Value, section: &str) -> Value {
     }
     Value::Object(result)
 }
-
-pub async fn lookup(directory: &std::path::Path, args: &Value) -> Result<Value> {
-    dk2b_dota_assets::knowledge::lookup(directory, args, false, crate::knowledge::canonical).await
-}
-
-pub async fn lookup_cached(directory: &std::path::Path, args: &Value) -> Result<Value> {
-    dk2b_dota_assets::knowledge::lookup(directory, args, true, crate::knowledge::canonical).await
-}
-
-pub(crate) use dk2b_dota_assets::knowledge::load_dataset;
 
 /// Initial prompt only; full observed state remains available through typed tools and SQLite.
 pub fn prompt_snapshot(context: &Value, live: bool) -> Value {

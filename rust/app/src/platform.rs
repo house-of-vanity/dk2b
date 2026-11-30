@@ -125,7 +125,7 @@ fn library_paths(input: &str) -> Vec<PathBuf> {
     result
 }
 
-fn dota_dir() -> Option<PathBuf> {
+pub(crate) fn dota_dir() -> Option<PathBuf> {
     if let Some(path) = env::var_os("DOKA_DOTA_DIR") {
         let path = PathBuf::from(path);
         if path.join("game/dota").is_dir() {

@@ -58,6 +58,9 @@ pub(crate) fn export(
         comment: comment.to_owned(),
         created_ms: crate::model::now_ms(),
         summary,
+        reference: crate::game_reference::read(&db, match_id)?
+            .map(|b| serde_json::to_value(b))
+            .transpose()?,
         cursor: Cursor {
             packet_id: cursor.packet_id,
             requested_clock: cursor.requested_clock,
@@ -229,6 +232,13 @@ mod tests {
         AiDb::new(path.clone())?;
         let match_id = store.append(&packet("42", "sniper", 77, 990), 1000)?;
         let anchor = store.detail(match_id)?.packet_id;
+        let mut reference = dk2b_dota_assets::reference::Bundle {
+            items: json!({"gungir":{"cost":4650}}),
+            abilities: json!({}),
+            ..Default::default()
+        };
+        reference.seal();
+        crate::game_reference::save(store.connection(), match_id, &reference)?;
         let recorded = OverlayPlan {
             hero: "sniper".into(),
             selected_intent: "attack".into(),
@@ -278,6 +288,10 @@ mod tests {
             assert!(!bytes.contains(secret), "{secret}");
         }
         let decoded: Report = serde_json::from_str(&bytes)?;
+        assert_eq!(
+            decoded.reference.as_ref().unwrap()["digest"],
+            reference.digest
+        );
         decoded.validate().map_err(anyhow::Error::msg)?;
         assert_eq!(decoded.comment, "Bad purchase");
         assert_eq!(decoded.cursor.requested_clock, Some(77.5));

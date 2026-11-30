@@ -10,6 +10,7 @@ impl BuddyApp {
             &self.chat_text,
             self.interactive,
             true,
+            &mut self.prefs.shop_expanded,
         ) {
             self.send(command);
         }

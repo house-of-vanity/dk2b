@@ -25,12 +25,9 @@ pub fn owned_items(raw: &Value) -> impl Iterator<Item = &str> {
         .as_object()
         .into_iter()
         .flatten()
-        .filter(move |(key, item)| {
-            inventory_slot(key)
-                && !player
-                    .zip(item["purchaser"].as_u64())
-                    .is_some_and(|(me, bought_by)| me != bought_by)
-        })
+        // purchaser is provenance, not possession. A transferred item still
+        // occupies the hero's slot (and GSI's index domains can differ).
+        .filter(move |(key, _)| inventory_slot(key))
         .filter_map(|(_, item)| item_name(item));
     // Dota's courier item has its own owner field; a courier may carry items
     // purchased by a different player. Missing ownership is insufficient.
@@ -44,6 +41,61 @@ pub fn owned_items(raw: &Value) -> impl Iterator<Item = &str> {
         })
         .filter_map(|(_, item)| item_name(item));
     hero.chain(courier)
+}
+
+/// Engine variants and completed boot upgrades satisfy the original pick.
+pub fn owns_recommendation(raw: &Value, target: &str) -> bool {
+    let target = target.trim_start_matches("item_");
+    owned_items(raw).any(|id| {
+        id == target
+            || matches!(
+                (target, id),
+                (
+                    "tranquil_boots",
+                    "tranquil_boots2" | "tranquil_boots_2" | "bearing"
+                ) | ("arcane_boots", "guardian_greaves")
+                    | ("travel_boots", "travel_boots_2")
+                    | (
+                        "boots",
+                        "power_treads"
+                            | "phase_boots"
+                            | "arcane_boots"
+                            | "tranquil_boots"
+                            | "tranquil_boots2"
+                            | "travel_boots"
+                            | "travel_boots_2"
+                            | "guardian_greaves"
+                            | "bearing"
+                    )
+            )
+    })
+}
+
+#[cfg(test)]
+mod recommendation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn completed_and_broken_boots_remove_only_satisfied_picks() {
+        for (owned, target) in [
+            ("tranquil_boots", "tranquil_boots"),
+            ("tranquil_boots2", "tranquil_boots"),
+            ("bearing", "tranquil_boots"),
+            ("guardian_greaves", "arcane_boots"),
+            ("travel_boots_2", "travel_boots"),
+        ] {
+            let raw = json!({"items":{"slot0":{"name":format!("item_{owned}")}}});
+            assert!(
+                owns_recommendation(&raw, target),
+                "{owned} satisfies {target}"
+            );
+            assert!(!owns_recommendation(&raw, "blink"));
+        }
+        let raw = json!({"player":{"player_slot":1},
+            "items":{"slot0":{"name":"item_tranquil_boots","purchaser":2}}});
+        assert!(owns_recommendation(&raw, "tranquil_boots"));
+    }
 }
 
 /// Native GSI currently omits quickbuy. Only consume explicit item names from
@@ -77,10 +129,6 @@ pub struct Assembly {
 }
 
 impl Assembly {
-    pub fn past_half(&self) -> bool {
-        u128::from(self.owned) * 2 > u128::from(self.total)
-    }
-
     #[cfg(test)]
     pub fn percent(&self) -> u64 {
         ((u128::from(self.owned) * 100 + u128::from(self.total) / 2) / u128::from(self.total))
@@ -201,7 +249,7 @@ mod tests {
         );
         raw["items"]["slot6"] = json!({"name":"empty"});
         let a = assembled(&raw, "pike", false, |k| catalog.get(k)).unwrap();
-        assert_eq!((a.owned, a.parts.len()), (480, 3));
+        assert_eq!((a.owned, a.parts.len()), (580, 4));
         assert!(!quickbuy_items(&raw).any(|i| i == "pike"));
         assert!(quickbuy_items(&raw).any(|i| i == "stick"));
         assert!(!owned_items(&raw).any(|i| i == "stick"));

@@ -30,6 +30,9 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 struct Inner {
+    shop_visible: bool,
+    reference_match: Option<i64>,
+    game_version: dk2b_dota_assets::reference::GameVersion,
     team: team::LiveTeam,
     live_updates: tokio::sync::watch::Sender<Option<Arc<LiveUpdate>>>,
     metrics: crate::overlay_metrics::PlayerMetrics,
@@ -107,6 +110,9 @@ impl Inner {
     }
 
     fn plan_work(&mut self, manual: bool) -> Result<Option<crate::overlay_coach::Work>> {
+        if !self.shop_visible && !manual {
+            return Ok(None);
+        }
         let (Some(id), Some(packet)) = (self.live_match_id, self.live.as_ref()) else {
             anyhow::ensure!(!manual, "No current recorded match");
             return Ok(None);
@@ -164,6 +170,74 @@ async fn icon(
 }
 
 impl AppState {
+    async fn ensure_reference(&self) {
+        let capture = self
+            .blocking(|s| {
+                let Some(id) = s.live_match_id else {
+                    return Ok(None);
+                };
+                if s.reference_match == Some(id) {
+                    return Ok(None);
+                }
+                let Some(raw) = s.live.as_ref() else {
+                    return Ok(None);
+                };
+                let version = crate::game_reference::version(raw);
+                let hero = raw["hero"]["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim_start_matches("npc_dota_hero_")
+                    .to_owned();
+                let existing = crate::game_reference::read(s.store.connection(), id)?;
+                s.reference_match = Some(id);
+                Ok(Some((id, version, hero, existing)))
+            })
+            .await;
+        let Ok(Some((id, version, hero, existing))) = capture else {
+            return;
+        };
+        let state = self.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let bundle = match existing {
+                    Some(bundle) => bundle,
+                    None => {
+                        let bundle = dk2b_dota_assets::reference::resolve(
+                            &state.dir.join("knowledge"),
+                            version,
+                        )
+                        .await?;
+                        dk2b_dota_assets::reference::with_heroes(bundle, &[hero]).await?
+                    }
+                };
+                state
+                    .blocking(move |s| {
+                        crate::game_reference::save(s.store.connection(), id, &bundle)?;
+                        if s.live_match_id == Some(id) {
+                            s.coach.set_reference(&bundle);
+                            s.record_plan();
+                        }
+                        Ok(())
+                    })
+                    .await
+            }
+            .await;
+            if let Err(error) = result {
+                eprintln!("Game reference: {error:#}");
+                // Retry on the next heartbeat after a bounded backoff.
+                tokio::select! {_=state.stop.cancelled()=>return,_=tokio::time::sleep(std::time::Duration::from_secs(60))=>{}}
+                let _ = state
+                    .blocking(move |s| {
+                        if s.reference_match == Some(id) {
+                            s.reference_match = None;
+                        }
+                        Ok(())
+                    })
+                    .await;
+            }
+            state.ai.notify();
+        });
+    }
     fn launch_plan(&self, work: crate::overlay_coach::Work) {
         let state = self.clone();
         tokio::spawn(async move {
@@ -378,7 +452,13 @@ async fn ingest(State(state): State<AppState>, bytes: Bytes) -> Response {
                 | "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS")) {
             party.activity();
         }
-        let clean = store::sanitize(packet);
+        let mut clean = store::sanitize(packet);
+        // A running match retains its captured build even if Steam updates on disk.
+        let mut version = s.live.as_ref().filter(|raw|raw["map"]["matchid"] == clean["map"]["matchid"])
+            .and_then(|raw| raw.get("dk2b_game_version"))
+            .cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_else(||s.game_version.clone());
+        version.gsi_api = clean["provider"]["version"].as_u64();
+        clean["dk2b_game_version"] = serde_json::to_value(version)?;
         if !s.health.recording {
             s.live = Some(clean);
             s.live_match_id=None;
@@ -415,6 +495,7 @@ async fn ingest(State(state): State<AppState>, bytes: Bytes) -> Response {
         }
     }).await {
         Ok((result,work)) => {
+            state.ensure_reference().await;
             if let Some(work) = work {state.launch_plan(work);state.ai.notify();}
             Json(result).into_response()
         },
@@ -509,6 +590,17 @@ async fn socket_commands(
                 let Message::Text(text)=message else{if matches!(message,Message::Close(_)){break;}continue;};
                 let command:ClientCommand=match serde_json::from_str(&text){Ok(c)=>c,Err(_)=>{error=Some("Invalid command".into());ClientCommand::Refresh}};
                 let action:Result<()>=match command {
+                    ClientCommand::SetRecommendationsVisible(visible)=>{
+                        let party=state.party.clone();
+                        let work=state.blocking(move|s|{
+                            s.shop_visible=visible;
+                            if !visible {s.coach.cancel_generation();}
+                            else {s.coach.invalidate_review();}
+                            let work=if visible {s.plan_work(false)?} else {None};
+                            s.record_plan();s.share_local(&party);Ok(work)
+                        }).await;
+                        work.map(|work|{if let Some(work)=work {state.launch_plan(work);}state.ai.notify();})
+                    },
                     ClientCommand::Refresh=>Ok(()),
                     ClientCommand::SetReportEndpoint(value)=>{
                         let dir = state.dir.clone();
@@ -682,6 +774,13 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
         reports: reports::Reports::new(&dir),
         archive: Arc::new(tokio::sync::Mutex::new(Store::read_only(&db_path)?)),
         inner: Arc::new(Mutex::new(Inner {
+            shop_visible: std::fs::read(dir.join("ui.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| v["shop_expanded"].as_bool())
+                .unwrap_or(true),
+            reference_match: None,
+            game_version: crate::game_reference::installed(),
             team: team.clone(),
             live_updates: live_updates.clone(),
             tracker: Default::default(),
@@ -712,6 +811,19 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
         live_updates,
         simulations: Default::default(),
     };
+    let version_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! { _=version_state.stop.cancelled()=>break,
+            _=tokio::time::sleep(std::time::Duration::from_secs(60))=>{} }
+            let _ = version_state
+                .blocking(|s| {
+                    s.game_version = crate::game_reference::installed();
+                    Ok(())
+                })
+                .await;
+        }
+    });
     eprintln!(
         "Listening on 127.0.0.1:{}",
         state

@@ -71,8 +71,10 @@ pub(crate) fn show(
             "Enable AI in Settings for item suggestions."
         } else if busy {
             "Choosing items…"
+        } else if plan.is_some_and(|p| p.recommendations_started) {
+            "No current item suggestions."
         } else {
-            "Waiting for match context…"
+            "Keep buying items to get recommendations."
         };
         let status = plan
             .and_then(|p| p.error.as_deref())
@@ -98,36 +100,15 @@ pub(crate) fn show(
     let bar = Rect::from_min_max(egui::pos2(area.left(), area.bottom() - TOOLBAR), area.max);
     let mut command = widget::refresh_icon(ui, bar, snapshot, interactive && ready, busy);
     if let Some(plan) = plan {
-        let count = plan.intents.len().min(4);
-        let cell = ((bar.width() - 30.) / count.max(1) as f32).min(180.);
-        for (i, intent) in plan.intents.iter().take(count).enumerate() {
-            let (icon, label, hint) = goal_text(intent, i, lang(ui), knowledge);
-            let slot = Rect::from_min_size(
-                bar.min + egui::vec2(i as f32 * cell, 0.),
-                egui::vec2(cell - GAP, 22.),
-            );
-            let selected = plan.selected_intent == intent.id;
-            let button = egui::Button::new(format!("{} {label}", glyph(icon)))
-                .selected(selected)
-                .truncate()
-                .sense(if interactive && !busy && snapshot.protocol_version >= 5 {
-                    Sense::click()
-                } else {
-                    Sense::hover()
+        let picker = Rect::from_min_size(bar.min, egui::vec2((bar.width() - 32.).min(220.), 22.));
+        if let Some(intent_id) = widget::focus_picker(ui, picker, plan, interactive && ready, false)
+        {
+            command = snapshot
+                .live_match_id
+                .map(|match_id| ClientCommand::SelectBuildIntent {
+                    match_id,
+                    intent_id,
                 });
-            if ui
-                .put(slot, button)
-                .on_hover_text(format!("{label}\n{hint}"))
-                .clicked()
-                && !selected
-            {
-                command = snapshot
-                    .live_match_id
-                    .map(|match_id| ClientCommand::SelectBuildIntent {
-                        match_id,
-                        intent_id: intent.id.clone(),
-                    });
-            }
         }
     }
     command

@@ -205,7 +205,12 @@ impl<'a> Context<'a> {
         self.snapshot(&self.anchor, self.requested).await
     }
 
-    pub async fn call(&self, name: &str, args: &Value, workdir: &std::path::Path) -> Result<Value> {
+    pub async fn call(
+        &self,
+        name: &str,
+        args: &Value,
+        _workdir: &std::path::Path,
+    ) -> Result<Value> {
         let rid = &self.report.id;
         ensure!(args.is_object(), "Arguments must be a JSON object");
         match name {
@@ -257,19 +262,17 @@ impl<'a> Context<'a> {
                     .await
             }
             "lookup_entities" => {
-                dk2b_dota_assets::knowledge::lookup(
-                    &workdir.join("knowledge"),
-                    args,
-                    false,
-                    |name| {
-                        name.trim()
-                            .trim_start_matches("npc_dota_hero_")
-                            .trim_start_matches("item_")
-                            .to_lowercase()
-                            .replace([' ', '-'], "_")
-                    },
-                )
-                .await
+                let names: Vec<String> = serde_json::from_value(args["names"].clone())?;
+                let bundle = self
+                    .report
+                    .reference
+                    .as_ref()
+                    .and_then(|v| {
+                        serde_json::from_value::<dk2b_dota_assets::reference::Bundle>(v.clone())
+                            .ok()
+                    })
+                    .filter(|b| b.valid());
+                Ok(bundle.map(|b|b.lookup(&names)).unwrap_or_else(||json!({"error":"Legacy report has no pinned game reference. Do not substitute today's game mechanics."})))
             }
             _ => anyhow::bail!("Unknown report tool: {name}"),
         }

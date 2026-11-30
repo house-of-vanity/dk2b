@@ -56,7 +56,7 @@ pub enum Event {
     Chat(String, Result<Vec<Message>, String>),
     Sent(String, Result<(), String>),
     Icon(String, Option<egui::ColorImage>),
-    Reference(Result<HashMap<String, serde_json::Value>, String>),
+    Reference(String, Result<HashMap<String, serde_json::Value>, String>),
     Defaults(Result<AnalystSettings, String>),
     Deleted(Vec<String>, Result<(), String>),
 }
@@ -272,7 +272,7 @@ impl Reports {
         };
         app.list(ctx);
         net::get(ctx, &app.inbox, "/api/ai/defaults".into(), Event::Defaults);
-        net::get(ctx, &app.inbox, "/api/reference".into(), Event::Reference);
+
         app.sync_hash(ctx);
         app
     }
@@ -316,8 +316,17 @@ impl Reports {
         self.chat_error = None;
         self.draft.clear();
         self.tab = Tab::Match;
+        self.icons.catalog = Rc::new(crate::entities::Catalog::from_datasets(HashMap::new()));
+        self.icons.paragraphs.clear();
         self.detail_loading = !id.is_empty();
         if self.detail_loading {
+            let reference_id = id.clone();
+            net::get(
+                ctx,
+                &self.inbox,
+                format!("/api/reference?report={id}"),
+                move |r| Event::Reference(reference_id, r),
+            );
             net::get(ctx, &self.inbox, format!("/api/reports/{id}"), move |r| {
                 Event::Detail(id, r)
             });
@@ -355,7 +364,7 @@ impl Reports {
                         Err(e) => self.list_error = Some(e),
                     }
                 }
-                Event::Reference(result) => match result {
+                Event::Reference(id, result) if id == self.selected => match result {
                     Ok(data) if !data.is_empty() => {
                         self.icons.paragraphs.clear();
                         self.icons.catalog = Rc::new(crate::entities::Catalog::from_datasets(data));
@@ -774,7 +783,8 @@ impl Reports {
                 if self.reference_error.is_some() {
                     ui.weak(lang.text("Reference data unavailable"));
                     if ui.button(lang.text("Reload reference")).clicked() {
-                        net::get(ctx, &self.inbox, "/api/reference".into(), Event::Reference);
+                        let id=self.selected.clone();
+                        net::get(ctx,&self.inbox,format!("/api/reference?report={id}"),move |r|Event::Reference(id,r));
                     }
                 }
                 if ui.button(lang.text("Save settings")).clicked() {

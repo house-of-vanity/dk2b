@@ -1,5 +1,6 @@
 //! Public Valve images, independently cached; never shares the recorder auth token upstream.
 pub mod knowledge;
+pub mod reference;
 use anyhow::{Context, Result};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;

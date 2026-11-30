@@ -4,7 +4,7 @@ use serde_json::Value;
 mod build_purpose;
 pub use build_purpose::BuildPurpose;
 
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartySnapshot {
@@ -236,6 +236,10 @@ pub struct ReplayRun {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverlayPlan {
+    #[serde(default)]
+    pub recommendations_started: bool,
+    #[serde(default)]
+    pub reference: Option<Value>,
     pub hero: String,
     pub combo: Vec<String>,
     pub purchases: Vec<PurchaseOption>,
@@ -344,6 +348,7 @@ pub use dk2b_ai_provider::{AiConfig, AiProvider};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "command", content = "data", rename_all = "snake_case")]
 pub enum ClientCommand {
+    SetRecommendationsVisible(bool),
     Refresh,
     SetReportEndpoint(String),
     SendReport(ReportDraft),

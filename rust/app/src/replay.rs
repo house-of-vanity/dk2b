@@ -233,6 +233,9 @@ impl Simulation {
         scratch.execute("INSERT INTO matches VALUES(?1)", [id])?;
         crate::observed_enemies::initialize(&scratch)?;
         crate::overlay_coach::initialize(&scratch)?;
+        if let Some(reference) = crate::game_reference::read(db, id)? {
+            crate::game_reference::save(&scratch, id, &reference)?;
+        }
         crate::observed_enemies::seed_prefix(db, &scratch, id, cursor.packet_id, clock)?;
         if let Some(plan) = recorded_at(db, id, cursor.packet_id, clock)? {
             // A manual analysis starts fresh every time. The recorded direction

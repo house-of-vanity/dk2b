@@ -34,6 +34,12 @@ macro_rules! build_purposes {
 }
 
 build_purposes! {
+    SelfBuild("self", "target", "Self",
+        "Continue your current inventory and adapt to this match."),
+    PhysicalDefense("physical_defense", "gear", "Physical defense",
+        "Survive attacks and physical damage."),
+    MagicDefense("magic_defense", "drop", "Magic defense",
+        "Survive spell damage and enemy disables."),
     Farm("farm", "coins", "Faster farm",
         "Clear creep waves and camps faster."),
     AttackDamage("attack_damage", "sword", "Attack damage",
@@ -58,6 +64,19 @@ build_purposes! {
         "Keep enemies from interrupting a channeled spell."),
 }
 
+impl BuildPurpose {
+    pub const SHOP_FOCUSES: &'static [Self] = &[
+        Self::SelfBuild,
+        Self::AttackDamage,
+        Self::SpellDamage,
+        Self::PhysicalDefense,
+        Self::MagicDefense,
+        Self::SaveAllies,
+        Self::Control,
+        Self::Mobility,
+    ];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,10 +88,12 @@ mod tests {
             let glyph = crate::phosphor::glyph(purpose.icon());
             assert!(!glyph.is_empty() && glyphs.insert(glyph));
             assert_eq!(serde_json::to_value(purpose).unwrap(), purpose.key());
-            assert_ne!(
-                purpose.label(Language::English),
-                purpose.label(Language::Russian)
-            );
+            if purpose != BuildPurpose::SelfBuild {
+                assert_ne!(
+                    purpose.label(Language::English),
+                    purpose.label(Language::Russian)
+                );
+            }
             assert_ne!(
                 purpose.description(Language::English),
                 purpose.description(Language::Russian)

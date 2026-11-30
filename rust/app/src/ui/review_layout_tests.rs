@@ -594,7 +594,7 @@ fn teammate_cooldown_repaints_without_a_plan_and_archive_uses_its_own_view() {
         assert_eq!(timer.text, expected);
         assert!(timer.clip.expand(1.).contains_rect(timer.rect));
     };
-    expect_timer(&initial, OVERLAY_SIZE, "2:00");
+    expect_timer(&initial, OVERLAY_SIZE, "120");
     assert!(
         !initial
             .iter()

@@ -16,6 +16,7 @@ mod daemon;
 mod entities;
 mod entity_tooltip;
 mod game_focus;
+mod game_reference;
 mod history_row;
 mod hud;
 mod i18n;

@@ -42,6 +42,9 @@ pub struct TavernInterval {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
+    /// Sealed, immutable game facts used for this match. Absent on legacy reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Value>,
     pub version: u32,
     pub id: String,
     pub agent_version: String,

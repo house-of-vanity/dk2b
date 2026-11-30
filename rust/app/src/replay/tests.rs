@@ -107,7 +107,7 @@ fn actual_revisions_follow_visibility_and_simulation_excludes_later_information(
             .as_ref()
             .unwrap()
             .selected_intent
-            .is_empty(),
+            == "self",
         "A previous simulation was treated as an observed player choice"
     );
     assert_eq!(store.detail_at(id, Some(20.))?.replay.recorded, Some(shown));

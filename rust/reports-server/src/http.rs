@@ -66,44 +66,34 @@ async fn ai_defaults() -> Json<dk2b_report_types::AnalystSettings> {
     Json(analyst::defaults())
 }
 
-async fn reference(State(s): State<Service>) -> Result<Response, Error> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(anyhow::Error::from)?;
-    let directory = s.workdir.join("knowledge");
-    let mut data = serde_json::Map::new();
-    let (heroes, items, abilities) = tokio::join!(
-        dk2b_dota_assets::knowledge::load_dataset(&client, &directory, "heroes"),
-        dk2b_dota_assets::knowledge::load_dataset(&client, &directory, "items"),
-        dk2b_dota_assets::knowledge::load_dataset(&client, &directory, "abilities"),
-    );
-    for (kind, result) in [
-        ("heroes", heroes),
-        ("items", items),
-        ("abilities", abilities),
-    ] {
-        match result {
-            Ok((value, _)) => {
-                data.insert(kind.into(), value);
-            }
-            Err(e) => eprintln!("Reference dataset {kind}: {e:#}"),
-        }
-    }
-    let complete = data.len() == 3;
-    Ok((
-        [(
-            header::CACHE_CONTROL,
-            if complete {
-                "private, max-age=3600"
-            } else {
-                "no-store"
-            },
-        )],
-        Json(Value::Object(data)),
-    )
-        .into_response())
+#[derive(Deserialize)]
+struct ReferenceQuery {
+    report: Option<String>,
 }
+async fn reference(
+    State(s): State<Service>,
+    Query(query): Query<ReferenceQuery>,
+) -> Result<Response, Error> {
+    if let Some(id) = query.report {
+        let report = db::metadata(&s.db, &id).await?.ok_or_else(absent)?;
+        let bundle = report
+            .reference
+            .and_then(|v| serde_json::from_value::<dk2b_dota_assets::reference::Bundle>(v).ok())
+            .filter(|b| b.valid());
+        let data = bundle
+            .map(|b| json!({"items":b.items,"abilities":b.abilities,"heroes":b.heroes}))
+            .unwrap_or_else(|| json!({}));
+        return Ok((
+            [(header::CACHE_CONTROL, "private, max-age=3600")],
+            Json(data),
+        )
+            .into_response());
+    }
+    // Older clients do not identify a match. Returning no facts is safer than
+    // silently applying current game mechanics to an archived report.
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(json!({}))).into_response())
+}
+
 async fn list(State(s): State<Service>) -> Result<Json<Vec<Value>>, Error> {
     Ok(Json(db::listing(&s.db).await?))
 }

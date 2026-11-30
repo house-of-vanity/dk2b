@@ -196,27 +196,38 @@ then use the dashboard or the desktop/overlay chat. Chat defaults to a short
 call for an experienced player: an action and its matchup reason, with a second
 option when it addresses a different threat. Ask explicitly for a recipe,
 timing calculation or longer replay breakdown when you need one.
-Enabling AI allows the
-recorder to request a plan automatically for an active hero. The configured
-provider receives a compact match context and returns a spell sequence and
-three or four hero-specific playstyles with item options and short explanations
-in both languages. dk2b saves the plan and selected playstyle in SQLite and calculates combo availability and
-mana locally on each update. The shop considers the hero's attack type, game
-clock, personal and team kill scores, inventory and observed opponents. For
-example, Battle Fury's melee cleave excludes it from Sniper's recommendations.
-The default planner stops suggesting a new Hand of Midas at 20 minutes, or
-from 15 minutes with a strong personal kill lead.
+Enabling AI makes **Self** the default shopping focus. It continues useful
+components and the player's actual inventory, adapting to observed threats,
+economy and recent deaths/disables. Physical damage, spell damage, physical
+protection, magic protection, team support, control and mobility remain
+available as explicit problem focuses. They are not fixed build branches.
 
-The recorder remembers opponents identified in the match. The shop ranks
-responses to their mechanics against the selected goal. Attack builds can
-consider accuracy against evasion, detection can expose an invisible enemy,
-and a dispel can remove an enemy's Ghost Shroud. Reasons identify the hero and
-the effect. An observed enemy's own kill/death score and known counter items
-can lower or raise that priority. If those fields are missing, the decision uses
-the remaining evidence. An unseen opponent's location, purchases and personal
-score remain unknown. Reference-based costs are marked as estimates.
-A refresh or acquiring a suggested item can trigger new purchase options.
-A missing or slow AI server does not block recording.
+Automatic suggestions wait for meaningful permanent items or components.
+The opening message asks the player to continue buying items. Manual refresh
+bypasses this wait. Once a match has successful suggestions, it stays active
+across inventory changes and daemon restarts. Significant independent purchases,
+score/economy changes and new threats trigger background reviews, batched with a
+45-second minimum interval. Failed updates retain the previous suggestions.
+The tiny arrow in the overlay's upper-left corner collapses only the purchase
+block with a short animation. Its saved preference pauses automatic inference;
+reopening shows the previous items immediately and starts a background review.
+
+Every newly recorded match captures the installed Dota client/server versions,
+source revision and the separate GSI API version. A background resolver matches
+these against an immutable revision of Valve's mirrored game data. Recipes,
+prices, shop availability, item descriptions and hero ability facts are frozen
+with a content hash in SQLite and exported inside reports. The model receives
+these definitions; claimed component upgrades are checked against the recipe
+graph. GSI purchaser provenance does not hide items physically held by the hero.
+
+A small **Dota build ✓ / ~** indicator in the main window distinguishes matching
+data from an unverified fallback. Downloads, caching and retries are automatic;
+no game-reference configuration is required. A fallback is explicitly marked
+and frozen for that match. Future matches can recover verified data. Legacy
+recordings without a captured build never acquire a fabricated patch identity.
+Historical AI lookups and report tooltips use their bundled reference, rather
+than silently substituting today's patch. See [game reference details](rust/research/game-reference.md).
+A missing or slow reference/AI server does not block recording.
 
 AI requests, partial/final answers, failures, model name, source packet anchor and
 read-tool traces are archived in the same SQLite database. Closing/reconnecting a

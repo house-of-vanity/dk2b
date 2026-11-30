@@ -4322,3 +4322,14 @@ Database path	Путь к базе
 Packets received	Получено
 Packets saved	Записано
 Packets ignored	Пропущено
+Physical defense	Физическая защита
+Magic defense	Магическая защита
+Continue your current inventory and adapt to this match.	Продолжать текущую сборку с учётом ситуации в матче.
+Survive attacks and physical damage.	Переживать атаки и физический урон.
+Survive spell damage and enemy disables.	Переживать урон заклинаний и вражеский контроль.
+Keep buying items to get recommendations.	Продолжайте покупку айтемов, чтобы получить рекомендации.
+Game data matches this build.	Данные соответствуют версии игры.
+Game data is not yet verified for this build. Updates are automatic.	Данные для этой версии игры пока не проверены. Обновление автоматическое.
+Hide item suggestions	Свернуть рекомендации
+Show item suggestions	Развернуть рекомендации
+No current item suggestions.	Пока нет новых рекомендаций.

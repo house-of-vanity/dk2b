@@ -8,7 +8,7 @@ use crate::{
     chat_text::ChatText,
     i18n::{Language, diagnostic, lang, tr},
     icons::Icons,
-    model::{BuildIntent, ClientCommand, PurchaseOption, UiSnapshot},
+    model::{ClientCommand, PurchaseOption, UiSnapshot},
     overlay_metrics::FarmPace,
     phosphor::glyph,
     readiness,
@@ -106,32 +106,6 @@ pub fn teammates(
             group::show_recorded_peer(ui, member, clock, icons, knowledge);
         });
     }
-}
-
-fn goal_text(
-    intent: &BuildIntent,
-    index: usize,
-    language: Language,
-    knowledge: &ChatText,
-) -> (&'static str, String, String) {
-    if let Some(purpose) = intent.purpose {
-        return (
-            purpose.icon(),
-            purpose.label(language).into(),
-            purpose.description(language).into(),
-        );
-    }
-    // A saved plan from an older recorder has items but no verified goal.
-    let pick = intent.purchases.first();
-    let label = pick.map_or_else(
-        || format!("{} {}", language.text("Build"), index + 1),
-        |pick| display_name(knowledge, "items", &pick.item, &pick.item),
-    );
-    let detail = pick
-        .map(|p| p.reason_for(language))
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| language.text("Saved item picks for this match."));
-    ("book-open", label, detail.into())
 }
 
 fn farm(ui: &mut Ui, pace: &FarmPace) {
@@ -380,7 +354,7 @@ fn image(ui: &Ui, rect: Rect, texture: Option<(egui::TextureHandle, Color32)>, f
             rect.center(),
             Align2::CENTER_CENTER,
             glyph(fallback),
-            FontId::proportional(13.0),
+            FontId::proportional(13.0_f32.min((rect.width() - 2.).max(1.))),
             MUTED,
         );
     }
@@ -389,7 +363,10 @@ fn image(ui: &Ui, rect: Rect, texture: Option<(egui::TextureHandle, Color32)>, f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{BuildPurpose, OverlayPlan};
+    use crate::{
+        i18n::Language,
+        model::{BuildIntent, BuildPurpose, OverlayPlan},
+    };
     use serde_json::json;
 
     #[test]
@@ -571,67 +548,35 @@ mod tests {
         ] {
             assert!(russian.iter().any(|(s, _)| s == text), "Missing {text}");
         }
-        let purposes = [
-            BuildPurpose::Pickoff,
-            BuildPurpose::SaveAllies,
-            BuildPurpose::Initiate,
-            BuildPurpose::Farm,
-        ];
-        let buttons = purposes.map(|purpose| {
-            let title = format!(
-                "{} {}",
-                glyph(purpose.icon()),
-                purpose.label(Language::Russian)
-            );
-            russian
-                .iter()
-                .find(|(s, _)| s == &title)
-                .expect("labeled icon button")
-                .1
-        });
-        assert_eq!(buttons[0].y, buttons[1].y);
-        assert_eq!(buttons[2].y, buttons[3].y);
-        assert_eq!(buttons[0].y, buttons[2].y);
-        assert!(!russian.iter().any(|(s, _)| s.contains("Фарм силы")));
-        let target = buttons[1];
-        frame(vec![egui::Event::PointerMoved(target)], &snapshot, true);
-        let (_, hovered) = frame(vec![], &snapshot, true);
-        assert!(hovered.iter().any(|(text, _)| {
-            text.contains(BuildPurpose::SaveAllies.description(Language::Russian))
-        }));
-        let (_, passive) = frame(vec![egui::Event::PointerGone], &snapshot, false);
-        assert!(
-            !passive
-                .iter()
-                .any(|(text, _)| text == BuildPurpose::Pickoff.description(Language::Russian))
-        );
-        let click = |pressed| egui::Event::PointerButton {
-            pos: target,
+        let target = russian
+            .iter()
+            .find(|(s, _)| s == BuildPurpose::Pickoff.label(Language::Russian))
+            .expect("selected focus")
+            .1;
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: Default::default(),
         };
-        frame(vec![egui::Event::PointerMoved(target)], &snapshot, true);
-        frame(vec![click(true)], &snapshot, true);
-        assert!(matches!(frame(vec![click(false)], &snapshot,true).0,
-            Some(ClientCommand::SelectBuildIntent {match_id:71,intent_id}) if intent_id=="save"));
-
-        let old = &mut snapshot.overlay_plan.as_mut().unwrap().intents[0];
-        old.purpose = None;
-        old.purchases = vec![PurchaseOption {
-            item: "blink".into(),
-            reason: "Jump first.".into(),
-            reason_ru: "Первым начните драку.".into(),
-            reasons: Default::default(),
-            cost: 2250,
-        }];
-        let (_, legacy) = frame(vec![egui::Event::PointerGone], &snapshot, false);
-        assert!(
-            legacy
-                .iter()
-                .any(|(s, _)| s == &format!("{} Blink Dagger", glyph("book-open")))
+        frame(
+            vec![egui::Event::PointerMoved(target), click(target, true)],
+            &snapshot,
+            true,
         );
-        assert!(!legacy.iter().any(|(s, _)| s == "Первым начните драку."));
-        assert!(!legacy.iter().any(|(s, _)| s.contains("Фарм силы")));
+        frame(vec![click(target, false)], &snapshot, true);
+        let (_, opened) = frame(vec![], &snapshot, true);
+        let save = opened
+            .iter()
+            .find(|(s, _)| s == BuildPurpose::SaveAllies.label(Language::Russian))
+            .expect("support focus in popup")
+            .1;
+        frame(
+            vec![egui::Event::PointerMoved(save), click(save, true)],
+            &snapshot,
+            true,
+        );
+        assert!(matches!(frame(vec![click(save,false)],&snapshot,true).0,
+            Some(ClientCommand::SelectBuildIntent{match_id:71,intent_id}) if intent_id=="save_allies"));
     }
 }
