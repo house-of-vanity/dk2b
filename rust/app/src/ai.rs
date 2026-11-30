@@ -371,7 +371,7 @@ impl AiService {
         let style = if live {
             "LIVE MODE: give the call immediately. Resolve a simple question from the selected instant when possible."
         } else if request.history_end_packet_id.is_some() {
-            "MATCH REVIEW: answer at the selected snapshot's actual game clock, which can differ from the slider during a gap. For a requested breakdown, compare relevant moments using state_at, match_timeline or match_summary. Date later evidence. Prior turns may refer to other moments."
+            "MATCH REVIEW: answer with what was known by the selected snapshot's actual game clock. Use earlier recorded moments for comparisons. An unidentified slot has no confirmed hero at this point."
         } else {
             "MATCH REVIEW: give the decision at the recorded moment. For a requested breakdown, use relevant game clocks and identify gaps that change the conclusion."
         };

@@ -1,6 +1,6 @@
 //! Index the retained GSI event buffer by match. A native HERO_KILL carries
 //! the victim and killer's player IDs, and its inner time is the match clock.
-use crate::model::{LocalCombatEvent, LocalCombatKind};
+use crate::model::{CombatHistory, HeroKill, LocalCombatEvent, LocalCombatKind};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
@@ -16,11 +16,11 @@ pub fn initialize(db: &Connection) -> Result<()> {
             PRIMARY KEY(match_id,stamp_source,stamp,victim_slot,killer_slot)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS match_kills_by_clock ON match_kill_events(match_id,game_clock);
-        CREATE TABLE IF NOT EXISTS match_local_slots (
+        CREATE TABLE IF NOT EXISTS match_scoreboard_slots (
             match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
             slot INTEGER NOT NULL, PRIMARY KEY(match_id,slot)
         ) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS timeline_index_progress (
+        CREATE TABLE IF NOT EXISTS scoreboard_index_progress (
             session_id INTEGER PRIMARY KEY REFERENCES capture_sessions(id) ON DELETE CASCADE,
             packet_id INTEGER NOT NULL
         );
@@ -34,10 +34,12 @@ fn player_slot(v: &Value) -> Option<i64> {
 }
 
 fn record_kills(db: &Connection, match_id: i64, packet_id: i64, raw: &Value) -> Result<()> {
-    let local = player_slot(&raw["player"]["player_slot"]);
+    let local = crate::draft::scoreboard_slot(&raw["player"]);
     if let Some(slot) = local {
-        db.prepare_cached("INSERT OR IGNORE INTO match_local_slots(match_id,slot) VALUES(?,?)")?
-            .execute(params![match_id, slot])?;
+        db.prepare_cached(
+            "INSERT OR IGNORE INTO match_scoreboard_slots(match_id,slot) VALUES(?,?)",
+        )?
+        .execute(params![match_id, slot])?;
     }
     let events = &raw["events"];
     let mut insert = db.prepare_cached(
@@ -46,10 +48,10 @@ fn record_kills(db: &Connection, match_id: i64, packet_id: i64, raw: &Value) -> 
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
          ON CONFLICT(match_id,stamp_source,stamp,victim_slot,killer_slot) DO UPDATE SET
              game_clock=coalesce(match_kill_events.game_clock,excluded.game_clock),
-             local_slot=coalesce(match_kill_events.local_slot,excluded.local_slot),
+             local_slot=coalesce(excluded.local_slot,match_kill_events.local_slot),
              first_packet_id=min(match_kill_events.first_packet_id,excluded.first_packet_id)
          WHERE (match_kill_events.game_clock IS NULL AND excluded.game_clock IS NOT NULL)
-            OR (match_kill_events.local_slot IS NULL AND excluded.local_slot IS NOT NULL)
+            OR (excluded.local_slot IS NOT NULL AND match_kill_events.local_slot IS NOT excluded.local_slot)
             OR excluded.first_packet_id<match_kill_events.first_packet_id",
     )?;
     let list = events.as_array().into_iter().flatten();
@@ -118,7 +120,7 @@ pub fn record(
     record_kills(db, match_id, packet_id, raw)?;
     crate::tavern::record(db, match_id, packet_id, session_id, received, raw)?;
     db.prepare_cached(
-        "INSERT INTO timeline_index_progress(session_id,packet_id) VALUES(?1,?2)
+        "INSERT INTO scoreboard_index_progress(session_id,packet_id) VALUES(?1,?2)
          ON CONFLICT(session_id) DO UPDATE SET packet_id=excluded.packet_id WHERE packet_id<excluded.packet_id"
     )?.execute(params![session_id,packet_id])?;
     Ok(())
@@ -129,7 +131,7 @@ pub fn record(
 /// overwrite that cursor. A failed/interrupted batch can be replayed.
 pub fn ensure_indexed(db: &mut Connection, match_id: i64) -> Result<()> {
     const NEXT: &str = "SELECT s.id,coalesce(t.packet_id,0) FROM capture_sessions s
-         LEFT JOIN timeline_index_progress t ON t.session_id=s.id
+         LEFT JOIN scoreboard_index_progress t ON t.session_id=s.id
          WHERE s.match_id=? AND EXISTS (SELECT 1 FROM gsi_packets p
              WHERE p.match_id=s.match_id AND p.session_id=s.id AND p.id>coalesce(t.packet_id,0))
          ORDER BY s.id LIMIT 1";
@@ -160,7 +162,7 @@ pub fn ensure_indexed(db: &mut Connection, match_id: i64) -> Result<()> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current: Option<i64> = tx
             .query_row(
-                "SELECT packet_id FROM timeline_index_progress WHERE session_id=?",
+                "SELECT packet_id FROM scoreboard_index_progress WHERE session_id=?",
                 [session_id],
                 |row| row.get(0),
             )
@@ -178,8 +180,8 @@ pub fn ensure_indexed(db: &mut Connection, match_id: i64) -> Result<()> {
 
 pub fn local_marks(db: &Connection, match_id: i64) -> Result<Vec<LocalCombatEvent>> {
     let mut query = db.prepare_cached(
-        "SELECT game_clock,victim_slot,killer_slot,coalesce(local_slot,
-             (SELECT CASE WHEN count(*)=1 THEN min(slot) END FROM match_local_slots WHERE match_id=?1)) AS actor
+        "SELECT game_clock,victim_slot,killer_slot,
+             (SELECT CASE WHEN count(*)=1 THEN min(slot) END FROM match_scoreboard_slots WHERE match_id=?1) AS actor
          FROM match_kill_events WHERE match_id=?1 AND game_clock IS NOT NULL
          AND (victim_slot=actor OR (killer_slot=actor AND victim_slot>=0))
          ORDER BY game_clock,victim_slot,killer_slot"
@@ -203,6 +205,49 @@ pub fn local_marks(db: &Connection, match_id: i64) -> Result<Vec<LocalCombatEven
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// Read from the same deduplicated event index for both audiences. An AI
+/// query may only use events whose first observation was already recorded.
+pub fn kills(
+    db: &Connection,
+    match_id: i64,
+    through: i64,
+    range: Option<(f64, f64)>,
+    limit: i64,
+) -> Result<Vec<HeroKill>> {
+    let mut query = db.prepare_cached(
+        "SELECT game_clock,killer_slot,victim_slot FROM match_kill_events
+         WHERE match_id=?1 AND first_packet_id<=?2 AND game_clock BETWEEN ?3 AND ?4
+         ORDER BY game_clock DESC,first_packet_id DESC,victim_slot,killer_slot LIMIT ?5",
+    )?;
+    let slot = |id: i64| (0..10).contains(&id).then_some(id as u8);
+    let (from, to) = range.unwrap_or((f64::MIN, f64::MAX));
+    let rows = query.query_map(params![match_id, through, from, to, limit], |r| {
+        Ok(HeroKill {
+            clock: r.get(0)?,
+            killer: slot(r.get(1)?),
+            victim: slot(r.get(2)?),
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn history(db: &Connection, match_id: i64) -> Result<CombatHistory> {
+    let kills = kills(db, match_id, i64::MAX, None, -1)?;
+    let raw: String = db.query_row(
+        "SELECT raw_json FROM gsi_packets WHERE match_id=? ORDER BY id DESC LIMIT 1",
+        [match_id],
+        |r| r.get(0),
+    )?;
+    let mut raw = serde_json::from_str(&raw)?;
+    crate::draft::observe(&mut raw);
+    let heroes = std::array::from_fn(|i| {
+        raw["dk2b_draft"][i.to_string()]["hero"]
+            .as_str()
+            .map(str::to_owned)
+    });
+    Ok(CombatHistory { heroes, kills })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,7 +257,7 @@ mod tests {
 
     fn packet(clock: i64, events: Value) -> Value {
         json!({"map":{"matchid":"42","clock_time":clock,"game_time":clock+110},
-            "player":{"steamid":"test","team_name":"radiant","player_slot":0},
+            "player":{"steamid":"test","team_name":"radiant","team_slot":0,"player_slot":8},
             "hero":{"name":"npc_dota_hero_sniper","alive":true}, "events":events})
     }
 
@@ -280,14 +325,11 @@ mod tests {
         let old = json!({"event0":{"event_type":"generic_event","game_time":100,
             "data":{"type":"CHAT_MESSAGE_HERO_KILL","playerid_1":9,"playerid_2":5}}});
         let mut first = packet(-5, old);
-        first["player"]
-            .as_object_mut()
-            .unwrap()
-            .remove("player_slot");
+        first["player"].as_object_mut().unwrap().remove("team_slot");
         let id = store.append(&first, 100)?;
         assert!(local_marks(store.connection(), id)?.is_empty());
         let mut next = packet(0, Value::Null);
-        next["player"]["player_slot"] = json!(5);
+        next["player"]["team_name"] = json!("dire");
         store.append(&next, 200)?;
         assert_eq!(
             local_marks(store.connection(), id)?,
@@ -297,9 +339,66 @@ mod tests {
                 other_slot: Some(9)
             }]
         );
-        next["player"]["player_slot"] = json!(7);
+        next["player"]["team_slot"] = json!(2);
         store.append(&next, 300)?;
         assert!(local_marks(store.connection(), id)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn archived_labels_follow_corrected_draft_but_ai_only_knows_its_packet() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("archive.sqlite");
+        let mut store = Store::open(&path)?;
+        let mut raw = packet(
+            20,
+            json!([event(2, 7, 18.), event(7, 3, 19.), event(4, 9, 20.)]),
+        );
+        raw["player"] = json!({"steamid":"test","team_name":"dire","team_slot":2,"player_slot":9});
+        let id = store.append(&raw, 100)?;
+        let cursor = crate::model::ReviewCursor {
+            packet_id: store.detail(id)?.packet_id,
+            requested_clock: Some(20.),
+        };
+        // A pick and another buffered kill arrive later on the very same game tick.
+        crate::draft::assign(&mut raw, 2, Some("axe"))?;
+        raw["events"] = json!([event(1, 7, 17.)]);
+        store.append(&raw, 200)?;
+        crate::draft::assign(&mut raw, 2, Some("lion"))?;
+        store.append(&raw, 300)?;
+        let detail = store.detail(id)?;
+        assert_eq!(detail.combat.heroes[2].as_deref(), Some("lion"));
+        assert_eq!(detail.combat.heroes[7].as_deref(), Some("sniper"));
+        assert_eq!(detail.combat.kills.len(), 4);
+        assert_eq!(detail.timeline.events.len(), 3);
+        let db = crate::ai_db::AiDb::new(path)?;
+        let mut late = db.create(Some(id), "later", "m", None, None, None)?;
+        late.answer = "later roster".into();
+        late.status = "completed".into();
+        db.save(&late)?;
+        let later = crate::ai_tools::local(&db, &late, "current_state", &json!({}))?;
+        assert_eq!(later["recent_hero_kills"][2]["victim"]["hero"], "lion");
+        let early = db.create(Some(id), "earlier", "m", None, None, Some(cursor))?;
+        assert!(db.history(&early)?.is_empty());
+        for (tool, args, key) in [
+            ("current_state", json!({}), "recent_hero_kills"),
+            (
+                "state_at",
+                json!({"clock_seconds":100}),
+                "recent_hero_kills",
+            ),
+            (
+                "match_timeline",
+                json!({"from_seconds":0,"to_seconds":100}),
+                "hero_kills",
+            ),
+        ] {
+            let result = crate::ai_tools::local(&db, &early, tool, &args)?;
+            let events = result[key].as_array().unwrap();
+            assert_eq!(events.len(), 3);
+            assert_eq!(events[2]["killer"]["hero"], "sniper");
+            assert_eq!(events[2]["victim"], json!({"slot":2,"hero":null}));
+        }
         Ok(())
     }
 
@@ -318,19 +417,23 @@ mod tests {
         drop(store);
         let mut reader = Connection::open(&file)?;
         reader.execute_batch(
-            "DELETE FROM match_kill_events; DELETE FROM timeline_index_progress;
-                              DELETE FROM match_local_slots; DELETE FROM tavern_intervals;",
+            "UPDATE match_kill_events SET local_slot=8;
+             CREATE TABLE match_local_slots(match_id INTEGER,slot INTEGER);
+             INSERT INTO match_local_slots SELECT match_id,8 FROM match_scoreboard_slots;
+             CREATE TABLE timeline_index_progress AS SELECT * FROM scoreboard_index_progress;
+             DELETE FROM scoreboard_index_progress;
+                              DELETE FROM match_scoreboard_slots; DELETE FROM tavern_intervals;",
         )?;
         let mut store = Store::open(&file)?;
         store.append(&packet(100, json!([event(5, 0, 99.9)])), 100_000)?;
-        assert_eq!(local_marks(&reader, id)?.len(), 1);
+        assert_eq!(local_marks(&reader, id)?.len(), 2);
         // A failed batch cannot move the cursor past unprocessed history.
         reader.execute_batch(
-            "CREATE TEMP TRIGGER fail_migration BEFORE INSERT ON timeline_index_progress
+            "CREATE TEMP TRIGGER fail_migration BEFORE INSERT ON scoreboard_index_progress
                              BEGIN SELECT raise(ABORT,'simulated write failure'); END;",
         )?;
         assert!(ensure_indexed(&mut reader, id).is_err());
-        assert_eq!(local_marks(&reader, id)?.len(), 1);
+        assert_eq!(local_marks(&reader, id)?.len(), 2);
         reader.execute_batch("DROP TRIGGER fail_migration")?;
         ensure_indexed(&mut reader, id)?;
         let timeline = store.detail(id)?.timeline;

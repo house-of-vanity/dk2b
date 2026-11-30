@@ -13,6 +13,8 @@ const ICON_DETAIL: Color32 = Color32::from_rgb(26, 31, 37);
 const DEATH_INK: Color32 = Color32::from_rgb(251, 221, 212);
 const DIEBACK_INK: Color32 = Color32::from_rgb(255, 87, 89);
 const DEAD_PORTRAIT_WASH: Color32 = Color32::from_rgba_unmultiplied_const(134, 18, 34, 98);
+const DEAD_ROW_LEFT: Color32 = Color32::from_rgba_unmultiplied_const(155, 44, 54, 88);
+const DEAD_ROW_RIGHT: Color32 = Color32::from_rgba_unmultiplied_const(155, 44, 54, 24);
 const BUYBACK_MUTED: Color32 = Color32::from_rgb(155, 164, 175);
 const AVATAR: f32 = 18.;
 const BADGE: f32 = 24.;
@@ -732,6 +734,16 @@ fn draw_row(
         ui.painter()
             .rect_filled(bounds, 4., Color32::from_white_alpha(8));
     }
+    if death.is_some() {
+        let mut wash = egui::Mesh::default();
+        wash.colored_vertex(bounds.left_top(), DEAD_ROW_LEFT);
+        wash.colored_vertex(bounds.right_top(), DEAD_ROW_RIGHT);
+        wash.colored_vertex(bounds.right_bottom(), DEAD_ROW_RIGHT);
+        wash.colored_vertex(bounds.left_bottom(), DEAD_ROW_LEFT);
+        wash.add_triangle(0, 1, 2);
+        wash.add_triangle(0, 2, 3);
+        ui.painter().add(wash);
+    }
     let mid = bounds.center().y;
     let top = mid - row_height / 2.;
     let painter = ui.painter_at(bounds);
@@ -1377,13 +1389,18 @@ mod tests {
                 let text = text_shapes(&output);
                 let gradient = output.shapes.iter().find_map(|s| match &s.shape {
                     egui::Shape::Mesh(m)
-                        if m.vertices.len() == 4 && m.vertices[0].color != m.vertices[1].color =>
+                        if m.vertices.len() == 4
+                            && m.vertices[0].color == DEAD_ROW_LEFT
+                            && m.vertices[1].color == DEAD_ROW_RIGHT =>
                     {
                         Some(m)
                     }
                     _ => None,
                 });
-                assert!(gradient.is_none());
+                assert_eq!(gradient.is_some(), buyback.is_some());
+                if let Some(mesh) = gradient {
+                    assert_eq!(mesh.calc_bounds().width(), 234.);
+                }
                 let spells = spell_borders(&output);
                 assert_eq!(spells.len(), 6);
                 assert_eq!(
@@ -1611,6 +1628,27 @@ mod tests {
                 None,
             );
             let confirmed = seconds == "5";
+            let washes: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Mesh(m)
+                        if m.vertices.first().is_some_and(|v| v.color == DEAD_ROW_LEFT) =>
+                    {
+                        Some(m.calc_bounds())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(washes.len(), usize::from(confirmed));
+            if let Some(wash) = washes.first() {
+                let peer = text_shapes(&output)
+                    .into_iter()
+                    .find(|(s, _, _)| s == "Peer")
+                    .unwrap()
+                    .1;
+                assert!(wash.contains(peer.center()));
+            }
             assert_eq!(
                 output.shapes.iter().any(
                     |s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == DEAD_PORTRAIT_WASH)
@@ -1627,14 +1665,6 @@ mod tests {
                 output.shapes.iter().any(|s| matches!(&s.shape,
                     egui::Shape::Circle(c) if c.fill == GOLD)),
                 confirmed
-            );
-            assert_eq!(
-                output
-                    .shapes
-                    .iter()
-                    .any(|s| matches!(&s.shape, egui::Shape::Mesh(m)
-                if m.vertices.len() == 4 && m.vertices[0].color != m.vertices[1].color)),
-                false
             );
         }
     }

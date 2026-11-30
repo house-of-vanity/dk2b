@@ -65,6 +65,7 @@ pub(super) fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::Te
         ai_requests: vec![job],
         matches: vec![summary.clone()],
         selected: Some(MatchDetail {
+            combat: Default::default(),
             snapshot_bytes: Some(12_300_000),
             summary,
             replay: Default::default(),
@@ -1582,6 +1583,33 @@ fn recorded_purchase_popover_preserves_archive_controls_and_updates_at_the_curso
             commands.try_recv().is_err(),
             "Opening recorded advice must not contact AI"
         );
+    }
+}
+
+#[test]
+fn history_kill_feed_labels_both_players_and_seeks_from_the_list() {
+    use crate::model::HeroKill;
+    for size in [egui::vec2(640., 480.), egui::vec2(1200., 820.)] {
+        let (mut app, commands, _dir) = archived_app();
+        let detail = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).selected.as_mut().unwrap();
+        detail.combat.heroes[2] = Some("lion".into());
+        detail.combat.heroes[7] = Some("axe".into());
+        detail.combat.kills = vec![
+            HeroKill { clock: 715., killer: Some(7), victim: Some(2) },
+            HeroKill { clock: 511., killer: None, victim: Some(1) },
+        ];
+        let ctx = egui::Context::default();
+        install_font(&ctx);
+        frame(&ctx, &mut app, size, vec![]);
+        let labels = frame(&ctx, &mut app, size, vec![]);
+        assert!(visible(&labels, "Axe", size).rect.right() < visible(&labels,"Lion",size).rect.left());
+        click(&ctx,&mut app,size,visible(&labels,"Kill feed  2 ▾",size).rect.center());
+        frame(&ctx, &mut app, size, vec![]);
+        let menu = frame(&ctx, &mut app, size, vec![]);
+        visible(&menu,"Unknown player",size);
+        visible(&menu,"Radiant 2",size);
+        click(&ctx,&mut app,size,visible(&menu,&clock_label(511.),size).rect.center());
+        assert!(commands.try_iter().any(|c| matches!(c,ClientCommand::SeekMatch { match_id:MATCH, clock_seconds } if clock_seconds==511.)));
     }
 }
 

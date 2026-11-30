@@ -1,4 +1,4 @@
-//! Read-only match tools. The selected snapshot and upper bound for history are independent.
+//! Read-only match tools bounded by the snapshot selected for the question.
 use crate::{ai_db::AiDb, model::AiRequest};
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
@@ -65,10 +65,17 @@ pub fn compact(raw: &Value) -> Value {
     }
     json!({"dk2b_game_version":raw["dk2b_game_version"],"map":select("map",&["matchid","clock_time","game_state","radiant_score","dire_score","win_team","paused","daytime","customgamename"]),
         "hero":select("hero",&["name","level","alive","health","max_health","mana","max_mana","respawn_seconds","buyback_cost","buyback_cooldown","stunned","silenced","hexed","smoked","aghanims_scepter","aghanims_shard"]),
-        "player":select("player",&["team_name","player_slot","kills","deaths","assists","last_hits","denies","gold","gpm","xpm","net_worth"]),
+        "player":select("player",&["team_name","team_slot","kills","deaths","assists","last_hits","denies","gold","gpm","xpm","net_worth"]),
+        "scoreboard_slot":crate::draft::scoreboard_slot(&raw["player"]),
         "items":raw.get("items"),"owned_shop_items":raw["items"].as_object().map(|_| crate::purchase_progress::owned_items(raw).collect::<Vec<_>>()),
         "abilities":raw.get("abilities"),"draft":raw.get("draft"),"player_slot_roster":raw.get("dk2b_draft"),"buildings":raw.get("buildings"),"visible_heroes":seen,
         "limits":"Only observed GSI data. Missing enemy items, heroes, roles, events and gaps are unknown; do not invent them."})
+}
+
+fn named_kills(events: &[crate::model::HeroKill], roster: &Value) -> Vec<Value> {
+    let participant =
+        |slot: Option<u8>| slot.map(|s| json!({"slot":s,"hero":roster[s.to_string()]["hero"]}));
+    events.iter().map(|event| json!({"clock":event.clock,"killer":participant(event.killer),"victim":participant(event.victim)})).collect()
 }
 
 fn packet(db: &rusqlite::Connection, request: &AiRequest, packet_id: Option<i64>) -> Result<Value> {
@@ -76,9 +83,13 @@ fn packet(db: &rusqlite::Connection, request: &AiRequest, packet_id: Option<i64>
         "SELECT id,received_at,game_clock,raw_json FROM gsi_packets WHERE id=?1 AND match_id=?2",
         params![packet_id,request.match_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
     ).optional()?.context("No observations at this point in the match")?;
+    let mut raw = serde_json::from_str(&raw)?;
+    crate::draft::observe(&mut raw);
+    let match_id = request.match_id.context("No selected match")?;
+    let kills = crate::kill_events::kills(db, match_id, id, None, 12)?;
     let mut snapshot = json!({"match_id":request.match_id,"packet_id":id,"received_at_ms":received,
         "age_at_question_ms":request.created_at.saturating_sub(received),"clock_seconds":clock,
-        "state":compact(&serde_json::from_str(&raw)?)});
+        "state":compact(&raw), "recent_hero_kills":named_kills(&kills, &raw["dk2b_draft"])});
     let (_, metrics) = crate::replay::trail(
         db,
         request.match_id.context("No selected match")?,
@@ -166,11 +177,11 @@ fn teammate_prompt_differentiates_selected_casts_observed_ultimate_and_missing_d
 
 pub fn local(db: &AiDb, request: &AiRequest, name: &str, args: &Value) -> Result<Value> {
     let connection = db.connect()?;
-    let end = request.history_end_packet_id.or(request.anchor_packet_id);
+    // Older saved requests can point history_end_packet_id at the match end.
+    let end = request.anchor_packet_id;
     match name {
         "current_state" => {
             let mut snapshot = packet(&connection, request, request.anchor_packet_id)?;
-            let archived = request.history_end_packet_id.is_some();
             let party: Option<String> = connection
                 .query_row(
                     "SELECT teammates FROM ai_question_team WHERE request_id=?1",
@@ -179,14 +190,7 @@ pub fn local(db: &AiDb, request: &AiRequest, name: &str, args: &Value) -> Result
                 )
                 .optional()?;
             let members: Vec<_> = serde_json::from_str(party.as_deref().unwrap_or("[]"))?;
-            snapshot["teammates"] = json!(teammate_facts(
-                &members,
-                if archived {
-                    request.requested_clock.or(request.anchor_clock)
-                } else {
-                    request.anchor_clock
-                }
-            ));
+            snapshot["teammates"] = json!(teammate_facts(&members, request.anchor_clock));
             if request.history_end_packet_id.is_some() {
                 snapshot["requested_clock_seconds"] = json!(request.requested_clock);
                 snapshot["archive_end_packet_id"] = json!(end);
@@ -201,7 +205,7 @@ pub fn local(db: &AiDb, request: &AiRequest, name: &str, args: &Value) -> Result
             let id = connection.query_row("SELECT id FROM gsi_packets WHERE match_id=?1 AND id<=?2 AND game_clock<=?3 ORDER BY game_clock DESC,id DESC LIMIT 1",
                 params![request.match_id,end,clock], |r|r.get(0)).optional()?;
             let mut snapshot = packet(&connection, request, id)?;
-            let known_at = connection
+            let known_at: i64 = connection
                 .query_row(
                     "SELECT known_at_ms FROM ai_question_team WHERE request_id=?1",
                     [&request.id],
@@ -210,9 +214,15 @@ pub fn local(db: &AiDb, request: &AiRequest, name: &str, args: &Value) -> Result
                 .optional()?
                 .unwrap_or(request.created_at);
             if let Some(id) = request.match_id {
-                let members =
-                    crate::team_state::history_known_at(&connection, id, Some(clock), known_at)?;
-                snapshot["teammates"] = json!(teammate_facts(&members, Some(clock)));
+                let observed = snapshot["clock_seconds"].as_f64();
+                let received = snapshot["received_at_ms"].as_i64().unwrap_or(known_at);
+                let members = crate::team_state::history_known_at(
+                    &connection,
+                    id,
+                    observed,
+                    known_at.min(received),
+                )?;
+                snapshot["teammates"] = json!(teammate_facts(&members, observed));
             }
             Ok(snapshot)
         }
@@ -247,7 +257,7 @@ pub fn local(db: &AiDb, request: &AiRequest, name: &str, args: &Value) -> Result
             let coverage:(i64,Option<f64>,Option<f64>,i64,i64)=connection.query_row("SELECT COUNT(*),MIN(game_clock),MAX(game_clock),COUNT(DISTINCT session_id),COUNT(CASE WHEN id<=?3 THEN 1 END) FROM gsi_packets WHERE match_id=?1 AND id<=?2",params![request.match_id,end,request.anchor_packet_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
             summary["packets"] = json!(coverage.0);
             Ok(
-                json!({"match":summary,"anchor_packet_id":request.anchor_packet_id,"anchor_clock_seconds":request.anchor_clock,"observed_packets_at_anchor":coverage.4,"first_clock":coverage.1,"last_clock":coverage.2,"capture_intervals":coverage.3,"latest_at_question":pinned,"note":"Coverage describes recorded packets only. The latest snapshot in this recording can be later than the selected review time."}),
+                json!({"match":summary,"anchor_packet_id":request.anchor_packet_id,"anchor_clock_seconds":request.anchor_clock,"observed_packets_at_anchor":coverage.4,"first_clock":coverage.1,"last_clock":coverage.2,"capture_intervals":coverage.3,"latest_at_question":pinned}),
             )
         }
         "find_matches" => {
@@ -261,7 +271,7 @@ pub fn local(db: &AiDb, request: &AiRequest, name: &str, args: &Value) -> Result
             let mut stmt = connection.prepare(
                 "WITH visible AS (
                     SELECT id,dota_match_id,hero,mode,result,first_seen,last_seen
-                    FROM matches WHERE id IS NOT ?2 AND last_seen<=?4
+                    FROM matches WHERE id IS NOT ?2 AND last_seen<=coalesce((SELECT received_at FROM gsi_packets WHERE id=?3),?4)
                     UNION ALL
                     SELECT m.id,m.dota_match_id,COALESCE(json_extract(p.raw_json,'$.hero.name'),''),m.mode,
                         CASE
@@ -343,8 +353,20 @@ pub fn local(db: &AiDb, request: &AiRequest, name: &str, args: &Value) -> Result
             if events.len() > 60 {
                 events.drain(..events.len() - 60);
             }
+            let pinned = packet(&connection, request, end)?;
+            let kills = crate::kill_events::kills(
+                &connection,
+                request.match_id.context("Missing match")?,
+                end.context("Missing packet")?,
+                Some((from, to)),
+                61,
+            )?;
+            let hero_kills = named_kills(
+                &kills[..kills.len().min(60)],
+                &pinned["state"]["player_slot_roster"],
+            );
             Ok(
-                json!({"match_id":request.match_id,"requested_clock_range":[from,to],"matching_packets":count,"scanned_latest_packets":count.min(1000),"truncated":count>1000||events_count>60,"events":events,"economy_samples":samples,"limits":"Only observed changes; inventory change is not necessarily a purchase. Missing interval data is unknown. Cooldown ticks are not treated as inventory/skill changes. Narrow the interval when truncated."}),
+                json!({"match_id":request.match_id,"requested_clock_range":[from,to],"matching_packets":count,"scanned_latest_packets":count.min(1000),"truncated":count>1000||events_count>60||kills.len()>60,"events":events,"hero_kills":hero_kills,"economy_samples":samples,"limits":"Only observed changes; inventory change is not necessarily a purchase. Missing interval data is unknown. Cooldown ticks are not treated as inventory/skill changes. Narrow the interval when truncated."}),
             )
         }
         _ => anyhow::bail!("Unknown local tool: {name}"),
@@ -381,7 +403,7 @@ pub fn prompt_snapshot(context: &Value, live: bool) -> Value {
             );
         }
     }
-    let mut prompt = json!({"match_id":context["match_id"],"clock_seconds":context["clock_seconds"],"teammates":context["teammates"],"state":{
+    let mut prompt = json!({"match_id":context["match_id"],"clock_seconds":context["clock_seconds"],"teammates":context["teammates"],"recent_hero_kills":context["recent_hero_kills"],"state":{
         "hero":state["hero"],"player":state["player"],"map":state["map"],"items":items,"owned_shop_items":state["owned_shop_items"],
         "visible_heroes":state["visible_heroes"].as_array().map(|a|a.iter().take(10).map(|v|json!({"name":v["name"],"team":v["team"]})).collect::<Vec<_>>()),
         "limits":"Observed data only. Roles and unobserved enemies unknown. Full abilities, draft, buildings and history available through tools; do not mention irrelevant spells."

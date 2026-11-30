@@ -2,6 +2,11 @@ use super::{GREEN, MUTED, clock_label};
 use crate::i18n::{Language, lang, tr};
 use crate::model::{ArchiveTimeline, LocalCombatEvent, LocalCombatKind};
 use crate::phosphor::glyph;
+use crate::{
+    chat_text::ChatText,
+    icons::Icons,
+    model::{HeroKill, MatchDetail},
+};
 use eframe::egui::{self, Align2, Color32, FontId, Id, Rect, Sense, Ui, pos2, vec2};
 
 const DEATH: Color32 = Color32::from_rgb(255, 139, 143);
@@ -9,11 +14,98 @@ const TAVERN: Color32 = Color32::from_rgb(193, 65, 77);
 const MARK_HEIGHT: f32 = 17.0;
 const MARK_WIDTH: f32 = 30.0;
 
+fn participants(
+    ui: &mut Ui,
+    event: &HeroKill,
+    heroes: &[Option<String>; 10],
+    icons: &mut Icons,
+    catalog: &ChatText,
+) {
+    let names = ui.available_width() >= 230.;
+    for (index, slot) in [event.killer, event.victim].into_iter().enumerate() {
+        if index == 1 {
+            ui.weak("→");
+        }
+        let hero = slot.and_then(|s| heroes.get(usize::from(s))?.as_deref());
+        let name = match (hero, slot) {
+            (Some(hero), _) => crate::history_row::hero_name(hero, catalog, lang(ui)),
+            (_, Some(slot)) => format!(
+                "{} {}",
+                if slot < 5 { "Radiant" } else { "Dire" },
+                slot % 5 + 1
+            ),
+            _ => tr(ui, "Unknown player").to_owned(),
+        };
+        let texture = hero.and_then(|key| icons.get(ui.ctx(), "heroes", key));
+        if let Some(texture) = &texture {
+            ui.add(
+                egui::Image::new(texture)
+                    .fit_to_exact_size(vec2(29., 17.))
+                    .corner_radius(2),
+            )
+            .on_hover_text(&name);
+        }
+        if names || texture.is_none() {
+            ui.add(egui::Label::new(egui::RichText::new(&name).small()).truncate());
+        }
+    }
+}
+
+pub(super) fn kill_feed(
+    ui: &mut Ui,
+    detail: &MatchDetail,
+    cursor: Option<f64>,
+    icons: &mut Icons,
+    catalog: &ChatText,
+) -> Option<f64> {
+    let feed = &detail.combat;
+    if feed.kills.is_empty() {
+        return None;
+    }
+    let mut seek = None;
+    ui.push_id(("kill_feed", detail.summary.id), |ui| {
+        ui.horizontal(|ui| {
+            let button = ui.button(format!("{}  {} ▾", tr(ui, "Kill feed"), feed.kills.len()));
+            let clock = cursor.or(detail.clock);
+            if let Some(event) = feed.kills.iter().find(|e| {
+                clock.is_none_or(|t| e.clock <= t || (t.fract() == 0. && e.clock.floor() == t))
+            }) {
+                ui.weak(clock_label(event.clock));
+                participants(ui, event, &feed.heroes, icons, catalog);
+            }
+            egui::Popup::from_toggle_button_response(&button)
+                .layout(egui::Layout::top_down(egui::Align::Min))
+                .width(365.)
+                .show(|ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(240.)
+                        .show(ui, |ui| {
+                            for event in &feed.kills {
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .small_button(clock_label(event.clock))
+                                        .on_hover_text(tr(ui, "Choose a moment"))
+                                        .clicked()
+                                    {
+                                        seek = Some(event.clock);
+                                        ui.close();
+                                    }
+                                    participants(ui, event, &feed.heroes, icons, catalog);
+                                });
+                            }
+                        });
+                });
+        });
+    });
+    seek
+}
+
 pub(super) fn rail(
     ui: &mut Ui,
     [first, last]: [f64; 2],
     mut clock: f64,
     history: &ArchiveTimeline,
+    heroes: &[Option<String>; 10],
     label: Id,
 ) -> (Option<f64>, bool) {
     let from = history.events.partition_point(|e| e.clock < first);
@@ -138,7 +230,7 @@ pub(super) fn rail(
             pos2(anchor_x, row.top() + MARK_HEIGHT / 2.0),
             vec2(2.0 * half, MARK_HEIGHT),
         );
-        if let Some(chosen) = marker(ui, area, &events[start..index], start + from) {
+        if let Some(chosen) = marker(ui, area, &events[start..index], start + from, heroes) {
             seek = Some(chosen.clamp(first, last));
         }
     }
@@ -193,7 +285,25 @@ fn symbol(kind: &LocalCombatKind) -> (&'static str, Color32) {
     }
 }
 
-fn description(event: &LocalCombatEvent, language: Language) -> String {
+fn description(
+    event: &LocalCombatEvent,
+    language: Language,
+    heroes: &[Option<String>; 10],
+) -> String {
+    if let Some(hero) = event
+        .other_slot
+        .and_then(|slot| heroes.get(usize::try_from(slot).ok()?)?.as_deref())
+    {
+        let key = match event.kind {
+            LocalCombatKind::Kill => "Killed {0}",
+            LocalCombatKind::Death => "Killed by {0}",
+        };
+        return format!(
+            "{}  {}",
+            clock_label(event.clock),
+            language.format(key, &[crate::entities::hero_title(hero)])
+        );
+    }
     let text = match (&event.kind, event.other_slot) {
         (LocalCombatKind::Kill, Some(slot)) => {
             format!("{} {slot}", language.text("Killed player in slot"))
@@ -207,11 +317,17 @@ fn description(event: &LocalCombatEvent, language: Language) -> String {
     format!("{}  {text}", clock_label(event.clock))
 }
 
-fn marker(ui: &mut Ui, rect: Rect, events: &[LocalCombatEvent], index: usize) -> Option<f64> {
+fn marker(
+    ui: &mut Ui,
+    rect: Rect,
+    events: &[LocalCombatEvent],
+    index: usize,
+    heroes: &[Option<String>; 10],
+) -> Option<f64> {
     let response = ui.interact(rect, ui.id().with(("combat_events", index)), Sense::click());
     let language = lang(ui);
     let title = if events.len() == 1 {
-        description(&events[0], language)
+        description(&events[0], language, heroes)
     } else {
         format!("{} ({})", language.text("Combat events"), events.len())
     };
@@ -269,7 +385,7 @@ fn marker(ui: &mut Ui, rect: Rect, events: &[LocalCombatEvent], index: usize) ->
                         .button(
                             egui::RichText::new(format!(
                                 "{icon}  {}",
-                                description(event, language)
+                                description(event, language, heroes)
                             ))
                             .color(color),
                         )
@@ -318,7 +434,7 @@ mod tests {
         let output = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(350.);
-                rail(ui, [0., 100.], 0., &history, ui.id());
+                rail(ui, [0., 100.], 0., &history, &Default::default(), ui.id());
             });
         });
         let red: Vec<_> = output

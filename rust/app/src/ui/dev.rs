@@ -55,12 +55,11 @@ impl BuddyApp {
                 } else {
                     MUTED
                 };
-                let response = ui.add_sized(
+                ui.add_sized(
                     size,
                     egui::Button::new(egui::RichText::new("β").size(13.).color(ink))
                         .fill(egui::Color32::from_rgb(24, 31, 39)),
-                );
-                response.on_hover_text(l.text(hint))
+                )
             })
             .inner;
         let pressed_open = anchor.id.with("pressed_with_note_open");
@@ -111,15 +110,20 @@ impl BuddyApp {
             }
         }
         if !self.dev_note.open {
+            if egui::Tooltip::should_show_tooltip(&anchor, false) {
+                crate::overlay_tooltip::at_button(&anchor, anchor.id.with("hint"), false, |ui| {
+                    ui.label(l.text(hint));
+                });
+            }
             return;
         }
         let (mut cancel, mut close, mut changed) = (false, false, false);
         let editor = &mut self.dev_note;
         let parent_viewport = ctx.viewport_id();
-        let popup = crate::overlay_tooltip::interactive(
-            ctx,
-            anchor.rect,
+        let popup = crate::overlay_tooltip::at_button(
+            &anchor,
             egui::Id::new("developer_note_editor"),
+            true,
             |ui| {
                 ui.horizontal(|ui| {
                     ui.strong(l.text("Developer note"));
@@ -136,7 +140,12 @@ impl BuddyApp {
                         .char_limit(2000)
                         .hint_text(l.text("Comment (optional)")),
                 );
-                crate::overlay_tooltip::focus_field(ui, parent_viewport, field.id, &mut editor.focus);
+                crate::overlay_tooltip::focus_field(
+                    ui,
+                    parent_viewport,
+                    field.id,
+                    &mut editor.focus,
+                );
                 if !editor.focus && ui.input(|i| i.focused) {
                     editor.was_focused = true;
                 } else if editor.was_focused {

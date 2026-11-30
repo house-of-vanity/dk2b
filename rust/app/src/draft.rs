@@ -85,9 +85,13 @@ fn player_slot(player: &Value, team: Option<&str>) -> Option<u64> {
         (slot @ 128..=132, Some("dire")) => Some(slot - 128 + 5),
         // Plain participant IDs can be interleaved between the two teams.
         // Older agents sent only this ID. Never let it displace an assigned hero.
-        (slot @ 0..=9, None) => Some(slot),
         _ => None,
     }
+}
+
+pub(crate) fn scoreboard_slot(player: &Value) -> Option<u8> {
+    let team = player["team_name"].as_str()?;
+    u8::try_from(player_slot(player, Some(team))?).ok()
 }
 
 pub fn assign(raw: &mut Value, slot: u8, hero: Option<&str>) -> Result<()> {
@@ -361,7 +365,7 @@ mod tests {
     }
     #[test]
     fn slot_assignments_move_duplicates_and_observed_local_wins() {
-        let mut raw = json!({"player":{"player_slot":0},"hero":{"name":"npc_dota_hero_axe"}});
+        let mut raw = json!({"player":{"team_name":"radiant","team_slot":0,"player_slot":8},"hero":{"name":"npc_dota_hero_axe"}});
         assign(&mut raw, 5, Some("lion")).unwrap();
         assign(&mut raw, 6, Some("lion")).unwrap();
         assert!(raw["dk2b_draft"]["5"].is_null());

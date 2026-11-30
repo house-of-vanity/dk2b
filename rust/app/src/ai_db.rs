@@ -146,7 +146,7 @@ impl AiDb {
             Option<i64>,
         ) = if let Some(old) = retry_of {
             db.query_row(
-                "SELECT anchor_packet_id, requested_clock, anchor_clock, history_end_packet_id FROM ai_requests WHERE id=?1 AND match_id IS ?2",
+                "SELECT anchor_packet_id, requested_clock, anchor_clock, CASE WHEN history_end_packet_id IS NOT NULL THEN anchor_packet_id END FROM ai_requests WHERE id=?1 AND match_id IS ?2",
                 params![old, match_id],
                 |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
             )?
@@ -163,12 +163,12 @@ impl AiDb {
                 )
                 .optional()?
                 .context("Selected snapshot does not belong to this match")?;
-            let end = db.query_row(
-                "SELECT MAX(id) FROM gsi_packets WHERE match_id=?1",
-                [match_id],
-                |r| r.get(0),
-            )?;
-            (Some(cursor.packet_id), cursor.requested_clock, actual, end)
+            (
+                Some(cursor.packet_id),
+                cursor.requested_clock,
+                actual,
+                Some(cursor.packet_id),
+            )
         } else {
             let (id, clock) = db.query_row("SELECT id, game_clock FROM gsi_packets WHERE match_id=?1 ORDER BY id DESC LIMIT 1",
                 [match_id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?.unwrap_or_default();
@@ -185,7 +185,23 @@ impl AiDb {
             None
         };
         db.execute("INSERT INTO ai_requests(id,match_id,question,status,error,created_at,updated_at,anchor_packet_id,retry_of,progress,model,requested_clock,anchor_clock,history_end_packet_id) VALUES(?1,?2,?3,?4,?5,?6,?6,?7,?8,?9,?10,?11,?12,?13)",params![id,match_id,question.trim(),status,error,now,anchor,retry_of,"Queued",model,requested_clock,anchor_clock,history_end])?;
-        if let Some(old) = retry_of {
+        if history_end.is_some() {
+            let received: i64 = db.query_row(
+                "SELECT received_at FROM gsi_packets WHERE id=?",
+                [anchor],
+                |r| r.get(0),
+            )?;
+            let allies = crate::team_state::history_known_at(
+                &db,
+                match_id.context("Missing match")?,
+                anchor_clock,
+                received,
+            )?;
+            db.execute(
+                "INSERT INTO ai_question_team VALUES(?1,?2,?3)",
+                params![id, received, serde_json::to_string(&allies)?],
+            )?;
+        } else if let Some(old) = retry_of {
             db.execute(
                 "INSERT INTO ai_question_team
                 SELECT ?1,COALESCE(t.known_at_ms,a.created_at),COALESCE(t.teammates,'[]')
@@ -195,12 +211,7 @@ impl AiDb {
         } else {
             let allies = match point {
                 QuestionPoint::Live(members) => members,
-                QuestionPoint::Archive(_) => match match_id.zip(requested_clock.or(anchor_clock)) {
-                    Some((id, clock)) => {
-                        crate::team_state::history_known_at(&db, id, Some(clock), now)?
-                    }
-                    None => Vec::new(),
-                },
+                QuestionPoint::Archive(_) => Vec::new(),
             };
             db.execute(
                 "INSERT INTO ai_question_team VALUES(?1,?2,?3)",
@@ -232,12 +243,13 @@ impl AiDb {
     }
     pub fn history(&self, request: &AiRequest) -> Result<Vec<Value>> {
         let db = self.connect()?;
-        let mut stmt=db.prepare("SELECT question,answer,anchor_clock FROM (SELECT question,answer,anchor_clock,rowid AS seq FROM ai_requests WHERE match_id=?1 AND status='completed' AND rowid<(SELECT rowid FROM ai_requests WHERE id=?2) ORDER BY rowid DESC LIMIT 10) ORDER BY seq ASC")?;
+        let mut stmt=db.prepare("SELECT question,answer,anchor_clock FROM (SELECT question,answer,anchor_clock,rowid AS seq FROM ai_requests WHERE match_id=?1 AND status='completed' AND anchor_packet_id<=?3 AND coalesce(history_end_packet_id,anchor_packet_id)<=?3 AND rowid<(SELECT rowid FROM ai_requests WHERE id=?2) ORDER BY rowid DESC LIMIT 10) ORDER BY seq ASC")?;
         let pairs = stmt
             .query_map(
                 params![
                     request.match_id,
-                    request.retry_of.as_deref().unwrap_or(&request.id)
+                    request.retry_of.as_deref().unwrap_or(&request.id),
+                    request.anchor_packet_id
                 ],
                 |r| {
                     Ok((
@@ -385,7 +397,7 @@ mod tests {
     fn teammate_context_is_live_on_submit_and_pinned_to_review_clock_and_retry() -> Result<()> {
         use crate::ai_tools::{local, prompt_snapshot};
         use crate::team_state::{TeamFrame, TeamMember, record};
-        let (_dir, store, db, match_id) = fixture()?;
+        let (_dir, mut store, db, match_id) = fixture()?;
         let member = |clock: f64, cd: f64| {
             TeamMember {
             proximity_trend: None,
@@ -420,6 +432,7 @@ mod tests {
         db.save(&live)?;
         record(store.connection(), match_id, &member(13.0, 0.0), 130)?;
         record(store.connection(), match_id, &member(19.0, 165.0), 190)?;
+        store.append(&json!({"map":{"matchid":"123","clock_time":15},"player":{"steamid":"76561198000000000"}}),150)?;
         let mut reviewed = db.create(
             Some(match_id),
             "q",
@@ -427,7 +440,7 @@ mod tests {
             None,
             None,
             Some(ReviewCursor {
-                packet_id: live.anchor_packet_id.unwrap(),
+                packet_id: store.detail(match_id)?.packet_id,
                 requested_clock: Some(15.0),
             }),
         )?;
@@ -439,7 +452,7 @@ mod tests {
                 "state_at",
                 &json!({"clock_seconds":20})
             )?),
-            "Cooldown: 164 s"
+            "Ready"
         );
         reviewed.status = "completed".into();
         db.save(&reviewed)?;
@@ -459,12 +472,12 @@ mod tests {
                 "state_at",
                 &json!({"clock_seconds":20})
             )?),
-            "Cooldown: 164 s"
+            "Ready"
         );
         Ok(())
     }
     #[test]
-    fn archive_cursor_pins_selected_moment_and_reads_the_recording_either_side() -> Result<()> {
+    fn archive_cursor_bounds_all_tools_and_retries_to_the_selected_moment() -> Result<()> {
         use crate::ai_tools::local;
         let (_dir, mut store, db, match_id) = fixture()?;
         let first_packet = db.connect()?.query_row(
@@ -474,11 +487,6 @@ mod tests {
         )?;
         let packet = |clock, kills| json!({"map":{"matchid":"123","clock_time":clock},"player":{"steamid":"76561198000000000","kills":kills}});
         store.append(&packet(20, 2), 200)?;
-        let second_packet = db.connect()?.query_row(
-            "SELECT MAX(id) FROM gsi_packets WHERE match_id=?1",
-            [match_id],
-            |r| r.get(0),
-        )?;
         let another = store.append(&json!({"map":{"matchid":"456","clock_time":10},"player":{"steamid":"76561198000000000"}}), 201)?;
         let cursor = ReviewCursor {
             packet_id: first_packet,
@@ -500,13 +508,13 @@ mod tests {
                 .is_err()
         );
         assert_eq!(review.anchor_clock, Some(10.0));
-        assert_eq!(review.history_end_packet_id, Some(second_packet));
+        assert_eq!(review.history_end_packet_id, Some(first_packet));
         let selected = local(&db, &review, "current_state", &json!({}))?;
         assert_eq!(selected["clock_seconds"], 10.0);
         assert_eq!(selected["requested_clock_seconds"], 16.0);
         assert_eq!(
             local(&db, &review, "state_at", &json!({"clock_seconds":20}))?["state"]["player"]["kills"],
-            2
+            1
         );
         assert_eq!(
             local(
@@ -515,11 +523,11 @@ mod tests {
                 "match_timeline",
                 &json!({"from_seconds":10,"to_seconds":20})
             )?["matching_packets"],
-            2
+            1
         );
         let coverage = local(&db, &review, "match_summary", &json!({}))?;
         assert_eq!(coverage["observed_packets_at_anchor"], 1);
-        assert_eq!(coverage["last_clock"], 20.0);
+        assert_eq!(coverage["last_clock"], 10.0);
         review.status = "completed".into();
         db.save(&review)?;
         let mut ending = packet(30, 3);
@@ -529,10 +537,10 @@ mod tests {
         let retry = db.create(Some(match_id), "q", "m", Some(&review.id), None, None)?;
         assert_eq!(retry.requested_clock, Some(16.0));
         assert_eq!(retry.anchor_packet_id, Some(first_packet));
-        assert_eq!(retry.history_end_packet_id, Some(second_packet));
+        assert_eq!(retry.history_end_packet_id, Some(first_packet));
         assert_eq!(
             local(&db, &retry, "state_at", &json!({"clock_seconds":30}))?["clock_seconds"],
-            20.0
+            10.0
         );
         let listed = local(&db, &retry, "find_matches", &json!({}))?;
         let summary = listed["matches"]
@@ -542,7 +550,7 @@ mod tests {
             .find(|r| r["id"] == match_id)
             .unwrap();
         assert_eq!(summary["result"], "Unknown");
-        assert_eq!(summary["last_seen_ms"], 200);
+        assert_eq!(summary["last_seen_ms"], 100);
         Ok(())
     }
 

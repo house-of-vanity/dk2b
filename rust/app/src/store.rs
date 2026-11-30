@@ -399,6 +399,7 @@ impl Store {
             }
         };
         Ok(MatchDetail {
+            combat: crate::kill_events::history(&self.db, id)?,
             snapshot_bytes: Some(bytes),
             replay: self.review_cache.borrow_mut().review(
                 &self.db,

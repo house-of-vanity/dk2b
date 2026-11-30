@@ -187,12 +187,12 @@ impl Simulation {
             cursor.requested_clock.is_none_or(f64::is_finite),
             "Invalid simulation game clock"
         );
-        let (raw, observed): (String, Option<f64>) = db
+        let (raw, observed, received): (String, Option<f64>, i64) = db
             .query_row(
-                "SELECT raw_json,game_clock FROM gsi_packets
+                "SELECT raw_json,game_clock,received_at FROM gsi_packets
             WHERE match_id=?1 AND id=?2",
                 params![id, cursor.packet_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
             .context("Selected packet does not belong to this match")?;
@@ -266,8 +266,13 @@ impl Simulation {
         }
         let mut coach = Coach::new(knowledge);
         coach.set_metrics(trail(db, id, cursor.packet_id, observed)?.1);
-        if let Some(at) = clock {
-            coach.set_teammates(crate::team_state::history_at(db, id, at)?);
+        if let Some(at) = observed {
+            coach.set_teammates(crate::team_state::history_known_at(
+                db,
+                id,
+                Some(at),
+                received,
+            )?);
         }
         let work = coach.prepare_replay(&scratch, id, &packet, config)?;
         let pending = coach.plan.as_ref().context("No replay plan")?;

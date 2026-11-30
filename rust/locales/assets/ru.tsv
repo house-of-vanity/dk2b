@@ -4413,3 +4413,7 @@ Confirmed by Dota	Позиция подтверждена Dota
 Death after buyback	Смерть после выкупа
 {0} · {1} MB	{0} · {1} МБ
 Recorded snapshots and their total size	Сохранённые снимки матча и их общий размер
+Kill feed	Убийства
+Unknown player	Игрок неизвестен
+Killed {0}	Убил героя {0}
+Killed by {0}	Погиб от героя {0}

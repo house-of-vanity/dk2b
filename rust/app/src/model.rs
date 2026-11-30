@@ -146,6 +146,9 @@ pub struct MatchSummary {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatchDetail {
+    /// Retrospective labels for history only. AI reads its pinned GSI packet.
+    #[serde(default)]
+    pub combat: CombatHistory,
     #[serde(default)]
     pub snapshot_bytes: Option<u64>,
     #[serde(default)]
@@ -165,6 +168,19 @@ pub struct MatchDetail {
     pub requested_clock: Option<f64>,
     #[serde(default)]
     pub timeline: ArchiveTimeline,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CombatHistory {
+    pub heroes: [Option<String>; 10],
+    pub kills: Vec<HeroKill>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HeroKill {
+    pub clock: f64,
+    pub killer: Option<u8>,
+    pub victim: Option<u8>,
 }
 
 pub use dk2b_report_types::{ArchiveTimeline, LocalCombatEvent, LocalCombatKind, TavernInterval};

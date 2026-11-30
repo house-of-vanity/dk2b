@@ -1,19 +1,34 @@
 //! Native, non-activating tooltip surfaces for the external HUD.
 use eframe::egui::{self, RichText};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attachment {
+    Hud,
+    Button,
+}
+
 /// Work in desktop points, including monitor origins left of or above the primary.
 fn placement(
     anchor: egui::Rect,
     natural: egui::Vec2,
     bounds: egui::Rect,
     hud: egui::Rect,
+    attachment: Attachment,
 ) -> (egui::Rect, f32) {
+    let hud = if attachment == Attachment::Button {
+        anchor
+    } else {
+        hud
+    };
     let hud = egui::Rect::from_min_max(
         hud.min.clamp(bounds.min, bounds.max),
         hud.max.clamp(bounds.min, bounds.max),
     );
     let edge = (hud.width().min(hud.height()) * 0.08).clamp(0., 8.);
-    let protected = hud.shrink(edge);
+    let protected = match attachment {
+        Attachment::Hud => hud.shrink(edge),
+        Attachment::Button => hud.expand(5.),
+    };
     // The card may cross a narrow outer rim of the HUD. Its center and
     // controls stay visible even when the preferred side runs out of room.
     let spaces = [
@@ -25,11 +40,15 @@ fn placement(
     let mut best = (egui::Rect::NOTHING, 0.);
     let mut best_distance = f32::INFINITY;
     let mut best_covers_anchor = true;
-    for (side, space) in spaces
-        .into_iter()
-        .enumerate()
-        .filter(|(_, r)| r.is_positive())
-    {
+    let sides = match attachment {
+        Attachment::Hud => [0, 1, 2, 3],
+        Attachment::Button => [2, 1, 0, 3],
+    };
+    for side in sides {
+        let space = spaces[side];
+        if !space.is_positive() {
+            continue;
+        }
         let scale = 1.0_f32
             .min(space.width() / natural.x.max(1.))
             .min(space.height() / natural.y.max(1.));
@@ -43,7 +62,7 @@ fn placement(
         let pos = desired.clamp(space.min, (space.max - size).max(space.min));
         let rect = egui::Rect::from_min_size(pos, size);
         let covers_anchor = rect.intersects(anchor);
-        if side == 0 && scale == 1. && !covers_anchor {
+        if (side == 0 || attachment == Attachment::Button) && scale == 1. && !covers_anchor {
             return (rect, scale);
         }
         let distance = rect.distance_sq_to_pos(anchor.center());
@@ -66,7 +85,15 @@ pub fn show(
     source: egui::Id,
     mut content: impl FnMut(&mut egui::Ui),
 ) -> Option<egui::Rect> {
-    show_card(ctx, anchor, source, false, 196., &mut content)
+    show_card(
+        ctx,
+        anchor,
+        source,
+        false,
+        196.,
+        Attachment::Hud,
+        &mut content,
+    )
 }
 
 /// The same native card surface can own search fields and clickable entity grids.
@@ -76,7 +103,29 @@ pub fn interactive(
     source: egui::Id,
     content: impl FnMut(&mut egui::Ui),
 ) -> Option<egui::Rect> {
-    show_card(ctx, anchor, source, true, 340., content)
+    show_card(ctx, anchor, source, true, 340., Attachment::Hud, content)
+}
+
+pub fn at_button(
+    button: &egui::Response,
+    source: egui::Id,
+    interactive: bool,
+    content: impl FnMut(&mut egui::Ui),
+) -> Option<egui::Rect> {
+    let anchor = button
+        .ctx
+        .layer_transform_to_global(button.layer_id)
+        .map_or(button.rect, |t| t * button.rect);
+    let width = if interactive { 250. } else { 196. };
+    show_card(
+        &button.ctx,
+        anchor,
+        source,
+        interactive,
+        width,
+        Attachment::Button,
+        content,
+    )
 }
 
 /// Give the first keystroke to the field, including when a native card was
@@ -98,6 +147,7 @@ fn show_card(
     source: egui::Id,
     interactive: bool,
     preferred_width: f32,
+    attachment: Attachment,
     mut content: impl FnMut(&mut egui::Ui),
 ) -> Option<egui::Rect> {
     let window = ctx.input(|i| i.viewport().inner_rect);
@@ -107,6 +157,36 @@ fn show_card(
         interactive.then_some(source),
     ));
     if ctx.embed_viewports() || window.is_none() {
+        if attachment == Attachment::Button {
+            let bounds = ctx.content_rect();
+            let area_id = source.with("button_card");
+            let frame = egui::Frame::popup(&ctx.style());
+            let width = preferred_width.min(bounds.width());
+            let size = ctx
+                .memory(|m| m.area_rect(area_id))
+                .map_or(egui::vec2(width, 70.), |r| r.size());
+            let (rect, _) = placement(anchor, size, bounds, anchor, attachment);
+            return Some(
+                egui::Area::new(area_id)
+                    .order(if interactive {
+                        egui::Order::Foreground
+                    } else {
+                        egui::Order::Tooltip
+                    })
+                    .movable(false)
+                    .interactable(interactive)
+                    .fixed_pos(rect.min)
+                    .constrain_to(bounds)
+                    .show(ctx, |ui| {
+                        frame.show(ui, |ui| {
+                            ui.set_width((width - frame.total_margin().sum().x).max(1.));
+                            content(ui);
+                        })
+                    })
+                    .response
+                    .rect,
+            );
+        }
         if interactive {
             return Some(
                 egui::Area::new(source.with("interactive_card"))
@@ -156,7 +236,7 @@ fn show_card(
     let key = source.with(("tip_size", ctx.viewport_id()));
     let previous = ctx.data(|d| d.get_temp::<egui::Vec2>(key));
     let estimate = previous.unwrap_or(egui::vec2(width, 80.));
-    let (initial, scale) = placement(desktop_anchor, estimate, bounds, window);
+    let (initial, scale) = placement(desktop_anchor, estimate, bounds, window, attachment);
     crate::overlay_scale::configure(ctx, id, scale);
     let measured = ctx.show_viewport_immediate(
         id,
@@ -201,7 +281,7 @@ fn show_card(
                         })
                 });
             let natural = panel.response.rect.size().ceil();
-            let (placed, fitted) = placement(desktop_anchor, natural, bounds, window);
+            let (placed, fitted) = placement(desktop_anchor, natural, bounds, window, attachment);
             if placed.min != initial.min {
                 tip.send_viewport_cmd(egui::ViewportCommand::OuterPosition(placed.min));
             }
@@ -219,7 +299,7 @@ fn show_card(
         ctx.data_mut(|d| d.insert_temp(key, measured));
         ctx.request_repaint();
     }
-    let (placed, _) = placement(desktop_anchor, measured, bounds, window);
+    let (placed, _) = placement(desktop_anchor, measured, bounds, window, attachment);
     Some(placed.translate(-origin.to_vec2()) / hud_scale)
 }
 
@@ -231,6 +311,30 @@ pub trait Hover: Sized {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beta_cards_stay_five_points_from_the_button_at_game_edges() {
+        let bounds = egui::Rect::from_min_size(egui::pos2(-1400., 80.), egui::vec2(1280., 720.));
+        for size in [egui::vec2(196., 35.), egui::vec2(250., 110.)] {
+            for dx in [0., 400., 1262.] {
+                for dy in [0., 300., 704.] {
+                    let anchor = egui::Rect::from_min_size(
+                        bounds.min + egui::vec2(dx, dy),
+                        egui::vec2(18., 16.),
+                    );
+                    let hud = anchor.expand2(egui::vec2(260., 140.));
+                    let (card, scale) = placement(anchor, size, bounds, hud, Attachment::Button);
+                    assert_eq!(scale, 1.);
+                    assert!(bounds.contains_rect(card));
+                    assert!(!card.intersects(anchor));
+                    assert!(card.intersects(anchor.expand(5.01)));
+                    if dx < 1200. {
+                        assert_eq!(card.left(), anchor.right() + 5.);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn measured_cards_fit_all_edges_corners_and_negative_monitor_origins() {
@@ -247,7 +351,7 @@ mod tests {
                         egui::vec2(120., 240.),
                         egui::vec2(600., 800.),
                     ] {
-                        let (rect, zoom) = placement(anchor, size, bounds, anchor);
+                        let (rect, zoom) = placement(anchor, size, bounds, anchor, Attachment::Hud);
                         assert!(bounds.expand(0.01).contains_rect(rect));
                         assert!((rect.size() - size * zoom).length() < 0.01);
                         if size.x <= 196. {
@@ -276,7 +380,7 @@ mod tests {
                 egui::vec2(196., 300.),
                 egui::vec2(600., 900.),
             ] {
-                let (card, zoom) = placement(anchor, size, bounds, hud);
+                let (card, zoom) = placement(anchor, size, bounds, hud, Attachment::Hud);
                 assert!(bounds.expand(0.01).contains_rect(card));
                 assert!(!card.intersect(hud.shrink(8.)).is_positive());
                 if size.x == 196. {

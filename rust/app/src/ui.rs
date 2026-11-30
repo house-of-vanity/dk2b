@@ -847,6 +847,9 @@ impl BuddyApp {
             show_back.then_some(&mut back),
             |ui| self.review_actions(ui, detail),
         );
+        if let Some(time) = timeline::kill_feed(ui, detail, target.clock, &mut self.icons, &self.chat_text) {
+            target.clock = Some(time);
+        }
         if back {
             self.browsing_matches = true;
         }
@@ -1598,7 +1601,7 @@ fn timeline(
     {
         return false;
     }
-    let (seek, dragging) = timeline::rail(ui, [first, last], position, &detail.timeline, label);
+    let (seek, dragging) = timeline::rail(ui, [first, last], position, &detail.timeline, &detail.combat.heroes, label);
     if let Some(time) = seek {
         *target = Some(time);
     }
