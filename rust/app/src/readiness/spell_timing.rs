@@ -27,7 +27,8 @@ pub(crate) fn visible_ability(ability: &Value) -> bool {
             && !name.starts_with("generic_hidden")
             // Cosmetic/event actions occupy GSI ability slots but are not hero spells.
             && !name.starts_with("seasonal_")
-            && !matches!(name, "high_five" | "guild_banner")
+            && !matches!(name, "high_five" | "guild_banner" | "plus_high_five" | "plus_guild_banner")
+            && !(super::reference::innate_ui(name) && ability["passive"] != false)
             && !matches!(name, "attribute_bonus" | "generic_attributes")
             && !matches!(last, "empty" | "hidden")
     })
@@ -390,6 +391,33 @@ mod tests {
             ]
         );
         assert_eq!(view.timer, expected(13, false));
+    }
+
+    #[test]
+    fn keepers_recorded_five_buttons_match_local_peer_and_history_in_both_q_states() {
+        use crate::team_state::TeamFrame;
+        let mut raw = json!({"map":{"matchid":"123","clock_time":547},
+            "player":{"steamid":"10","team_name":"radiant"},
+            "hero":{"name":"npc_dota_hero_keeper_of_the_light","aghanims_scepter":true}});
+        let mut names = ["keeper_of_the_light_illuminate", "keeper_of_the_light_blinding_light",
+            "keeper_of_the_light_chakra_magic", "keeper_of_the_light_will_o_wisp",
+            "keeper_of_the_light_spirit_form"];
+        for (index, name) in names.iter().copied().chain(["keeper_of_the_light_bright_speed",
+            "plus_high_five", "plus_guild_banner"]).enumerate() {
+            raw["abilities"][format!("ability{index}")] = json!({"name":name,"level":1,
+                "passive":index == 5,"ability_active":true,"can_cast":index != 5});
+        }
+        for q in ["keeper_of_the_light_illuminate","keeper_of_the_light_illuminate_end"] {
+            raw["abilities"]["ability0"]["name"] = json!(q);
+            names[0] = q;
+            let peer = TeamFrame::from_gsi(&raw).unwrap();
+            for packet in [&raw, &peer.state] {
+                let bar = visible_slots(&packet["abilities"]);
+                assert_eq!(bar.iter().map(|(_,v)| v["name"].as_str().unwrap()).collect::<Vec<_>>(), names);
+            }
+            assert_eq!(crate::hud::ability_slots(&raw).len(), 5);
+        }
+        assert!(visible_ability(&json!({"name":"phantom_assassin_coup_de_grace","passive":true})));
     }
 
     #[test]

@@ -45,6 +45,7 @@ const HERO_NUM: &[&str] = &[
     "respawn_seconds",
     "buyback_cost",
     "buyback_cooldown",
+    crate::readiness::death::BUYBACK_LIFE,
 ];
 const HERO_BOOL: &[&str] = &[
     "alive",
@@ -64,6 +65,7 @@ const HERO_BOOL: &[&str] = &[
 ];
 const PLAYER_NUM: &[&str] = &[
     "player_slot",
+    "team_slot",
     "kills",
     "deaths",
     "assists",
@@ -138,6 +140,12 @@ fn slots(raw: &Value, prefixes: &[&str]) -> Option<Value> {
 
 fn project(raw: &Value) -> Value {
     let mut state = Map::new();
+    if let Some(edits) = raw.get(crate::draft::EDITS).filter(|v| crate::draft::valid_edits(v)) {
+        state.insert(crate::draft::EDITS.into(), edits.clone());
+    }
+    if raw["drafting"] == true {
+        state.insert("drafting".into(), json!(true));
+    }
     let mut hero = fields(&raw["hero"], HERO_NUM, HERO_BOOL);
     if let Some(name) = entity_name(&raw["hero"]["name"]) {
         hero.insert("name".into(), json!(name));
@@ -258,7 +266,12 @@ impl TeamFrame {
         if let Some(lane) = crate::overlay_metrics::observed_lane(raw) {
             state["lane"] = json!(lane);
         }
-        entity_name(&raw["hero"]["name"])?;
+        if entity_name(&raw["hero"]["name"]).is_none() {
+            if !matches!(raw["map"]["game_state"].as_str(), Some("DOTA_GAMERULES_STATE_HERO_SELECTION" | "DOTA_GAMERULES_STATE_STRATEGY_TIME")) {
+                return None;
+            }
+            state["drafting"] = json!(true);
+        }
         if let Some((x, y)) = crate::overlay_metrics::world_position(raw) {
             state["position"] = json!({"x":x,"y":y})
         }
@@ -277,7 +290,7 @@ impl TeamFrame {
             && canonical_id(&self.account_id)
             && matches!(self.team.as_str(), "radiant" | "dire")
             && self.clock.is_finite()
-            && entity_name(&self.state["hero"]["name"]).is_some()
+            && (entity_name(&self.state["hero"]["name"]).is_some() || self.state["drafting"] == true)
             && self.state == project(&self.state)
     }
 

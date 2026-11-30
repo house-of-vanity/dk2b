@@ -33,6 +33,8 @@ mod windows {
         };
         std::fs::write(&endpoint_path, serde_json::to_vec(&endpoint).unwrap()).unwrap();
         let visible = Arc::new(AtomicBool::new(false));
+        let green = Arc::new(AtomicBool::new(false));
+        let texture_green = green.clone();
         let seen = Arc::new(AtomicBool::new(false));
         let (show, connected) = (visible.clone(), seen.clone());
         std::thread::spawn(move || {
@@ -55,19 +57,20 @@ mod windows {
                     let mut mesh = egui::Mesh::with_texture(egui::TextureId::Managed(0));
                     mesh.add_colored_rect(
                         egui::Rect::from_min_max(egui::pos2(20., 20.), egui::pos2(100., 100.)),
-                        egui::Color32::RED,
+                        egui::Color32::WHITE,
                     );
+                    let green = texture_green.load(Ordering::SeqCst);
                     let frame = wire::Frame {
                         sequence: 1,
                         visible: show.load(Ordering::SeqCst),
                         pixels_per_point: 1.,
                         opacity: 0.5,
                         meshes: vec![(egui::Rect::EVERYTHING, mesh)],
-                        texture_version: 1,
+                        texture_version: if green { 2 } else { 1 },
                         textures: Arc::new(vec![wire::Texture {
                             id: egui::TextureId::Managed(0),
                             size: [1, 1],
-                            rgba: vec![255; 4],
+                            rgba: if green { vec![0, 255, 0, 255] } else { vec![255, 0, 0, 255] },
                             options: egui::TextureOptions::LINEAR,
                         }]),
                         ..Default::default()
@@ -194,9 +197,10 @@ mod windows {
         let fence = device
             .create_fence(&vk::FenceCreateInfo::default(), None)
             .unwrap();
-        let mut red_seen = false;
-        let mut final_blue_seen = false;
         for generation in 0..2 {
+            let mut red_seen = false;
+            let mut green_seen = false;
+            let mut final_blue_seen = false;
             let caps = surface_api
                 .get_physical_device_surface_capabilities(physical, surface)
                 .unwrap();
@@ -263,6 +267,7 @@ mod windows {
                     DispatchMessageW(&message);
                 }
                 visible.store((15..65).contains(&tick), Ordering::SeqCst);
+                green.store(tick >= 40, Ordering::SeqCst);
                 let (index, _) = swap_api
                     .acquire_next_image(swap, u64::MAX, acquired, vk::Fence::null())
                     .unwrap();
@@ -392,8 +397,11 @@ mod windows {
                         "Game frame damaged: {outside:?}"
                     );
                     let hud = pixel(50, 50);
-                    if (25..60).contains(&tick) && hud[2] > 100 && hud[0] > 100 {
+                    if (25..40).contains(&tick) && hud[2] > 100 && hud[0] > 100 && hud[1] < 5 {
                         red_seen = true;
+                    }
+                    if (50..65).contains(&tick) && hud[1] > 100 && hud[0] > 100 && hud[2] < 5 {
+                        green_seen = true;
                     }
                     if tick > 80 && hud[2] < 5 && hud[0] > 240 {
                         final_blue_seen = true;
@@ -417,19 +425,12 @@ mod windows {
             swap_api.destroy_swapchain(swap, None);
             device.destroy_buffer(buffer, None);
             device.free_memory(memory, None);
+            assert!(red_seen && green_seen && final_blue_seen, "GPU pixels in generation {generation}: red={red_seen} replacement={green_seen} hidden={final_blue_seen}");
             println!("swapchain generation {generation} completed");
         }
         assert!(
             seen.load(Ordering::SeqCst),
             "Layer did not connect to the bridge"
-        );
-        assert!(
-            red_seen,
-            "Vulkan overlay was not blended into the game frame"
-        );
-        assert!(
-            final_blue_seen,
-            "Overlay did not disappear after disabling it"
         );
         println!("Pixels verified; destroying Vulkan resources");
         device.destroy_fence(fence, None);

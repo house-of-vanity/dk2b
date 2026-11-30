@@ -49,86 +49,87 @@ pub fn packet(
     let width = ui.available_width();
     ui.scope(|ui| {
         ui.set_width(width);
-        ui.spacing_mut().item_spacing = egui::vec2(egui::lerp(4.0..=2.0, focus), 2.0 - focus);
-        if width >= 460. {
-            let summary_width = (width * 0.45).min(480.0);
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(summary_width);
-                    archive_summary(ui, v, icons, knowledge, focus);
-                });
-                ui.add_space(8.0);
-                ui.vertical(|ui| archive_slots(ui, v, icons, knowledge, focus));
+        ui.spacing_mut().item_spacing = egui::vec2(3., 1.);
+        ui.spacing_mut().interact_size.y = 13.;
+        let inline_slots = width >= 490.;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width((width * 0.25).clamp(115., 210.));
+                hero_vitals(ui, v, icons, knowledge, focus);
             });
-        } else {
-            archive_summary(ui, v, icons, knowledge, focus);
+            ui.vertical(|ui| {
+                if inline_slots {
+                    ui.set_width((width * 0.32).clamp(156., 310.));
+                }
+                player_stats(ui, v, focus);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} : {}",
+                            num(v, "/map/radiant_score"),
+                            num(v, "/map/dire_score")
+                        ))
+                        .size(10.0),
+                    )
+                    .hud_hover(tr(ui, "Radiant : Dire"));
+                    footer(ui, v, health);
+                    respawn(ui, v);
+                    effects(ui, v);
+                });
+            });
+            if inline_slots {
+                ui.vertical(|ui| archive_slots(ui, v, icons, knowledge, focus));
+            }
+        });
+        if !inline_slots {
             archive_slots(ui, v, icons, knowledge, focus);
         }
-        ui.horizontal_wrapped(|ui| {
-            footer(ui, v, health);
-            respawn(ui, v);
-            effects(ui, v);
-        });
     });
 }
 
-fn archive_summary(
-    ui: &mut egui::Ui,
-    v: &Value,
-    icons: &mut Icons,
-    knowledge: &ChatText,
-    focus: f32,
-) {
+fn hero_vitals(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &ChatText, focus: f32) {
     let hero = v["hero"]["name"]
         .as_str()
         .unwrap_or("")
         .trim_start_matches("npc_dota_hero_");
-    let width = ui.available_width();
-    ui.horizontal(|ui| {
-        portrait(
-            ui,
-            icons,
-            knowledge,
-            hero,
-            egui::vec2(50.0, 29.0) * egui::lerp(1.0..=0.78, focus),
-            1.0,
-        );
+    ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.set_width((width * 0.34).min(180.0));
-            ui.spacing_mut().item_spacing.y = 0.0;
+            portrait(
+                ui,
+                icons,
+                knowledge,
+                hero,
+                egui::vec2(34., 23.) * egui::lerp(1.0..=0.86, focus),
+                1.,
+            );
+            ui.label(
+                RichText::new(format!("{} {}", tr(ui, "Lv"), num(v, "/hero/level")))
+                    .color(GOLD)
+                    .size(10.0),
+            );
+        });
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
             let name = crate::history_row::hero_name(hero, knowledge, lang(ui));
             let title =
-                ui.add(egui::Label::new(RichText::new(name).strong().size(14.0)).truncate());
+                ui.add(egui::Label::new(RichText::new(name).strong().size(13.0)).truncate());
             knowledge.attach_tooltip(&title, title.rect, "heroes", hero, None);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{} {}", tr(ui, "Lv"), num(v, "/hero/level")))
-                        .color(GOLD)
-                        .size(10.0),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "{} : {}",
-                        num(v, "/map/radiant_score"),
-                        num(v, "/map/dire_score")
-                    ))
-                    .size(10.0),
-                )
-                .hud_hover(tr(ui, "Radiant : Dire"));
-            });
+            bars(ui, v, 1.0, egui::lerp(12.0..=11.0, focus));
         });
-        ui.vertical(|ui| bars(ui, v, 1.0, egui::lerp(14.0..=11.0, focus)));
     });
-    let cell_width = (width - 3.0 * ui.spacing().item_spacing.x) / 4.0;
+}
+
+fn player_stats(ui: &mut egui::Ui, v: &Value, focus: f32) {
+    let cell_width = (ui.available_width() - 3.0 * ui.spacing().item_spacing.x) / 4.0;
     ui.horizontal(|ui| {
         for (label, value, color) in combat_stats(v, lang(ui)) {
             let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(cell_width, egui::lerp(29.0..=24.0, focus)),
+                egui::vec2(cell_width, egui::lerp(26.0..=24.0, focus)),
                 egui::Sense::hover(),
             );
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 4.0, tint([28, 42, 57], 0.8));
-            let origin = rect.min + egui::vec2(5.0, 1.0);
+            let origin = rect.min + egui::vec2(2.0, 1.0);
             painter.text(
                 origin,
                 Align2::LEFT_TOP,
@@ -137,10 +138,10 @@ fn archive_summary(
                 MUTED,
             );
             painter.text(
-                origin + egui::vec2(0.0, 10.0),
-                Align2::LEFT_TOP,
+                egui::pos2(origin.x, rect.bottom()),
+                Align2::LEFT_BOTTOM,
                 value,
-                FontId::proportional(egui::lerp(14.0..=12.0, focus)),
+                FontId::proportional(egui::lerp(12.0..=11.0, focus)),
                 color,
             );
         }
@@ -169,7 +170,7 @@ fn archive_slots(
         .fold(38., f32::max);
     let width = ui.available_width();
     let tile_width = ((width - label_width) / 8.0 - ui.spacing().item_spacing.x)
-        .clamp(18.0, egui::lerp(39.0..=28.0, focus));
+        .clamp(17.0, egui::lerp(32.0..=27.0, focus));
     let tile_height = tile_width * 0.78;
     let mut tiles = TileContext {
         icons,
@@ -296,10 +297,10 @@ fn bars(ui: &mut egui::Ui, v: &Value, opacity: f32, height: f32) {
             Color32::WHITE,
         );
         ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
+            rect.right_center() - egui::vec2(3., 0.),
+            Align2::RIGHT_CENTER,
             format!("{} / {}", num(v, path), num(v, max_path)),
-            FontId::monospace(11.0),
+            FontId::monospace(if rect.width() < 105. { 9. } else { 11. }),
             Color32::WHITE,
         );
     }
@@ -347,9 +348,7 @@ pub(crate) fn ability_slots(v: &Value) -> Vec<(&String, &Value)> {
         .iter()
         .filter(|(slot, a)| {
             slot.starts_with("ability")
-                && a.get("name")
-                    .and_then(Value::as_str)
-                    .is_some_and(|n| !n.starts_with("special_bonus_") && !n.is_empty())
+                && crate::readiness::spell_timing::visible_ability(a)
         })
         .collect();
     abilities.sort_by_key(|(slot, _)| {

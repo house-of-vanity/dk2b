@@ -79,6 +79,19 @@ pub fn interactive(
     show_card(ctx, anchor, source, true, 340., content)
 }
 
+/// Give the first keystroke to the field, including when a native card was
+/// initially opened hidden for measurement. Only activate a native child.
+pub fn focus_field(ui: &egui::Ui, parent: egui::ViewportId, field: egui::Id, pending: &mut bool) {
+    let native = ui.ctx().viewport_id() != parent;
+    if *pending && !ui.is_sizing_pass() && (!native || ui.is_visible()) {
+        if native {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        ui.memory_mut(|m| m.request_focus(field));
+        *pending = false;
+    }
+}
+
 fn show_card(
     ctx: &egui::Context,
     anchor: egui::Rect,
@@ -88,12 +101,17 @@ fn show_card(
     mut content: impl FnMut(&mut egui::Ui),
 ) -> Option<egui::Rect> {
     let window = ctx.input(|i| i.viewport().inner_rect);
-    let id = egui::ViewportId::from_hash_of(("hud_native_tooltip", ctx.viewport_id(), interactive));
+    let id = egui::ViewportId::from_hash_of((
+        "hud_native_tooltip",
+        ctx.viewport_id(),
+        interactive.then_some(source),
+    ));
     if ctx.embed_viewports() || window.is_none() {
         if interactive {
             return Some(
                 egui::Area::new(source.with("interactive_card"))
                     .order(egui::Order::Foreground)
+                    .movable(false)
                     .fixed_pos(anchor.left_bottom() + egui::vec2(0., 3.))
                     .show(ctx, |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -161,6 +179,7 @@ fn show_card(
         |tip, _| {
             let panel = egui::Area::new(egui::Id::new("tooltip_content"))
                 .fixed_pos(egui::Pos2::ZERO)
+                .movable(false)
                 .constrain(false)
                 .show(tip, |ui| {
                     egui::Frame::new()
@@ -174,6 +193,9 @@ fn show_card(
                             ui.spacing_mut().interact_size.y = 14.;
                             for font in ui.style_mut().text_styles.values_mut() {
                                 font.size = 10.;
+                            }
+                            if interactive && previous.is_none() {
+                                ui.set_invisible();
                             }
                             content(ui);
                         })

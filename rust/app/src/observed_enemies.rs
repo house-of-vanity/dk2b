@@ -74,7 +74,7 @@ static HEROES: LazyLock<HashMap<&'static str, u16>> = LazyLock::new(|| {
         .collect()
 });
 
-fn hero(name: &str) -> Option<&'static str> {
+pub(crate) fn hero(name: &str) -> Option<&'static str> {
     HEROES
         .get_key_value(name.strip_prefix("npc_dota_hero_").unwrap_or(name))
         .map(|(key, _)| *key)
@@ -116,6 +116,20 @@ fn minimap(packet: &Value, enemy: u8) -> impl Iterator<Item = (&'static str, Sid
         })
 }
 
+/// Confirmed picks and identifiable minimap portraits give team membership,
+/// but neither pick order nor the minimap object number gives the scoreboard slot.
+pub(crate) fn draft_candidates(packet: &Value, radiant: bool) -> BTreeSet<&'static str> {
+    let team = if radiant { 2 } else { 3 };
+    let picks = &packet["draft"][if radiant { "team2" } else { "team3" }];
+    let mut result: BTreeSet<_> = (0..5).filter_map(|n| pick(picks, n)).collect();
+    if let Some(enemy) = enemy_team(packet) {
+        result.extend(minimap(packet, enemy).filter_map(|(hero,side)| {
+            ((side == Side::Enemy) == (team == enemy)).then_some(hero)
+        }));
+    }
+    result
+}
+
 pub fn visible(packet: &Value) -> BTreeSet<String> {
     let Some(enemy) = enemy_team(packet) else {
         return BTreeSet::new();
@@ -138,7 +152,7 @@ pub fn visible(packet: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-fn pick(team: &Value, slot: u8) -> Option<&'static str> {
+pub(crate) fn pick(team: &Value, slot: u8) -> Option<&'static str> {
     let class = team
         .get(format!("pick{slot}_class"))
         .and_then(Value::as_str)

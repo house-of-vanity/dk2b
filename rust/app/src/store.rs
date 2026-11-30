@@ -12,6 +12,7 @@ pub struct Store {
     run_id: String,
     local_game: Option<local_resume::Capture>,
     review_cache: std::cell::RefCell<crate::replay::TimelineCache>,
+    snapshot_bytes: std::cell::Cell<Option<(i64, i64, u64)>>,
 }
 
 fn positive_match_id(packet: &Value) -> Option<String> {
@@ -176,6 +177,7 @@ impl Store {
             run_id: String::new(),
             local_game: None,
             review_cache: Default::default(),
+            snapshot_bytes: Default::default(),
         })
     }
 
@@ -223,6 +225,7 @@ impl Store {
             run_id: uuid::Uuid::new_v4().to_string(),
             local_game: None,
             review_cache: Default::default(),
+            snapshot_bytes: Default::default(),
         })
     }
 
@@ -373,7 +376,7 @@ impl Store {
                 "SELECT id,game_clock,raw_json FROM gsi_packets WHERE match_id=?1 ORDER BY id DESC LIMIT 1",
                 [id], fields)?,
         };
-        let latest = serde_json::from_str(&raw)?;
+        let mut latest = serde_json::from_str(&raw)?;
         let teammates = if let Some(t) = requested_clock.or(clock) {
             let mut members = crate::team_state::history_at(&self.db, id, t)?;
             crate::team_state::proximity_at(&self.db, id, t, &latest, &mut members)?;
@@ -381,7 +384,22 @@ impl Store {
         } else {
             Vec::new()
         };
+        crate::draft::observe_peers(&mut latest, &teammates);
+        // Seeking does not change the size of a recording. SQLite's octet_length
+        // reads the stored byte length without loading each JSON payload.
+        let bytes = match self.snapshot_bytes.get() {
+            Some((cached_id, count, bytes)) if cached_id == id && count == row.packets => bytes,
+            _ => {
+                let bytes = self.db.query_row(
+                    "SELECT COALESCE(SUM(octet_length(raw_json)),0) FROM gsi_packets WHERE match_id=?1",
+                    [id], |r| r.get(0),
+                )?;
+                self.snapshot_bytes.set(Some((id, row.packets, bytes)));
+                bytes
+            }
+        };
         Ok(MatchDetail {
+            snapshot_bytes: Some(bytes),
             replay: self.review_cache.borrow_mut().review(
                 &self.db,
                 id,
@@ -455,7 +473,14 @@ mod tests {
             "Cursor no longer sees its consistent WAL snapshot"
         );
         snapshot.commit()?;
-        assert_eq!(reader.detail(match_id)?.summary.packets, 2);
+        let detail = reader.detail(match_id)?;
+        assert_eq!(detail.summary.packets, 2);
+        let stored: String = reader.db.query_row(
+            "SELECT group_concat(raw_json, '') FROM gsi_packets WHERE match_id=?1",
+            [match_id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(detail.snapshot_bytes, Some(stored.len() as u64));
         let open: i64 = reader.db.query_row(
             "SELECT COUNT(*) FROM capture_sessions WHERE ended_at IS NULL",
             [],

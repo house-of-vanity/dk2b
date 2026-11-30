@@ -221,6 +221,7 @@ Faster farm	Ускорить фарм
 Fight readiness	Готовность к бою
 For two valid choices, sound like this: ‘[item] to [specific play], or [alternative] if [different threat].’	Две уместные покупки можно назвать так: «[предмет] — чтобы [конкретное действие], или [альтернатива] — если [другая угроза]».
 Forget contact	Удалить из контактов
+Remove from my contact list on this device	Удалить из моего списка контактов на этом устройстве
 from_seconds required	Необходимо указать from_seconds
 g	з
 Game clock	Время матча
@@ -4405,3 +4406,10 @@ Distance: {0} units	Расстояние: {0} ед.
 {0} units · moving away	{0} ед. · отдаление
 Expand chat	Развернуть чат
 Collapse chat	Свернуть чат
+Close	Закрыть
+Clear slot	Очистить слот
+Choose a hero	Выберите героя
+Confirmed by Dota	Позиция подтверждена Dota
+Death after buyback	Смерть после выкупа
+{0} · {1} MB	{0} · {1} МБ
+Recorded snapshots and their total size	Сохранённые снимки матча и их общий размер

@@ -134,17 +134,30 @@ impl LiveTeam {
         *local = next;
     }
 
-    pub fn apply(&self, event: TeamEvent) {
+    pub fn apply(&self, event: TeamEvent) -> Option<i64> {
         let local = self.local.lock().unwrap();
-        let Some((id, own)) = &*local else { return };
+        let (id, own) = local.as_ref()?;
         let mut next = self.view.borrow().clone();
         let received = now_ms();
-        let write = if let Some(frame) = event.state {
+        let mut draft_changed = false;
+        let write = if let Some(mut frame) = event.state {
             if !frame.valid() || !own.is_teammate(&frame) {
-                return;
+                return None;
             }
             let slot = next.teammates.iter().position(|m| {
                 m.endpoint_id == event.peer || m.frame.account_id == frame.account_id
+            });
+            if frame.state["hero"].get(crate::readiness::death::BUYBACK_LIFE).is_none()
+                && let Some(prior) = slot.map(|i| &next.teammates[i])
+                && !prior.stale && prior.frame.same_player(&frame) && frame.clock >= prior.frame.clock {
+                crate::readiness::death::observe_life(&prior.frame.state, &mut frame.state);
+            }
+            draft_changed = slot.is_none_or(|i| {
+                let old = &next.teammates[i];
+                old.stale || old.frame.state[crate::draft::EDITS] != frame.state[crate::draft::EDITS]
+                    || old.frame.state["hero"]["name"] != frame.state["hero"]["name"]
+                    || old.frame.state["player"]["player_slot"] != frame.state["player"]["player_slot"]
+                    || old.frame.state["player"]["team_slot"] != frame.state["player"]["team_slot"]
             });
             let mut distances = self.distances.lock().unwrap();
             if let Some(old) = slot.map(|i| &next.teammates[i])
@@ -180,10 +193,10 @@ impl LiveTeam {
                 .iter_mut()
                 .find(|m| m.endpoint_id == event.peer)
             else {
-                return;
+                return None;
             };
             if member.stale {
-                return;
+                return None;
             }
             let clock = own.clock.max(member.frame.clock);
             member.stale = true;
@@ -195,6 +208,7 @@ impl LiveTeam {
             .sort_by(|a, b| a.endpoint_id.cmp(&b.endpoint_id));
         self.view.send_replace(next);
         let _ = self.writes.send(write);
+        draft_changed.then_some(*id)
     }
 
     /// A user can seek or ask about the archive on the very frame a peer update

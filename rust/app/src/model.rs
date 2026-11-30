@@ -147,6 +147,8 @@ pub struct MatchSummary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatchDetail {
     #[serde(default)]
+    pub snapshot_bytes: Option<u64>,
+    #[serde(default)]
     pub replay: crate::replay::ReplayData,
     #[serde(default)]
     pub teammates: Vec<crate::team_state::TeamMember>,

@@ -3,6 +3,57 @@
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+// Ten per-slot registers, scoped to one match. An empty hero is a versioned clear.
+// The author's account breaks ties when two offline peers edit the same slot.
+type Edit = (u64, u64, String);
+type Edits = BTreeMap<u8, Edit>;
+pub(crate) const EDITS: &str = "dk2b_draft_edits";
+
+fn edits(value: &Value) -> Option<Edits> {
+    let object = value.as_object()?;
+    if object.is_empty() || object.len() > 10 {
+        return None;
+    }
+    let edits: Edits = serde_json::from_value(value.clone()).ok()?;
+    edits
+        .iter()
+        .all(|(&slot, (revision, _, hero))| {
+            slot < 10
+                && *revision > 0
+                && (hero.is_empty() || crate::observed_enemies::hero(hero) == Some(hero.as_str()))
+        })
+        .then_some(edits)
+}
+
+pub(crate) fn valid_edits(value: &Value) -> bool {
+    edits(value).is_some()
+}
+
+fn apply_edits(raw: &mut Value, edits: &Edits) {
+    let mut slots = raw["dk2b_draft"].as_object().cloned().unwrap_or_default();
+    let mut ordered: Vec<_> = edits.iter().collect();
+    ordered.sort_by_key(|(slot, edit)| (*edit, *slot));
+    for (&slot, (_, _, hero)) in ordered {
+        let key = slot.to_string();
+        if slots.get(&key).is_some_and(|v| v["source"] == "gsi") {
+            continue;
+        }
+        slots.remove(&key);
+        if hero.is_empty()
+            || slots
+                .values()
+                .any(|v| v["source"] == "gsi" && v["hero"] == hero.as_str())
+        {
+            continue;
+        }
+        slots.retain(|_, v| v["hero"] != hero.as_str());
+        slots.insert(key, json!({"hero":hero,"source":"manual"}));
+    }
+    raw[EDITS] = json!(edits);
+    raw["dk2b_draft"] = Value::Object(slots);
+}
 
 pub fn heroes() -> impl Iterator<Item = &'static str> {
     include_str!("../assets/hero_attack_types.txt")
@@ -11,53 +62,92 @@ pub fn heroes() -> impl Iterator<Item = &'static str> {
         .filter_map(|line| line.split_whitespace().next())
 }
 
+fn add_observed(slots: &mut serde_json::Map<String, Value>, slot: u64, name: &str) {
+    let Some(hero) = crate::observed_enemies::hero(name) else {
+        return;
+    };
+    slots.retain(|_, value| value["hero"] != hero);
+    slots.insert(
+        slot.to_string(),
+        json!({"hero":hero,"source":"gsi","ordered":true}),
+    );
+}
+
+fn player_slot(player: &Value, team: Option<&str>) -> Option<u64> {
+    if let Some(index) = player["team_slot"].as_u64().filter(|n| *n < 5) {
+        match team {
+            Some("radiant") => return Some(index),
+            Some("dire") => return Some(5 + index),
+            _ => {}
+        }
+    }
+    match (player["player_slot"].as_u64()?, team) {
+        (slot @ 128..=132, Some("dire")) => Some(slot - 128 + 5),
+        // Plain participant IDs can be interleaved between the two teams.
+        // Older agents sent only this ID. Never let it displace an assigned hero.
+        (slot @ 0..=9, None) => Some(slot),
+        _ => None,
+    }
+}
+
 pub fn assign(raw: &mut Value, slot: u8, hero: Option<&str>) -> Result<()> {
     ensure!(slot < 10, "Invalid player slot");
     ensure!(
         hero.is_none_or(|id| heroes().any(|known| known == id)),
         "Unknown hero"
     );
-    let mut slots = raw["dk2b_draft"].as_object().cloned().unwrap_or_default();
+    let author = raw["player"]["steamid"]
+        .as_u64()
+        .or_else(|| raw["player"]["steamid"].as_str()?.parse().ok())
+        .unwrap_or_default();
+    let mut changes = edits(&raw[EDITS]).unwrap_or_default();
+    let revision = changes
+        .values()
+        .map(|e| e.0)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("Draft revision exhausted"))?;
     if let Some(hero) = hero {
-        // Standard matches have one slot per hero; move an accidental duplicate.
-        slots.retain(|_, value| value["hero"] != hero);
-        slots.insert(slot.to_string(), json!({"hero":hero,"source":"manual"}));
-    } else {
-        slots.remove(&slot.to_string());
+        for prior in 0..10u8 {
+            let v = &raw["dk2b_draft"][prior.to_string()];
+            if prior != slot && v["source"] != "gsi" && v["hero"] == hero {
+                changes.insert(prior, (revision, author, String::new()));
+            }
+        }
     }
-    raw["dk2b_draft"] = Value::Object(slots);
+    changes.insert(
+        slot,
+        (revision, author, hero.unwrap_or_default().to_owned()),
+    );
+    apply_edits(raw, &changes);
     observe(raw);
     Ok(())
 }
 
 pub fn observe(raw: &mut Value) {
     let mut slots = raw["dk2b_draft"].as_object().cloned().unwrap_or_default();
-    let mut add = |slot: u64, hero: &str| {
-        let hero = hero.trim_start_matches("npc_dota_hero_");
-        if slot < 10 && heroes().any(|known| known == hero) {
-            slots.retain(|_, value| value["hero"] != hero);
-            slots.insert(slot.to_string(), json!({"hero":hero,"source":"gsi"}));
-        }
-    };
+    slots.retain(|_, v| v["source"] != "gsi" || v["ordered"] == true);
     if let (Some(slot), Some(hero)) = (
-        raw["player"]["player_slot"].as_u64(),
+        player_slot(&raw["player"], raw["player"]["team_name"].as_str()),
         raw["hero"]["name"].as_str(),
     ) {
-        add(slot, hero);
+        add_observed(&mut slots, slot, hero);
     }
     for team in ["team2", "team3"] {
         for index in 0..10 {
             let player = format!("player{index}");
             let expected_team = if team == "team2" { "radiant" } else { "dire" };
-            if (index < 5) != (team == "team2")
-                || raw["player"][team][&player]["team_name"]
-                    .as_str()
-                    .is_some_and(|name| name != expected_team)
+            let stats = &raw["player"][team][&player];
+            if stats["team_name"]
+                .as_str()
+                .is_some_and(|name| name != expected_team)
             {
                 continue;
             }
-            if let Some(hero) = raw["hero"][team][&player]["name"].as_str() {
-                add(index, hero);
+            let slot = player_slot(stats, Some(expected_team));
+            if let (Some(hero), Some(slot)) = (raw["hero"][team][&player]["name"].as_str(), slot) {
+                add_observed(&mut slots, slot, hero);
             }
         }
     }
@@ -66,31 +156,63 @@ pub fn observe(raw: &mut Value) {
 
 /// Peer slots are game identities, independent of party ordering or endpoint IDs.
 pub fn observe_peers(raw: &mut Value, members: &[crate::team_state::TeamMember]) {
-    for member in members.iter().filter(|member| !member.stale) {
-        if let (Some(slot), Some(hero)) = (
-            member.frame.state["player"]["player_slot"].as_u64(),
-            member.frame.state["hero"]["name"].as_str(),
-        ) {
-            if slot < 10 && heroes().any(|id| id == hero.trim_start_matches("npc_dota_hero_")) {
-                let _ = assign(
-                    raw,
-                    slot as u8,
-                    Some(hero.trim_start_matches("npc_dota_hero_")),
-                );
-                raw["dk2b_draft"][slot.to_string()]["source"] = json!("gsi");
+    let mut changes = edits(&raw[EDITS]).unwrap_or_default();
+    let mut changed = false;
+    for member in members.iter().filter(|m| !m.stale) {
+        for (slot, edit) in edits(&member.frame.state[EDITS]).unwrap_or_default() {
+            if changes.get(&slot).is_none_or(|old| old < &edit) {
+                changes.insert(slot, edit);
+                changed = true;
             }
         }
     }
+    if changed {
+        apply_edits(raw, &changes);
+    }
+    let mut slots = raw["dk2b_draft"].as_object().cloned().unwrap_or_default();
+    for member in members.iter().filter(|member| !member.stale) {
+        if let (Some(slot), Some(hero)) = (
+            player_slot(&member.frame.state["player"], Some(&member.frame.team)),
+            member.frame.state["hero"]["name"].as_str(),
+        ) {
+            add_observed(&mut slots, slot, hero);
+        }
+    }
+    raw["dk2b_draft"] = Value::Object(slots);
     observe(raw);
 }
 
 pub fn inherit(db: &Connection, match_id: i64, raw: &mut Value) -> Result<()> {
     if raw.get("dk2b_draft").is_none() {
-        let saved: Option<String> = db.query_row(
-            "SELECT json_extract(raw_json,'$.dk2b_draft') FROM gsi_packets WHERE match_id=? ORDER BY id DESC LIMIT 1",
-            [match_id], |row| row.get(0)).optional()?.flatten();
-        if let Some(saved) = saved {
-            raw["dk2b_draft"] = serde_json::from_str(&saved)?;
+        let saved: Option<(Option<String>,Option<String>)> = db.query_row(
+            "SELECT json_extract(raw_json,'$.dk2b_draft'),json_extract(raw_json,'$.dk2b_draft_edits') FROM gsi_packets WHERE match_id=? ORDER BY id DESC LIMIT 1",
+            [match_id], |row| Ok((row.get(0)?,row.get(1)?))).optional()?;
+        if let Some(fields) = raw.as_object_mut() {
+            fields.remove(EDITS);
+        }
+        if let Some((roster, edits)) = saved {
+            if let Some(roster) = roster {
+                raw["dk2b_draft"] = serde_json::from_str(&roster)?;
+            }
+            if let Some(edits) = edits {
+                raw[EDITS] = serde_json::from_str(&edits)?;
+            } else {
+                // A match already in progress when upgrading may have unversioned picks.
+                let legacy: Edits = (0..10u8)
+                    .filter_map(|slot| {
+                        let pick = &raw["dk2b_draft"][slot.to_string()];
+                        (pick["source"] == "manual").then(|| {
+                            (
+                                slot,
+                                (1, 0, pick["hero"].as_str().unwrap_or_default().to_owned()),
+                            )
+                        })
+                    })
+                    .collect();
+                if !legacy.is_empty() {
+                    raw[EDITS] = json!(legacy);
+                }
+            }
         }
     }
     observe(raw);
@@ -152,6 +274,91 @@ pub fn enrich_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn participant(id: &str) -> Value {
+        json!({"player":{"steamid":id,"team_name":"dire","player_slot":128},
+            "map":{"matchid":"787","clock_time":0,"game_state":"DOTA_GAMERULES_STATE_HERO_SELECTION"}})
+    }
+
+    fn receive(local: &mut Value, peer: &Value) {
+        let frame = crate::team_state::TeamFrame::from_gsi(peer).unwrap();
+        assert!(frame.valid());
+        observe_peers(
+            local,
+            &[crate::team_state::TeamMember {
+                frame,
+                stale: false,
+                proximity_trend: None,
+                endpoint_id: String::new(),
+                nickname: String::new(),
+            }],
+        );
+    }
+
+    #[test]
+    fn legacy_peers_with_interleaved_player_ids_do_not_undo_the_scoreboard_order() {
+        let mut keeper = json!({"player":{"steamid":"10","team_name":"radiant","team_slot":2,"player_slot":8},
+            "hero":{"name":"npc_dota_hero_keeper_of_the_light"},
+            "dk2b_draft":{"1":{"hero":"necrolyte","source":"gsi"},"3":{"hero":"gyrocopter","source":"gsi"},
+                "8":{"hero":"keeper_of_the_light","source":"gsi"},"0":{"hero":"spectre","source":"manual"}}});
+        let gyro = json!({"map":{"matchid":"787","clock_time":742},
+            "player":{"steamid":"20","team_name":"radiant","player_slot":3},
+            "hero":{"name":"npc_dota_hero_gyrocopter"}});
+        receive(&mut keeper, &gyro);
+        assert!(keeper["dk2b_draft"]["1"].is_null());
+        assert!(keeper["dk2b_draft"]["8"].is_null());
+        assign(&mut keeper, 1, Some("gyrocopter")).unwrap();
+        assign(&mut keeper, 3, Some("necrolyte")).unwrap();
+        receive(&mut keeper, &gyro);
+        for (slot, name) in ["spectre", "gyrocopter", "keeper_of_the_light", "necrolyte"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(keeper["dk2b_draft"][slot.to_string()]["hero"], *name);
+        }
+    }
+
+    #[test]
+    fn team_slot_matches_the_dota_draft_order_locally_and_on_the_peer() {
+        let mut keeper = json!({"map":{"matchid":"787","clock_time":0},
+            "player":{"steamid":"10","team_name":"radiant","player_slot":8,"team_slot":2},
+            "hero":{"name":"npc_dota_hero_keeper_of_the_light"}});
+        let mut necro = json!({"map":{"matchid":"787","clock_time":0},
+            "player":{"steamid":"20","team_name":"radiant","player_slot":0,"team_slot":3},
+            "hero":{"name":"npc_dota_hero_necrolyte"}});
+        receive(&mut keeper, &necro);
+        receive(&mut necro, &keeper);
+        assert_eq!(keeper["dk2b_draft"], necro["dk2b_draft"]);
+        assert_eq!(keeper["dk2b_draft"]["2"]["hero"], "keeper_of_the_light");
+        assert_eq!(keeper["dk2b_draft"]["3"]["hero"], "necrolyte");
+        assert!(keeper["dk2b_draft"]["8"].is_null());
+    }
+
+    #[test]
+    fn simultaneous_edits_converge_and_a_reconnected_peer_cannot_revive_a_cleared_pick() {
+        let mut a = participant("10");
+        let mut b = participant("20");
+        assign(&mut a, 2, Some("lion")).unwrap();
+        assign(&mut b, 7, Some("axe")).unwrap();
+        receive(&mut a, &b);
+        receive(&mut b, &a);
+        assert_eq!(a["dk2b_draft"], b["dk2b_draft"]);
+        assert_eq!(a["dk2b_draft"]["7"]["hero"], "axe");
+        let old = b.clone();
+        assign(&mut a, 2, None).unwrap();
+        assign(&mut b, 2, Some("lina")).unwrap();
+        receive(&mut b, &a);
+        receive(&mut a, &b);
+        assert_eq!(a["dk2b_draft"]["2"]["hero"], "lina");
+        assign(&mut a, 2, None).unwrap();
+        receive(&mut a, &old);
+        receive(&mut b, &a);
+        assert!(a["dk2b_draft"]["2"].is_null());
+        assert_eq!(a["dk2b_draft"], b["dk2b_draft"]);
+        b["hero"]["name"] = json!("npc_dota_hero_axe");
+        receive(&mut a, &b);
+        assert_eq!(a["dk2b_draft"]["5"]["hero"], "axe");
+        assert!(a["dk2b_draft"]["7"].is_null());
+    }
     #[test]
     fn slot_assignments_move_duplicates_and_observed_local_wins() {
         let mut raw = json!({"player":{"player_slot":0},"hero":{"name":"npc_dota_hero_axe"}});
@@ -174,13 +381,15 @@ mod persistence_tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("draft.db");
         let mut store = crate::store::Store::open(&path)?;
-        let mut raw = json!({"provider":{"appid":570},"map":{"matchid":"1234","clock_time":0},
+        let mut raw = json!({"provider":{"appid":570},"map":{"matchid":"1234","clock_time":0,"game_state":"DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"},
             "player":{"steamid":"100","team_name":"radiant","player_slot":0},"hero":{"name":"npc_dota_hero_axe"}});
         let id = store.append(&raw, 1)?;
         assign(&mut raw, 5, Some("lion"))?;
         raw["map"]["clock_time"] = json!(1);
         store.append(&raw, 2)?;
         let old = store.detail_at(id, Some(1.))?;
+        assert!(crate::ai_tools::compact(&store.detail_at(id, Some(0.))?.latest)["player_slot_roster"]["5"].is_null());
+        assert_eq!(crate::ai_tools::compact(&old.latest)["player_slot_roster"]["5"]["hero"], "lion");
         assert_eq!(old.latest["dk2b_draft"]["5"]["hero"], "lion");
         assign(&mut raw, 5, Some("lina"))?;
         raw["map"]["clock_time"] = json!(2);

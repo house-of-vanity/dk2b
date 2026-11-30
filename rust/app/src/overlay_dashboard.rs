@@ -225,6 +225,10 @@ fn spell_art(
         icons.ability(ui.ctx(), name, state)
     };
     image(ui, art, texture, "lightning");
+    readiness_badge(ui, art, state, total)
+}
+
+fn readiness_badge(ui: &Ui, art: Rect, state: &readiness::State, total: Option<f64>) -> Color32 {
     let painter = ui.painter_at(art);
     let color = match state {
         readiness::State::Unlearned | readiness::State::Unknown => MUTED,
@@ -234,10 +238,17 @@ fn spell_art(
         readiness::State::Cooldown(_) => GOLD,
         _ => Color32::LIGHT_RED,
     };
+    let outline = match state {
+        readiness::State::Ready
+        | readiness::State::Unknown
+        | readiness::State::Unlearned
+        | readiness::State::Passive => color.gamma_multiply(0.4),
+        _ => color.gamma_multiply(0.85),
+    };
     painter.rect_stroke(
         art,
         2,
-        egui::Stroke::new(1.0_f32, color),
+        egui::Stroke::new(1.0_f32, outline),
         egui::StrokeKind::Inside,
     );
     if let readiness::State::Cooldown(time) = *state {

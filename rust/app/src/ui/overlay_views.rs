@@ -108,7 +108,11 @@ impl BuddyApp {
                 let request_id = egui::Id::new("draft_picker_request");
                 if let Some(anchor) = ui.ctx().data(|d| d.get_temp::<Rect>(request_id)) {
                     ui.ctx().data_mut(|d| d.remove::<Rect>(request_id));
-                    self.open_picker(ui, 0, anchor);
+                    let roster = snapshot.as_ref().and_then(|s| s.live.as_ref());
+                    let slot = (0..10u8).find(|slot| {
+                        roster.is_none_or(|r| r["dk2b_draft"][slot.to_string()]["hero"].is_null())
+                    }).unwrap_or(0);
+                    self.open_picker(ui, slot, anchor);
                 }
             }
         }
@@ -139,94 +143,115 @@ impl BuddyApp {
             ui.label(i18n::tr(ui, "Connecting…"));
             return;
         };
-        let network = &snapshot.party;
-        let l = lang(ui);
-        let online: Vec<_> = network.contacts.iter().filter(|p| p.online).collect();
-        ui.spacing_mut().item_spacing = egui::vec2(3., 3.);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} {}",
-                    crate::phosphor::glyph("users"),
-                    l.text("Network")
-                ))
-                .color(MINT)
-                .strong(),
-            );
-            ui.add_sized(
-                [48., 18.],
-                egui::Label::new(format!("{}/{}", online.len(), network.contacts.len())).truncate(),
-            );
-        });
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), 28.),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                let limit = ((ui.available_width() - 26.) / 29.).floor().max(0.) as usize;
-                for peer in online.iter().take(limit) {
-                    let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
-                    party::network_portrait(ui, &mut self.icons, rect, peer);
-                    response.hud_hover_ui(|ui| party::network_tooltip(ui, &mut self.icons, peer));
-                }
-                if online.len() > limit {
-                    ui.small(format!("+{}", online.len() - limit));
-                }
-            },
-        );
-        let status = if !network.incoming.is_empty() {
-            format!("{}: {}", l.text("Contact requests"), network.incoming.len())
-        } else {
-            l.text("Waiting for a match").into()
-        };
-        ui.add_sized(
-            [ui.available_width(), 18.],
-            egui::Label::new(RichText::new(status).small().color(MUTED)).truncate(),
-        );
-        ui.add_space((85. - ui.min_rect().height()).max(0.));
+        party::overlay_roster(ui, &mut self.icons, &snapshot.party);
     }
 
     fn draft_view(&mut self, ui: &mut egui::Ui, snapshot: Option<&UiSnapshot>, editable: bool) {
         ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
         ui.label(RichText::new(i18n::tr(ui, "Draft")).color(MINT).strong());
         let raw = snapshot.and_then(|s| s.live.as_ref());
-        let side = ((ui.available_width() - 13.) / 10.).max(10.);
-        let slots = raw.map(|raw| raw["dk2b_draft"].clone()).unwrap_or_default();
-        let (row, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), side + 5.), Sense::hover());
-        for slot in 0..10u8 {
-            let rect = Rect::from_min_size(
-                row.min
-                    + egui::vec2(
-                        slot as f32 * (side + 1.) + if slot >= 5 { 3. } else { 0. },
-                        0.,
-                    ),
-                egui::vec2(side, side),
-            );
-            let response = ui.interact(
-                rect,
-                ui.id().with(("draft_slot", slot)),
-                if editable {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                },
-            );
-            let hero = slots[slot.to_string()]["hero"].as_str();
-            hero_tile(ui, &mut self.icons, rect, hero, slot, response.hovered());
-            if response.clicked() {
-                self.open_picker(ui, slot, rect);
-            }
+        if let Some((slot, rect)) = self.draft_strip(ui, raw, None, editable) {
+            self.open_picker(ui, slot, rect);
         }
-        ui.horizontal(|ui| {
-            ui.small("Radiant");
-            ui.add_space((ui.available_width() / 2. - 35.).max(0.));
-            ui.small("Dire");
-        });
+        if let Some(raw) = raw {
+            self.show_unslotted_picks(ui, raw);
+        }
         if editable {
             ui.small(i18n::tr(ui, "Click a slot to choose a hero"));
         }
-        ui.add_space(24.);
+    }
+
+    fn draft_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        raw: Option<&serde_json::Value>,
+        selected: Option<u8>,
+        editable: bool,
+    ) -> Option<(u8, Rect)> {
+        let width = ui.available_width();
+        let gap = 8.;
+        let team_width = (width - gap) / 2.;
+        let cell = ((team_width - 4.) / 5.).max(1.);
+        let height = cell.clamp(12., 28.);
+        let (bounds, _) = ui.allocate_exact_size(egui::vec2(width, height + 15.), Sense::hover());
+        let mut clicked = None;
+        for (team, title, color) in [
+            (0, "Radiant", MINT),
+            (1, "Dire", Color32::from_rgb(225, 152, 140)),
+        ] {
+            let x = bounds.left() + f32::from(team) * (team_width + gap);
+            ui.painter().text(
+                egui::pos2(x, bounds.top()),
+                Align2::LEFT_TOP,
+                title,
+                FontId::proportional(10.),
+                color,
+            );
+            for index in 0..5 {
+                let slot = team * 5 + index;
+                let rect = Rect::from_min_size(
+                    egui::pos2(x + f32::from(index) * (cell + 1.), bounds.top() + 15.),
+                    egui::vec2(cell, height),
+                );
+                let response = ui.interact(
+                    rect,
+                    ui.id().with(("draft_slot", slot)),
+                    if editable {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                let hero = raw.and_then(|r| r["dk2b_draft"][slot.to_string()]["hero"].as_str());
+                hero_tile(
+                    ui,
+                    &mut self.icons,
+                    rect,
+                    hero,
+                    slot,
+                    selected == Some(slot) || response.hovered(),
+                );
+                if hero.is_some() {
+                    let badge = Rect::from_min_size(
+                        rect.left_bottom() - egui::vec2(0., 10.),
+                        egui::vec2(9., 10.),
+                    );
+                    ui.painter()
+                        .rect_filled(badge, 1., Color32::from_black_alpha(215));
+                    ui.painter().text(
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        (index + 1).to_string(),
+                        FontId::monospace(8.),
+                        Color32::WHITE,
+                    );
+                }
+                if response.clicked() {
+                    clicked = Some((slot, rect));
+                }
+                if let Some(id) = hero {
+                    response.hud_hover(crate::history_row::hero_name(
+                        id,
+                        &self.chat_text,
+                        lang(ui),
+                    ));
+                }
+            }
+        }
+        clicked
+    }
+
+    fn show_unslotted_picks(&self, ui: &mut egui::Ui, raw: &serde_json::Value) {
+        for (radiant, label) in [(true, "Radiant"), (false, "Dire")] {
+            let names: Vec<_> = crate::observed_enemies::draft_candidates(raw, radiant)
+                .into_iter()
+                .filter(|hero| !(0..10).any(|n| raw["dk2b_draft"][n.to_string()]["hero"] == *hero))
+                .map(|hero| crate::history_row::hero_name(hero, &self.chat_text, lang(ui)))
+                .collect();
+            if !names.is_empty() {
+                ui.small(format!("{label} · {}", names.join(", ")));
+            }
+        }
     }
 
     fn hero_picker(&mut self, ui: &mut egui::Ui) {
@@ -240,57 +265,75 @@ impl BuddyApp {
         let mut close = false;
         let mut chosen: Option<Option<String>> = None;
         let ctx = ui.ctx().clone();
+        let parent_viewport = ctx.viewport_id();
         crate::overlay_tooltip::interactive(&ctx, picker.anchor, picker_id(), |card| {
             card.spacing_mut().item_spacing = egui::vec2(2., 2.);
+            let snapshot = self.snapshot.clone();
+            let raw = snapshot.as_ref().and_then(|s| s.live.as_ref());
+            let pick = raw.map(|r| &r["dk2b_draft"][picker.slot.to_string()]);
+            let confirmed = pick.is_some_and(|v| v["ordered"] == true);
+            let name = pick
+                .and_then(|v| v["hero"].as_str())
+                .map(|id| crate::history_row::hero_name(id, &self.chat_text, lang(card)));
             card.horizontal(|card| {
-                card.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        if picker.slot < 5 { "Radiant" } else { "Dire" },
-                        picker.slot % 5 + 1
-                    ))
-                    .strong(),
-                );
-                if card.small_button("×").clicked() {
-                    close = true;
-                }
-                if card.small_button("⌫").clicked() {
-                    chosen = Some(None);
-                }
-            });
-            // Keep the ten match positions visible while browsing/filtering heroes.
-            card.horizontal(|card| {
-                let roster = self
-                    .snapshot
-                    .as_ref()
-                    .and_then(|s| s.live.as_ref())
-                    .map(|r| &r["dk2b_draft"]);
-                for slot in 0..10u8 {
-                    let (rect, response) =
-                        card.allocate_exact_size(egui::vec2(26., 23.), Sense::click());
-                    let hero = roster.and_then(|r| r[slot.to_string()]["hero"].as_str());
-                    hero_tile(
-                        card,
-                        &mut self.icons,
-                        rect,
-                        hero,
-                        slot,
-                        response.hovered() || slot == picker.slot,
-                    );
-                    if response.clicked() {
-                        picker.slot = slot;
+                card.strong(i18n::tr(card, "Draft"));
+                card.with_layout(egui::Layout::right_to_left(egui::Align::Center), |card| {
+                    if card
+                        .add(egui::Button::new(crate::phosphor::glyph("x")).frame(false))
+                        .on_hover_text(i18n::tr(card, "Close"))
+                        .clicked()
+                    {
+                        close = true;
                     }
-                }
+                    if card
+                        .add_enabled(
+                            name.is_some() && !confirmed,
+                            egui::Button::new(i18n::tr(card, "Clear slot")).frame(false),
+                        )
+                        .clicked()
+                    {
+                        chosen = Some(None);
+                    }
+                });
             });
-            let search = card.add(
+            if let Some((slot, _)) = self.draft_strip(card, raw, Some(picker.slot), true) {
+                picker.slot = slot;
+                picker.query.clear();
+                picker.focus = true;
+            }
+            let pick = raw.map(|r| &r["dk2b_draft"][picker.slot.to_string()]);
+            let confirmed = pick.is_some_and(|v| v["ordered"] == true);
+            let hero = pick
+                .and_then(|v| v["hero"].as_str())
+                .map(|id| crate::history_row::hero_name(id, &self.chat_text, lang(card)));
+            let position = format!(
+                "{} {}",
+                if picker.slot < 5 { "Radiant" } else { "Dire" },
+                picker.slot % 5 + 1
+            );
+            card.add(
+                egui::Label::new(format!(
+                    "{} · {}",
+                    position,
+                    hero.as_deref().unwrap_or(i18n::tr(card, "Choose a hero"))
+                ))
+                .truncate(),
+            );
+            if card.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+            if confirmed {
+                card.small(i18n::tr(card, "Confirmed by Dota"));
+                return;
+            }
+            let search = card.make_persistent_id("draft_hero_search");
+            crate::overlay_tooltip::focus_field(card, parent_viewport, search, &mut picker.focus);
+            let field = card.add(
                 egui::TextEdit::singleline(&mut picker.query)
+                    .id(search)
                     .hint_text(i18n::tr(card, "Search heroes"))
                     .desired_width(f32::INFINITY),
             );
-            if picker.focus {
-                search.request_focus();
-                picker.focus = false;
-            }
             let query = picker.query.trim().to_lowercase();
             let aliases: Vec<String> = self
                 .chat_text
@@ -319,13 +362,18 @@ impl BuddyApp {
                         || name.to_lowercase().contains(&query)
                 })
                 .collect();
-            heroes.sort_by_key(|(_, name)| {
+            let candidates = raw
+                .map(|r| crate::observed_enemies::draft_candidates(r, picker.slot < 5))
+                .unwrap_or_default();
+            heroes.sort_by_key(|(id, name)| {
                 (
                     !name.to_lowercase().starts_with(&query),
+                    !candidates.contains(id),
                     name.to_lowercase(),
                 )
             });
-            let enter = card.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter = (field.has_focus() || field.lost_focus())
+                && card.input(|i| i.key_pressed(egui::Key::Enter));
             if enter && let Some((hero, _)) = heroes.first() {
                 chosen = Some(Some((*hero).into()));
             }
@@ -361,6 +409,7 @@ impl BuddyApp {
                 });
         });
         if let Some(hero) = chosen {
+            let clearing = hero.is_none();
             self.send(ClientCommand::SetDraftHero {
                 match_id: picker.match_id,
                 slot: picker.slot,
@@ -375,10 +424,12 @@ impl BuddyApp {
                         .and_then(|s| s.live.as_ref())
                         .is_none_or(|raw| raw["dk2b_draft"][slot.to_string()]["hero"].is_null())
                 });
-            if let Some(next) = next {
-                picker.slot = next;
-            } else {
-                close = true;
+            if !clearing {
+                if let Some(next) = next {
+                    picker.slot = next;
+                } else {
+                    close = true;
+                }
             }
             picker.focus = true;
         }
@@ -501,7 +552,7 @@ mod tests {
                 Picker {
                     slot: 6,
                     match_id: 1,
-                    query: "lion".into(),
+                    query: String::new(),
                     anchor: Rect::from_min_size(egui::pos2(10., 10.), egui::vec2(20., 20.)),
                     focus: true,
                 },
@@ -523,6 +574,9 @@ mod tests {
             );
         };
         run(vec![]);
+        run(vec![]);
+        run(vec![egui::Event::Text("lion".into())]);
+        assert_eq!(ctx.data(|d| d.get_temp::<Picker>(picker_id())).unwrap().query, "lion");
         run(vec![egui::Event::Key {
             key: egui::Key::Enter,
             physical_key: None,

@@ -256,22 +256,13 @@ impl PartyUi {
                     }
                     for peer in contacts {
                         network_row(ui, icons, peer, None, |ui| {
-                            let more = super::desktop::icon_action(
-                                ui,
-                                "dots-three",
-                                l.text("Contacts"),
-                                true,
-                            );
-                            egui::Popup::menu(&more).show(|ui| {
-                                if ui
-                                    .add(Button::new(l.text("Forget contact")).frame(false))
-                                    .clicked()
-                                {
-                                    *command =
-                                        Some(PartyCommand::ForgetContact(peer.endpoint_id.clone()));
-                                    ui.close();
-                                }
-                            });
+                            if super::desktop::text_action(ui, "minus", l.text("Delete"), true)
+                                .on_hover_text(l.text("Remove from my contact list on this device"))
+                                .clicked()
+                            {
+                                *command =
+                                    Some(PartyCommand::ForgetContact(peer.endpoint_id.clone()));
+                            }
                         });
                     }
                 });
@@ -279,6 +270,48 @@ impl PartyUi {
         if let Some(error) = &network.error {
             ui.colored_label(AMBER, diagnostic(l, error));
         }
+    }
+}
+
+pub(super) fn overlay_roster(ui: &mut Ui, icons: &mut Icons, network: &PartySnapshot) {
+    let l = lang(ui);
+    if network.endpoint_id.is_empty() {
+        ui.weak(l.text("Connecting…"));
+        return;
+    }
+    let online = || network.contacts.iter().filter(|p| p.online && p.endpoint_id != network.endpoint_id);
+    ui.spacing_mut().item_spacing = egui::vec2(5., 2.);
+    ui.label(RichText::new(format!("{} · {}", l.text("Online contacts"), online().count())).small().color(GREEN));
+    egui::ScrollArea::vertical().id_salt("hud_online_contacts").max_height(94.).show(ui, |ui| {
+        for peer in std::iter::once(None).chain(online().map(Some)) {
+            let (row, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.), egui::Sense::hover());
+            let portrait = egui::Rect::from_center_size(
+                egui::pos2(row.left() + 14., row.center().y), egui::Vec2::splat(17.));
+            let name = match peer {
+                Some(peer) => {
+                    network_portrait(ui, icons, portrait, peer);
+                    response.hud_hover_ui(|ui| network_tooltip(ui, icons, peer));
+                    RichText::new(peer_name(peer))
+                }
+                None => {
+                    ui.painter().rect_filled(row, 3., GREEN.gamma_multiply(0.09));
+                    ui.painter().vline(row.left() + 1., row.top() + 4. ..=row.bottom() - 4.,
+                        egui::Stroke::new(2.0_f32, GREEN));
+                    avatar(ui, icons, portrait, network.avatar_hash.as_deref(), &network.nickname, !network.invisible);
+                    response.hud_hover(l.text(if network.invisible { "Invisible" } else { "Online" }));
+                    let name = if network.nickname.is_empty() { l.text("You").to_owned() }
+                        else { format!("{} · {}", network.nickname, l.text("You")) };
+                    RichText::new(name).strong().color(GREEN)
+                }
+            };
+            let name_rect = egui::Rect::from_min_max(egui::pos2(portrait.right() + 5., row.top()), row.max);
+            let mut label = ui.new_child(egui::UiBuilder::new()
+                .max_rect(name_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            label.add(egui::Label::new(name).truncate().selectable(false));
+        }
+    });
+    if !network.incoming.is_empty() {
+        ui.small(format!("{} · {}", l.text("Contact requests"), network.incoming.len()));
     }
 }
 
@@ -313,54 +346,56 @@ fn network_row(
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
             egui::vec2(width, 38.),
-            egui::Layout::left_to_right(egui::Align::Center),
+            egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::hover());
-                network_portrait(ui, icons, rect, peer);
-                response.hud_hover_ui(|ui| network_tooltip(ui, icons, peer));
-                ui.allocate_ui_with_layout(
-                    egui::vec2((width - 100.).max(70.), 34.),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(peer_name(peer)).color(if peer.online {
-                                    Color32::WHITE
-                                } else {
-                                    MUTED
-                                }),
+                actions(ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::hover());
+                    network_portrait(ui, icons, rect, peer);
+                    response.hud_hover_ui(|ui| network_tooltip(ui, icons, peer));
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 34.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(peer_name(peer)).color(if peer.online {
+                                        Color32::WHITE
+                                    } else {
+                                        MUTED
+                                    }),
+                                )
+                                .truncate(),
                             )
-                            .truncate(),
-                        )
-                        .hud_hover_ui(|ui| network_tooltip(ui, icons, peer));
-                        let status = if let Some(subtitle) = subtitle {
-                            subtitle.to_owned()
-                        } else if !peer.online {
-                            l.text("Offline").to_owned()
-                        } else if let Some(game) = &peer.game {
-                            format!(
-                                "{} · {}",
-                                l.text("In game"),
-                                crate::history_row::clock_label(game.clock as f64)
-                            )
-                        } else {
-                            l.text("Online").to_owned()
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(status).size(10.).color(if peer.online {
-                                    GREEN
-                                } else {
-                                    MUTED
-                                }),
-                            )
-                            .truncate(),
-                        );
-                    },
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+                            .hud_hover_ui(|ui| network_tooltip(ui, icons, peer));
+                            let status = if let Some(subtitle) = subtitle {
+                                subtitle.to_owned()
+                            } else if !peer.online {
+                                l.text("Offline").to_owned()
+                            } else if let Some(game) = &peer.game {
+                                format!(
+                                    "{} · {}",
+                                    l.text("In game"),
+                                    crate::history_row::clock_label(game.clock as f64)
+                                )
+                            } else {
+                                l.text("Online").to_owned()
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(status).size(10.).color(if peer.online {
+                                        GREEN
+                                    } else {
+                                        MUTED
+                                    }),
+                                )
+                                .truncate(),
+                            );
+                        },
+                    );
+                });
             },
         );
     });

@@ -298,6 +298,29 @@ async fn accepted_teammates_push_black_hole_changes_in_both_directions() -> Resu
         .await?;
     b.next_team(&alice_id, |f| f.is_none()).await?;
     a.next_team(&bob_id, |f| f.is_none()).await?;
+    b.wait_for("local removal", |s| !s.contacts.iter().any(|p| p.endpoint_id == alice_id)).await?;
+    assert!(a.state.borrow().contacts.iter().any(|p| p.endpoint_id == bob_id));
+    tokio::try_join!(a.stop(), b.stop())?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn contacts_exchange_draft_assignments_and_clears_before_locking_a_hero() -> Result<()> {
+    let lookup = MemoryLookup::new();
+    let (alice, bob) = (Installation::new()?, Installation::new()?);
+    let (a, mut b) = tokio::try_join!(alice.start(&lookup), bob.start(&lookup))?;
+    a.command(PartyCommand::AddContact(bob.id())).await?;
+    b.command(PartyCommand::AddContact(alice.id())).await?;
+    let player = |account| serde_json::json!({"map":{"matchid":"123456","clock_time":0,
+        "game_state":"DOTA_GAMERULES_STATE_HERO_SELECTION"},"player":{"steamid":account,"team_name":"radiant"}});
+    let mut raw = player("1");
+    b.observe(TeamFrame::from_gsi(&player("2")).unwrap());
+    crate::draft::assign(&mut raw, 5, Some("lion"))?;
+    a.observe(TeamFrame::from_gsi(&raw).unwrap());
+    b.next_team(&alice.id(), |f| f.is_some_and(|f| f.state[crate::draft::EDITS]["5"][2] == "lion")).await?;
+    crate::draft::assign(&mut raw, 5, None)?;
+    a.observe(TeamFrame::from_gsi(&raw).unwrap());
+    b.next_team(&alice.id(), |f| f.is_some_and(|f| f.state[crate::draft::EDITS]["5"][2] == "")).await?;
     tokio::try_join!(a.stop(), b.stop())?;
     Ok(())
 }

@@ -460,6 +460,11 @@ async fn ingest(State(state): State<AppState>, bytes: Bytes) -> Response {
             party.activity();
         }
         let mut clean = store::sanitize(packet);
+        if let Some(old) = s.live.as_ref().filter(|p| p["map"]["matchid"] == clean["map"]["matchid"]
+            && p["player"]["steamid"] == clean["player"]["steamid"] && p["hero"]["name"] == clean["hero"]["name"]
+            && p["map"]["clock_time"].as_f64().zip(clean["map"]["clock_time"].as_f64()).is_some_and(|(a,b)| b >= a)) {
+            crate::readiness::death::observe_life(old, &mut clean);
+        }
         // A running match retains its captured build even if Steam updates on disk.
         let mut version = s.live.as_ref().filter(|raw|raw["map"]["matchid"] == clean["map"]["matchid"])
             .and_then(|raw| raw.get("dk2b_game_version"))
@@ -865,12 +870,6 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
     let (team, team_writer) = team::LiveTeam::open(&db_path)?;
     let live_updates = tokio::sync::watch::channel(None).0;
     let (party, mut team_events) = crate::party::Party::start(dir.clone(), party_stop.clone());
-    let incoming_team = team.clone();
-    let team_receiver = tokio::task::spawn_blocking(move || {
-        while let Some(event) = team_events.blocking_recv() {
-            incoming_team.apply(event);
-        }
-    });
     let state = AppState {
         reports: reports::Reports::new(&dir),
         archive: Arc::new(tokio::sync::Mutex::new(Store::read_only(&db_path)?)),
@@ -912,6 +911,26 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
         live_updates,
         simulations: Default::default(),
     };
+    let receiver_state = state.clone();
+    let team_receiver = tokio::task::spawn_blocking(move || {
+        while let Some(event) = team_events.blocking_recv() {
+            let Some(id) = receiver_state.team.apply(event) else { continue };
+            let mut s = receiver_state.inner.lock().expect("Storage worker lock poisoned");
+            if s.live_match_id != Some(id) { continue; }
+            let Some(current) = &s.live else { continue };
+            let mut raw = current.clone();
+            crate::draft::observe_peers(&mut raw, &s.team.members(Some(id)));
+            if raw[crate::draft::EDITS] == current[crate::draft::EDITS] && raw["dk2b_draft"] == current["dk2b_draft"] { continue; }
+            match s.store.append(&raw, now_ms()) {
+                Ok(_) => {
+                    s.live = Some(raw);
+                    s.health.saved += 1;
+                    s.share_local(&receiver_state.party);
+                }
+                Err(err) => s.health.message = format!("Draft sync: {err:#}"),
+            }
+        }
+    });
     let version_state = state.clone();
     let retention = tokio::spawn(maintain_history(state.clone(), db_path.clone()));
     let auto_reports = state.clone();

@@ -4,6 +4,7 @@ use std::{collections::HashMap, sync::LazyLock};
 struct Entry {
     kind: AbilityKind,
     mana: Option<Vec<f64>>,
+    innate_ui: bool,
 }
 
 static ABILITIES: LazyLock<HashMap<&'static str, Entry>> = LazyLock::new(|| {
@@ -25,10 +26,14 @@ static ABILITIES: LazyLock<HashMap<&'static str, Entry>> = LazyLock::new(|| {
                     .map(|v| v.parse().expect("numeric mana cost"))
                     .collect()
             });
-            (name, Entry { kind, mana })
+            (name, Entry { kind, mana, innate_ui: tokens.next() == Some("innate_ui") })
         })
         .collect()
 });
+
+pub(super) fn innate_ui(name: &str) -> bool {
+    ABILITIES.get(name).is_some_and(|entry| entry.innate_ui)
+}
 
 pub fn reference_kind(name: &str) -> Option<AbilityKind> {
     ABILITIES.get(name).map(|v| v.kind)

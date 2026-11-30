@@ -11,12 +11,18 @@ use crate::{
 const MANA_TIMER: Color32 = Color32::from_rgb(143, 205, 255);
 const ICON_DETAIL: Color32 = Color32::from_rgb(26, 31, 37);
 const DEATH_INK: Color32 = Color32::from_rgb(251, 221, 212);
+const DIEBACK_INK: Color32 = Color32::from_rgb(255, 87, 89);
 const DEAD_PORTRAIT_WASH: Color32 = Color32::from_rgba_unmultiplied_const(134, 18, 34, 98);
 const BUYBACK_MUTED: Color32 = Color32::from_rgb(155, 164, 175);
 const AVATAR: f32 = 18.;
 const BADGE: f32 = 24.;
 const TP: egui::Vec2 = egui::vec2(21., 16.);
-const GAP: f32 = 1.;
+const NEUTRAL: egui::Vec2 = egui::vec2(18., 15.);
+const PORTRAIT_GAP: f32 = 2.;
+const SPELL_GAP: f32 = 3.;
+const MAX_SPELL_GAP: f32 = 7.;
+const SECTION_GAP: f32 = 5.;
+const STATUS_GAP: f32 = 2.;
 
 fn spell_side(compact: bool) -> f32 {
     if compact { 20. } else { 21. }
@@ -32,8 +38,12 @@ pub(crate) fn row_width(compact: bool, spells: usize) -> f32 {
         + identity_width(compact)
         + BADGE
         + TP.x
-        + 3. * GAP
-        + spells as f32 * (spell_side(compact) + GAP)
+        + NEUTRAL.x
+        + PORTRAIT_GAP
+        + 2. * SECTION_GAP
+        + 2. * STATUS_GAP
+        + spells as f32 * spell_side(compact)
+        + spells.saturating_sub(1) as f32 * SPELL_GAP
 }
 
 struct Row<'a> {
@@ -267,7 +277,8 @@ fn draw_rows(
     }
 }
 
-fn portrait(ui: &Ui, row: &Row<'_>, rect: Rect, dead: bool, icons: &mut Icons) {
+fn portrait(ui: &Ui, row: &Row<'_>, rect: Rect, death: Option<death::Death>, icons: &mut Icons) {
+    let dead = death.is_some();
     let texture = icons.get(ui.ctx(), "heroes", row.hero());
     let p = ui.painter_at(rect);
     if let Some(tex) = texture {
@@ -299,9 +310,9 @@ fn portrait(ui: &Ui, row: &Row<'_>, rect: Rect, dead: bool, icons: &mut Icons) {
             MUTED,
         );
     }
-    if dead {
+    if let Some(death) = death {
         p.rect_filled(rect, 0., DEAD_PORTRAIT_WASH);
-        paint_skull(&p, rect.center(), 1.35);
+        paint_skull(&p, rect.center(), 1.35, death.after_buyback);
     }
 }
 
@@ -327,12 +338,18 @@ fn player_hint(
         ui.small(clock_label(clock));
     }
     if let Some(range) = row.range {
-        ui.small(match if row.stale { GroupRange::Unknown } else { range } {
-            GroupRange::SameLane => language.text("Same lane"),
-            GroupRange::Nearby => language.text("Nearby"),
-            GroupRange::Distant => language.text("Distant"),
-            GroupRange::Unknown => language.text("Position unknown"),
-        });
+        ui.small(
+            match if row.stale {
+                GroupRange::Unknown
+            } else {
+                range
+            } {
+                GroupRange::SameLane => language.text("Same lane"),
+                GroupRange::Nearby => language.text("Nearby"),
+                GroupRange::Distant => language.text("Distant"),
+                GroupRange::Unknown => language.text("Position unknown"),
+            },
+        );
     }
     if !row.stale {
         ui.horizontal(|ui| {
@@ -500,13 +517,71 @@ fn draw_teleport(
     ));
 }
 
-fn paint_skull(p: &egui::Painter, center: egui::Pos2, scale: f32) {
+fn draw_neutral(
+    ui: &mut Ui,
+    row: &Row<'_>,
+    rect: Rect,
+    id: egui::Id,
+    icons: &mut Icons,
+    knowledge: &ChatText,
+) {
+    use readiness::State;
+    let item = &row.raw["items"]["neutral0"];
+    let Some(name) = item["name"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("item_"))
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let (state, duration) = knowledge.with_definition("items", name, |definition| {
+        let observed = readiness::state("items", item, &row.raw["hero"], definition);
+        let state = match observed {
+            _ if row.stale => State::Unknown,
+            State::Cooldown(seconds) if seconds > row.elapsed => {
+                State::Cooldown(seconds - row.elapsed)
+            }
+            State::Cooldown(_) => State::Unknown,
+            other => other,
+        };
+        let duration = positive_seconds(&item["max_cooldown"])
+            .or_else(|| positive_seconds(&definition?["cd"]));
+        (state, duration)
+    });
+    let tint = match state {
+        State::Ready | State::Cooldown(_) => Color32::WHITE,
+        State::Passive => Color32::from_gray(210),
+        _ => MUTED,
+    };
+    image(
+        ui,
+        rect,
+        icons.get(ui.ctx(), "items", name).map(|tex| (tex, tint)),
+        "coins",
+    );
+    let color = readiness_badge(ui, rect, &state, duration);
+    let response = ui.interact(rect, id, Sense::hover());
+    knowledge.attach_tooltip(
+        &response,
+        rect,
+        "items",
+        name,
+        Some((state.text(lang(ui)), color)),
+    );
+}
+
+fn paint_skull(p: &egui::Painter, center: egui::Pos2, scale: f32, after_buyback: bool) {
+    let ink = if after_buyback {
+        DIEBACK_INK
+    } else {
+        DEATH_INK
+    };
     let at = |x, y| center + egui::vec2(x, y) * scale;
-    p.circle_filled(at(0., -0.5), 3.75 * scale, DEATH_INK);
+    p.circle_filled(at(0., -0.5), 3.75 * scale, ink);
     p.rect_filled(
         Rect::from_center_size(at(0., 2.5), egui::vec2(4.8, 3.5) * scale),
         1.,
-        DEATH_INK,
+        ink,
     );
     for x in [-1.65, 1.65] {
         p.circle_filled(at(x, -0.2), 0.95 * scale, ICON_DETAIL);
@@ -518,12 +593,21 @@ fn paint_skull(p: &egui::Painter, center: egui::Pos2, scale: f32) {
 }
 
 /// Two silhouettes stay distinct at the HUD's native size, even over a bright game scene.
-fn death_badge(ui: &mut Ui, rect: Rect, id: egui::Id, buyback: Buyback) {
+fn death_badge(ui: &mut Ui, rect: Rect, id: egui::Id, death: death::Death) {
     let p = ui.painter_at(rect);
     let y = rect.bottom() - 6.5;
-    paint_skull(&p, egui::pos2(rect.left() + 6.5, y), 1.);
+    let skull = egui::pos2(rect.left() + 6.5, y);
+    paint_skull(&p, skull, 1., death.after_buyback);
+    if death.after_buyback {
+        ui.interact(
+            Rect::from_center_size(skull, egui::vec2(11., 11.)),
+            id.with("dieback"),
+            Sense::hover(),
+        )
+        .hud_hover(tr(ui, "Death after buyback"));
+    }
     let coin = egui::pos2(rect.right() - 6.5, y);
-    let hint = match buyback {
+    let hint = match death.buyback {
         Buyback::Available => {
             p.circle_filled(coin, 4., GOLD);
             let arrow = [
@@ -603,7 +687,11 @@ fn draw_row(
                 .respawn_seconds
                 .map_or_else(|| "—".into(), |s| layout::clock(f64::from(s))),
             DEATH_INK,
-            language.text("Time to respawn"),
+            language.text(if death.after_buyback {
+                "Death after buyback"
+            } else {
+                "Time to respawn"
+            }),
         ),
         _ if unconfirmed_life && !row.stale => (
             "—".into(),
@@ -612,18 +700,33 @@ fn draw_row(
         ),
         _ => row.status(language),
     };
-    let row_height = if compact { 24. } else { 25. };
+    // Reserve both lines of digits including the font's descenders and pixel rounding.
+    let row_height = 27.;
     let side = spell_side(compact);
     let count = row.timing.slots.len();
     let width = ui.available_width().max(1.);
     let ideal_name = identity_width(compact);
-    let name_width = (ideal_name + width - row_width(compact, party_spells)).clamp(34., ideal_name);
+    let surplus = width - row_width(compact, party_spells);
+    let intervals = party_spells.saturating_sub(1) as f32;
+    // Give a spare slot's width back to the gaps across the active spell strip.
+    // In a wide replay panel the remaining room can also show longer nicknames.
+    let extra_gaps = surplus.clamp(0., intervals * (MAX_SPELL_GAP - SPELL_GAP));
+    let name_width = (ideal_name + surplus - extra_gaps).clamp(34., 84.);
     // Embedded/replay panels can be narrower than the native HUD. Wrap the
     // spell strip there instead of scaling either the artwork or its countdown.
     let spell_space = width - row_width(compact, 0) + ideal_name - name_width;
-    let columns = ((spell_space + 0.01) / (side + GAP)).floor().max(1.) as usize;
+    let columns = ((spell_space + SPELL_GAP + 0.01) / (side + SPELL_GAP))
+        .floor()
+        .max(1.) as usize;
+    let columns_used = columns.min(party_spells);
+    let gap = if columns_used > 1 {
+        ((spell_space - columns_used as f32 * side) / (columns_used - 1) as f32)
+            .clamp(SPELL_GAP, MAX_SPELL_GAP)
+    } else {
+        SPELL_GAP
+    };
     let lines = count.div_ceil(columns).max(1);
-    let height = row_height + (lines - 1) as f32 * (side + GAP);
+    let height = row_height + (lines - 1) as f32 * (side + SPELL_GAP);
     let (bounds, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     if !compact {
         ui.painter()
@@ -636,8 +739,8 @@ fn draw_row(
         egui::pos2(bounds.left(), mid - AVATAR / 2.),
         egui::Vec2::splat(AVATAR),
     );
-    portrait(ui, row, avatar, death.is_some(), icons);
-    if let Some(units) = row.distance {
+    portrait(ui, row, avatar, death, icons);
+    if let Some(units) = row.distance.filter(|_| death.is_none()) {
         let stripe = Rect::from_min_size(avatar.min, egui::vec2(3., avatar.height()));
         painter.rect_filled(stripe.expand(0.5), 1., ICON_DETAIL);
         painter.rect_filled(stripe, 1., proximity_color(units));
@@ -657,7 +760,7 @@ fn draw_row(
             });
     }
     let name_rect = Rect::from_min_size(
-        egui::pos2(avatar.right() + GAP, top),
+        egui::pos2(avatar.right() + PORTRAIT_GAP, top),
         egui::vec2(name_width, row_height),
     );
     let title = Rect::from_min_size(name_rect.min, egui::vec2(name_rect.width(), 9.));
@@ -708,7 +811,7 @@ fn draw_row(
         painter.galley(number_pos, number, tint);
     }
     ui.interact(
-        if row.distance.is_some() {
+        if row.distance.is_some() && death.is_none() {
             name_rect
         } else {
             avatar.union(name_rect)
@@ -718,11 +821,14 @@ fn draw_row(
     )
     .hud_hover_ui(|ui| player_hint(ui, row, hint, color, compact, icons, knowledge));
     let first = egui::pos2(
-        name_rect.right() + GAP,
+        name_rect.right() + SECTION_GAP,
         bounds.top() + (row_height - side) / 2.,
     );
     for (index, slot) in row.timing.slots.iter().enumerate() {
-        let offset = egui::vec2((index % columns) as f32, (index / columns) as f32) * (side + GAP);
+        let offset = egui::vec2(
+            (index % columns) as f32 * (side + gap),
+            (index / columns) as f32 * (side + SPELL_GAP),
+        );
         let rect = Rect::from_min_size(first + offset, egui::Vec2::splat(side));
         let state = if unconfirmed_spells {
             &readiness::State::Unknown
@@ -774,13 +880,25 @@ fn draw_row(
     }
     let tp = Rect::from_min_size(egui::pos2(bounds.right() - TP.x, mid - TP.y / 2.), TP);
     let timer_rect = Rect::from_min_size(
-        egui::pos2(tp.left() - GAP - BADGE, top),
+        egui::pos2(tp.left() - STATUS_GAP - BADGE, top),
         egui::vec2(BADGE, row_height),
+    );
+    let neutral = Rect::from_center_size(
+        egui::pos2(timer_rect.left() - STATUS_GAP - NEUTRAL.x / 2., mid),
+        NEUTRAL,
+    );
+    draw_neutral(
+        ui,
+        row,
+        neutral,
+        response.id.with("neutral"),
+        icons,
+        knowledge,
     );
     draw_teleport(ui, row, tp, response.id.with("tp"), icons, knowledge);
     let mut timer_hover = timer_rect;
     let timer_at = if let Some(death) = death {
-        death_badge(ui, timer_rect, response.id.with("buyback"), death.buyback);
+        death_badge(ui, timer_rect, response.id.with("buyback"), death);
         timer_hover.max.y = timer_rect.center().y;
         egui::pos2(timer_rect.center().x, timer_rect.top() + 6.5)
     } else {
@@ -975,7 +1093,9 @@ mod tests {
                             if width >= row_width(true, 6) {
                                 assert!(
                                     response.rect.height()
-                                        <= 27. * (1 + snapshot.teammates.len()) as f32 + 0.1
+                                        <= (27. + ui.spacing().item_spacing.y)
+                                            * (1 + snapshot.teammates.len()) as f32
+                                            + 0.1
                                 );
                             }
                         } else {
@@ -1013,6 +1133,52 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn neutral_slot_is_between_spells_and_timer_and_dieback_has_its_own_skull() {
+        let dir = tempfile::tempdir().unwrap();
+        let knowledge = ChatText::new(dir.path().into());
+        let mut icons = Icons::new(crate::config::Config {
+            port: 0,
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        let snapshot = UiSnapshot::default();
+        let mut raw = json!({"hero":{"name":"npc_dota_hero_lion","alive":true},
+            "items":{"neutral0":{"name":"item_trusty_shovel","cooldown":47,"can_cast":false}},
+            "abilities":{"ability0":{"name":"lion_impale","level":1,"can_cast":true}}});
+        for compact in [true, false] {
+            let size = (row_width(compact, 6), compact);
+            let out = render(&ctx, &snapshot, &raw, &mut icons, &knowledge, size, None);
+            let borders = spell_borders(&out);
+            let neutral = borders.iter().find(|r| r.size() == NEUTRAL).unwrap();
+            assert!(neutral.left() > borders[0].right() && neutral.right() < size.0 - TP.x - BADGE);
+            assert!(
+                text_shapes(&out)
+                    .iter()
+                    .any(|(s, r, _)| s == "47" && neutral.contains(r.center()))
+            );
+        }
+        raw["hero"]["alive"] = json!(false);
+        raw["player"]["deaths"] = json!(4);
+        raw["hero"][death::BUYBACK_LIFE] = json!(3);
+        let out = render(
+            &ctx,
+            &snapshot,
+            &raw,
+            &mut icons,
+            &knowledge,
+            (260., true),
+            None,
+        );
+        assert_eq!(
+            out.shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill==DIEBACK_INK))
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -1121,7 +1287,10 @@ mod tests {
                             .find(|(s, _, _)| s == status)
                             .unwrap()
                             .1;
-                        assert!((badge.center().x - (width - TP.x - GAP - BADGE / 2.)).abs() < 1.);
+                        assert!(
+                            (badge.center().x - (width - TP.x - STATUS_GAP - BADGE / 2.)).abs()
+                                < 1.
+                        );
                     }
                 }
             }
@@ -1221,7 +1390,7 @@ mod tests {
                     spell_positions.get_or_insert_with(|| spells.clone()),
                     &spells
                 );
-                let badge_x = 234. - TP.x - GAP - BADGE / 2.;
+                let badge_x = 234. - TP.x - STATUS_GAP - BADGE / 2.;
                 let timer = text
                     .iter()
                     .find(|(s, r, _)| s == seconds && (r.center().x - badge_x).abs() < 1.)
@@ -1311,6 +1480,7 @@ mod tests {
             crate::i18n::install(&ctx, language);
             for count in [4, 5, 6] {
                 let mut raw = json!({"hero":{"name":"npc_dota_hero_enigma","mana":600,"alive":true},
+                    "items":{"neutral0":{"name":"item_trusty_shovel","cooldown":0,"can_cast":true}},
                     "abilities":{"ability1":{"name":"special_bonus_strength_10","level":0},
                                  "ability3":{"name":"generic_hidden","level":0}}});
                 for (i, slot) in [0, 2, 4, 5, 6, 10].into_iter().take(count).enumerate() {
@@ -1325,6 +1495,8 @@ mod tests {
                     (false, 192.),
                     (true, row_width(true, count)),
                     (false, row_width(false, count)),
+                    (true, row_width(true, 6)),
+                    (false, row_width(false, 6)),
                     (true, 234.),
                     (true, 244.),
                     (true, 260.),
@@ -1341,22 +1513,24 @@ mod tests {
                         None,
                     );
                     let text = text_shapes(&output);
-                    let art = spell_borders(&output);
+                    let mut art = spell_borders(&output);
+                    let neutral = art.pop().unwrap();
+                    assert_eq!(neutral.size(), NEUTRAL);
                     assert_eq!(art.len(), count, "Wrong count of visible spells at {width}");
                     let side = if compact { 20. } else { 21. };
                     for (i, rect) in art.iter().enumerate() {
-                        assert_eq!(
-                            rect.size(),
-                            egui::Vec2::splat(side),
+                        assert!(
+                            (rect.size() - egui::Vec2::splat(side)).length() < 0.01,
                             "Shrunk spell at {width}"
                         );
                         if i > 0 {
                             let prev = art[i - 1];
                             if rect.top() == prev.top() {
-                                assert_eq!(rect.left(), prev.right() + GAP);
+                                let gap = rect.left() - prev.right();
+                                assert!((SPELL_GAP - 0.01..=MAX_SPELL_GAP + 0.01).contains(&gap));
                             } else {
                                 assert!(width < row_width(compact, count));
-                                assert_eq!(rect.top(), prev.bottom() + GAP);
+                                assert_eq!(rect.top(), prev.bottom() + SPELL_GAP);
                                 assert_eq!(rect.left(), art[0].left());
                             }
                         }
@@ -1365,11 +1539,18 @@ mod tests {
                             && rect.contains(trect.center())));
                     }
                     let end = art.iter().map(Rect::right).fold(0., f32::max);
+                    assert!(neutral.left() - end >= SECTION_GAP - 0.01);
+                    if count == 5 && width == row_width(compact, 6) {
+                        assert!((neutral.left() - end - SECTION_GAP).abs() < 0.01);
+                        assert!((art[1].left() - art[0].right() - MAX_SPELL_GAP).abs() < 0.01);
+                    }
                     let (_, timer, color) = text
                         .iter()
                         .find(|(t, rect, _)| t == "85" && rect.left() > end)
                         .expect("Missing right-hand seconds");
-                    assert!((timer.center().x - (width - TP.x - GAP - BADGE / 2.)).abs() < 1.);
+                    assert!(
+                        (timer.center().x - (width - TP.x - STATUS_GAP - BADGE / 2.)).abs() < 1.
+                    );
                     let tp = text
                         .iter()
                         .find(|(t, _, _)| t == glyph("sign-out"))

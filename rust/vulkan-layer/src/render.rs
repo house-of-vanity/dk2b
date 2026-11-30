@@ -1,13 +1,12 @@
 //! Load/store render pass over the presented image. Never clears the game's color buffer.
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::layer::Device;
-use ash::{vk, vk::Handle};
+use ash::vk;
 use egui_ash_renderer::{Options, Renderer};
 
 pub struct Swapchain {
     pub extent: vk::Extent2D,
     format: vk::Format,
-    sharing: vk::SharingMode,
     disabled: bool,
     gpu: Option<Gpu>,
 }
@@ -32,11 +31,10 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 impl Swapchain {
-    pub fn pending(extent: vk::Extent2D, format: vk::Format, sharing: vk::SharingMode) -> Self {
+    pub fn pending(extent: vk::Extent2D, format: vk::Format) -> Self {
         Self {
             extent,
             format,
-            sharing,
             disabled: false,
             gpu: None,
         }
@@ -74,7 +72,7 @@ impl Swapchain {
             self.gpu = Some(Gpu::new(d, family, swap, self.extent, self.format)?);
         }
         let gpu = self.gpu.as_mut().unwrap();
-        if gpu.family != family && self.sharing == vk::SharingMode::EXCLUSIVE {
+        if gpu.family != family {
             return Err("Swapchain queue family changed".into());
         }
         let slot = gpu.slot;
@@ -342,14 +340,6 @@ impl Gpu {
                     .command_buffer_count(gpu.buffers.len() as u32),
             )
             .map_err(err)?;
-        for command in &gpu.commands {
-            (d.set_data.ok_or("Missing loader data callback")?)(
-                d.api.handle(),
-                command.as_raw() as *mut _,
-            )
-            .result()
-            .map_err(err)?;
-        }
         gpu.renderer = Some(
             Renderer::with_default_allocator(
                 &d.instance,

@@ -221,6 +221,7 @@ Faster farm	Faster farm
 Fight readiness	Fight readiness
 For two valid choices, sound like this: ‘[item] to [specific play], or [alternative] if [different threat].’	For two valid choices, sound like this: ‘[item] to [specific play], or [alternative] if [different threat].’
 Forget contact	Forget contact
+Remove from my contact list on this device	Remove from my contact list on this device
 from_seconds required	from_seconds required
 g	g
 Game clock	Game clock
@@ -4405,3 +4406,10 @@ Distance: {0} units	Distance: {0} units
 {0} units · moving away	{0} units · moving away
 Expand chat	Expand chat
 Collapse chat	Collapse chat
+Close	Close
+Clear slot	Clear slot
+Choose a hero	Choose a hero
+Confirmed by Dota	Confirmed by Dota
+Death after buyback	Death after buyback
+{0} · {1} MB	{0} · {1} MB
+Recorded snapshots and their total size	Recorded snapshots and their total size

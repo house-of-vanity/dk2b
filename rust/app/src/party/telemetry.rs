@@ -67,6 +67,10 @@ pub(super) struct Scope {
     teleport_cooldown_length: bool,
     #[serde(default)]
     player_slots: bool,
+    #[serde(default)]
+    draft_edits: bool,
+    #[serde(default)]
+    buyback_life: bool,
 }
 impl Scope {
     fn for_player(frame: &TeamFrame) -> Self {
@@ -78,6 +82,8 @@ impl Scope {
             cooldown_lengths: true,
             teleport_cooldown_length: true,
             player_slots: true,
+            draft_edits: true,
+            buyback_life: true,
         }
     }
     fn describes(&self, frame: &TeamFrame) -> bool {
@@ -92,10 +98,20 @@ impl Scope {
     // Older recorders validate all incoming keys against their local projection.
     // Keep their acknowledged delta baseline in the format they actually received.
     fn outbound(&self, frame: &Arc<TeamFrame>) -> Arc<TeamFrame> {
-        if self.cooldown_lengths && self.teleport_cooldown_length && self.player_slots {
+        if self.cooldown_lengths && self.teleport_cooldown_length && self.player_slots && self.draft_edits && self.buyback_life {
             return frame.clone();
         }
         let mut legacy = frame.as_ref().clone();
+        if !self.buyback_life && let Some(hero) = legacy.state["hero"].as_object_mut() {
+            hero.remove(crate::readiness::death::BUYBACK_LIFE);
+        }
+        if !self.draft_edits && let Some(state) = legacy.state.as_object_mut() {
+            state.remove(crate::draft::EDITS);
+            state.remove("drafting");
+            if let Some(player) = state.get_mut("player").and_then(serde_json::Value::as_object_mut) {
+                player.remove("team_slot");
+            }
+        }
         if !self.player_slots
             && let Some(player) = legacy
                 .state
@@ -411,6 +427,7 @@ impl TeamSync {
             if peer.pending.is_some()
                 || peer.retry.is_some_and(|at| at > Instant::now())
                 || !own.allies(&peer.scope)
+                || (!peer.scope.draft_edits && frame.state["drafting"] == true)
                 || peer
                     .sent
                     .as_ref()
@@ -496,11 +513,15 @@ mod tests {
     fn old_peers_receive_their_original_player_projection() {
         let mut source = frame("20");
         source.state["player"]["player_slot"] = serde_json::json!(3);
+        source.state[crate::draft::EDITS] = json!({"2":[1,20,"axe"]});
         let source = Arc::new(source);
         let modern = Scope::for_player(&source);
         let mut wire = serde_json::to_value(&modern).unwrap();
         wire.as_object_mut().unwrap().remove("player_slots");
+        wire.as_object_mut().unwrap().remove("draft_edits");
         let legacy: Scope = serde_json::from_value(wire).unwrap();
+        assert!(legacy.outbound(&source).state.get(crate::draft::EDITS).is_none());
+        assert_eq!(modern.outbound(&source).state[crate::draft::EDITS]["2"][2], "axe");
         assert!(
             legacy.outbound(&source).state["player"]
                 .get("player_slot")

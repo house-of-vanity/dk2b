@@ -271,6 +271,7 @@ impl BuddyApp {
         let motion = ChatReveal::read(ui, id, false);
         let fraction = motion.progress(ui);
         let hero = surface()
+            .inner_margin(egui::Margin::symmetric(6, 3))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -339,7 +340,7 @@ impl BuddyApp {
     ) {
         let pane = ui.available_rect_before_wrap();
         let fraction = motion.progress(ui);
-        let inset = pane.width() * 0.06;
+        let inset = pane.width() * 0.05;
         let mut chat = pane.shrink2(egui::vec2(inset, 0.));
         let offset =
             (background_height + ui.spacing().item_spacing.y).min((pane.height() - 68.).max(0.));
@@ -359,22 +360,27 @@ impl BuddyApp {
             })
             .inner;
         let composer = desktop_composer_id(Some(id), review.is_some());
-        let keyboard_focus = ui
-            .ctx()
-            .read_response(composer)
-            .is_some_and(|r| r.gained_focus());
+        let input = ui.ctx().read_response(composer);
         let mut expanded = motion.expanded;
         if !egui::Popup::is_any_open(ui.ctx()) {
+            let click_in_chat =
+                ui.input(|i| i.pointer.primary_clicked()) && ui.rect_contains_pointer(chat);
             if toggle {
                 expanded = !motion.expanded;
+            } else if click_in_chat {
+                expanded = true;
             } else if ui.input(|i| i.pointer.primary_clicked()) {
-                if ui.rect_contains_pointer(chat) {
-                    expanded = true;
-                } else if ui.rect_contains_pointer(hero) || ui.rect_contains_pointer(pane) {
+                if ui.rect_contains_pointer(hero) || ui.rect_contains_pointer(pane) {
                     expanded = false;
                 }
-            } else if keyboard_focus {
+            } else if input.as_ref().is_some_and(|r| r.gained_focus()) {
                 expanded = true;
+            }
+            if expanded
+                && (click_in_chat || toggle)
+                && let Some(input) = input.filter(|r| r.enabled())
+            {
+                input.request_focus();
             }
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 expanded = false;

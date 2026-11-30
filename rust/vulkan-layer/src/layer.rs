@@ -16,7 +16,7 @@ type SetData = unsafe extern "system" fn(vk::Device, *mut c_void) -> vk::Result;
 struct InstanceLink {
     next: *mut InstanceLink,
     gipa: Gipa,
-    physical_gpa: Gipa,
+    physical_gpa: Option<Gipa>,
 }
 #[repr(C)]
 struct DeviceLink {
@@ -58,7 +58,7 @@ unsafe fn key<T: Handle>(handle: T) -> usize {
 struct Instance {
     api: ash::Instance,
     gipa: Gipa,
-    physical_gpa: Gipa,
+    physical_gpa: Option<Gipa>,
 }
 pub(crate) struct Device {
     pub api: ash::Device,
@@ -66,7 +66,6 @@ pub(crate) struct Device {
     pub physical: vk::PhysicalDevice,
     pub swap_api: ash::khr::swapchain::DeviceFn,
     pub set_data: Option<SetData>,
-    gdpa: Gdpa,
     active: bool,
     queues: HashMap<u64, u32>,
     graphics: Vec<bool>,
@@ -76,15 +75,57 @@ fn instances() -> &'static Mutex<HashMap<usize, Arc<Instance>>> {
     static M: OnceLock<Mutex<HashMap<usize, Arc<Instance>>>> = OnceLock::new();
     M.get_or_init(Default::default)
 }
-fn devices() -> &'static Mutex<HashMap<usize, Arc<Mutex<Device>>>> {
-    static M: OnceLock<Mutex<HashMap<usize, Arc<Mutex<Device>>>>> = OnceLock::new();
+struct DeviceEntry {
+    state: Mutex<Device>,
+    gdpa: Gdpa,
+    allocate: Option<vk::PFN_vkAllocateCommandBuffers>,
+    free: vk::PFN_vkFreeCommandBuffers,
+    set_data: Option<SetData>,
+}
+fn devices() -> &'static Mutex<HashMap<usize, Arc<DeviceEntry>>> {
+    static M: OnceLock<Mutex<HashMap<usize, Arc<DeviceEntry>>>> = OnceLock::new();
     M.get_or_init(Default::default)
 }
 unsafe fn instance(handle: vk::Instance) -> Option<Arc<Instance>> {
     instances().lock().ok()?.get(&key(handle)).cloned()
 }
-unsafe fn device<T: Handle>(handle: T) -> Option<Arc<Mutex<Device>>> {
+unsafe fn device<T: Handle>(handle: T) -> Option<Arc<DeviceEntry>> {
     devices().lock().ok()?.get(&key(handle)).cloned()
+}
+
+// Only used by our private ash dispatch table, including the renderer's internal
+// texture-upload commands. Application allocations go through the loader normally.
+unsafe extern "system" fn allocate_overlay_commands(
+    handle: vk::Device,
+    info: *const vk::CommandBufferAllocateInfo<'_>,
+    out: *mut vk::CommandBuffer,
+) -> vk::Result {
+    let Some(entry) = device(handle) else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    let Some(initialize) = entry.set_data else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    let Some(allocate) = entry.allocate else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    let result = allocate(handle, info, out);
+    if result != vk::Result::SUCCESS {
+        return result;
+    }
+    for command in std::slice::from_raw_parts(out, (*info).command_buffer_count as usize) {
+        let result = initialize(handle, command.as_raw() as *mut _);
+        if result != vk::Result::SUCCESS {
+            (entry.free)(
+                handle,
+                (*info).command_pool,
+                (*info).command_buffer_count,
+                out,
+            );
+            return result;
+        }
+    }
+    vk::Result::SUCCESS
 }
 
 fn target_process() -> bool {
@@ -155,7 +196,6 @@ pub unsafe extern "system" fn vkGetDeviceProcAddr(
     let Some(d) = device(handle) else {
         return None;
     };
-    let d = d.lock().unwrap_or_else(|e| e.into_inner());
     // Unsupported extension commands must stay NULL.
     let downstream = (d.gdpa)(handle, name);
     if downstream.is_some() {
@@ -168,7 +208,7 @@ unsafe extern "system" fn physical_proc(
     handle: vk::Instance,
     name: *const c_char,
 ) -> vk::PFN_vkVoidFunction {
-    instance(handle).and_then(|i| (i.physical_gpa)(handle, name))
+    instance(handle).and_then(|i| (i.physical_gpa?)(handle, name))
 }
 
 unsafe extern "system" fn vkCreateInstance(
@@ -260,7 +300,7 @@ unsafe extern "system" fn vkCreateDevice(
         vk::StructureType::LOADER_DEVICE_CREATE_INFO,
         1,
     );
-    let set_data = if data.is_null() {
+    let set_data = if data.is_null() || (*data).data.is_null() {
         None
     } else {
         Some(std::mem::transmute::<*mut c_void, SetData>((*data).data))
@@ -270,9 +310,19 @@ unsafe extern "system" fn vkCreateDevice(
     trace("downstream device created");
     if result == vk::Result::SUCCESS {
         let api = ash::Device::load_with(
-            |name| gdpa(*out, name.as_ptr()).map_or(std::ptr::null(), |f| f as *const c_void),
+            |name| {
+                if name == c"vkAllocateCommandBuffers" {
+                    allocate_overlay_commands as vk::PFN_vkAllocateCommandBuffers as *const c_void
+                } else {
+                    gdpa(*out, name.as_ptr()).map_or(std::ptr::null(), |f| f as *const c_void)
+                }
+            },
             *out,
         );
+        let allocate = gdpa(*out, c"vkAllocateCommandBuffers".as_ptr()).map(|f| {
+            std::mem::transmute::<unsafe extern "system" fn(), vk::PFN_vkAllocateCommandBuffers>(f)
+        });
+        let free = api.fp_v1_0().free_command_buffers;
         trace("device functions loaded");
         let swap_api = ash::khr::swapchain::DeviceFn::load(|name| {
             gdpa(*out, name.as_ptr()).map_or(std::ptr::null(), |f| f as *const c_void)
@@ -287,18 +337,23 @@ unsafe extern "system" fn vkCreateDevice(
         trace("queue families loaded");
         devices().lock().unwrap_or_else(|e| e.into_inner()).insert(
             key(*out),
-            Arc::new(Mutex::new(Device {
-                api,
-                instance: i.api.clone(),
-                physical,
-                swap_api,
+            Arc::new(DeviceEntry {
                 gdpa,
+                allocate,
+                free,
                 set_data,
-                active: target_process(),
-                queues: HashMap::new(),
-                graphics,
-                swaps: HashMap::new(),
-            })),
+                state: Mutex::new(Device {
+                    api,
+                    instance: i.api.clone(),
+                    physical,
+                    swap_api,
+                    set_data,
+                    active: target_process(),
+                    queues: HashMap::new(),
+                    graphics,
+                    swaps: HashMap::new(),
+                }),
+            }),
         );
         trace("device registered");
     }
@@ -319,7 +374,7 @@ unsafe extern "system" fn vkDestroyDevice(
         .unwrap_or_else(|e| e.into_inner())
         .remove(&key(handle));
     if let Some(d) = d {
-        let mut d = d.lock().unwrap_or_else(|e| e.into_inner());
+        let mut d = d.state.lock().unwrap_or_else(|e| e.into_inner());
         if !d.swaps.is_empty() {
             let _ = d.api.device_wait_idle();
         }
@@ -330,7 +385,7 @@ unsafe extern "system" fn vkDestroyDevice(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .values()
-                .any(|s| s.try_lock().map_or(true, |s| s.active))
+                .any(|s| s.state.try_lock().map_or(true, |s| s.active))
         {
             crate::bridge::stop();
         }
@@ -344,7 +399,7 @@ unsafe extern "system" fn vkGetDeviceQueue(
 ) {
     trace("get device queue");
     if let Some(d) = device(handle) {
-        let mut d = d.lock().unwrap_or_else(|e| e.into_inner());
+        let mut d = d.state.lock().unwrap_or_else(|e| e.into_inner());
         (d.api.fp_v1_0().get_device_queue)(handle, family, index, out);
         d.queues.insert((*out).as_raw(), family);
     }
@@ -355,7 +410,7 @@ unsafe extern "system" fn vkGetDeviceQueue2(
     out: *mut vk::Queue,
 ) {
     if let Some(d) = device(handle) {
-        let mut d = d.lock().unwrap_or_else(|e| e.into_inner());
+        let mut d = d.state.lock().unwrap_or_else(|e| e.into_inner());
         (d.api.fp_v1_1().get_device_queue2)(handle, info, out);
         d.queues.insert((*out).as_raw(), (*info).queue_family_index);
     }
@@ -370,7 +425,7 @@ unsafe extern "system" fn vkCreateSwapchainKHR(
     let Some(d) = device(handle) else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
-    let mut d = d.lock().unwrap_or_else(|e| e.into_inner());
+    let mut d = d.state.lock().unwrap_or_else(|e| e.into_inner());
     let mut modified = *info;
     let supported = if d.active {
         let gipa =
@@ -407,11 +462,7 @@ unsafe extern "system" fn vkCreateSwapchainKHR(
     if result == vk::Result::SUCCESS && supported && d.set_data.is_some() {
         d.swaps.insert(
             (*out).as_raw(),
-            Swapchain::pending(
-                modified.image_extent,
-                modified.image_format,
-                modified.image_sharing_mode,
-            ),
+            Swapchain::pending(modified.image_extent, modified.image_format),
         );
         crate::bridge::start();
     }
@@ -423,7 +474,7 @@ unsafe extern "system" fn vkDestroySwapchainKHR(
     alloc: *const vk::AllocationCallbacks<'_>,
 ) {
     if let Some(d) = device(handle) {
-        let mut d = d.lock().unwrap_or_else(|e| e.into_inner());
+        let mut d = d.state.lock().unwrap_or_else(|e| e.into_inner());
         if d.swaps.contains_key(&swap.as_raw()) {
             let _ = d.api.device_wait_idle();
         }
@@ -438,7 +489,7 @@ unsafe extern "system" fn vkQueuePresentKHR(
     let Some(d) = device(queue) else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
-    let mut d = d.lock().unwrap_or_else(|e| e.into_inner());
+    let mut d = d.state.lock().unwrap_or_else(|e| e.into_inner());
     // One swapchain is Dota's normal path. Preserve extension pNext and per-swapchain results.
     let mut present = *info;
     let mut signal = vk::Semaphore::null();

@@ -26,32 +26,65 @@ impl BuddyApp {
             return;
         }
         let l = i18n::current(ctx);
+        let live_match = self.snapshot.as_ref().and_then(|s| s.live_match_id);
+        if self.dev_note.open && (live_match != Some(self.dev_note.match_id) || !self.interactive) {
+            self.close_dev_note();
+        }
+        let available = live_match.is_some() && self.interactive;
+        let hint = if live_match.is_none() {
+            "Waiting for a match"
+        } else if !self.interactive {
+            "Alt+I · Use overlay"
+        } else {
+            "Developer note · click to mark this moment"
+        };
+        let size = egui::vec2(18., 16.);
         let anchor = egui::Area::new(egui::Id::new("dev_beta_badge"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(bounds.right() - 15., bounds.top() + 1.))
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(bounds.right_top() + egui::vec2(-2., 2.))
+            .default_size(size)
+            .sense(egui::Sense::hover())
             .movable(false)
             .constrain(false)
             .show(ctx, |ui| {
                 ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-                ui.add_enabled(
-                    self.interactive
-                        && self
-                            .snapshot
-                            .as_ref()
-                            .is_some_and(|s| s.live_match_id.is_some()),
-                    egui::Button::new(
-                        egui::RichText::new("β")
-                            .size(12.)
-                            .color(egui::Color32::from_rgb(255, 195, 95)),
-                    )
-                    .frame(false)
-                    .min_size(egui::vec2(13., 13.)),
-                )
-                .on_hover_text(l.text("Developer note · click to mark this moment"))
+                ui.spacing_mut().interact_size = size;
+                let ink = if available {
+                    egui::Color32::from_rgb(255, 195, 95)
+                } else {
+                    MUTED
+                };
+                let response = ui.add_sized(
+                    size,
+                    egui::Button::new(egui::RichText::new("β").size(13.).color(ink))
+                        .fill(egui::Color32::from_rgb(24, 31, 39)),
+                );
+                response.on_hover_text(l.text(hint))
             })
             .inner;
-        if anchor.clicked() {
-            self.close_dev_note();
+        let pressed_open = anchor.id.with("pressed_with_note_open");
+        if anchor.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.data_mut(|d| d.insert_temp(pressed_open, self.dev_note.open));
+        }
+        // Native focus can leave the editor on mouse-down, before the button
+        // receives mouse-up. Closing the existing note must still be one action.
+        let click_frame = anchor.id.with("handled_click_frame");
+        let frame = ctx.cumulative_frame_nr();
+        if anchor.clicked() && ctx.data(|d| d.get_temp::<u64>(click_frame)) != Some(frame) {
+            ctx.data_mut(|d| d.insert_temp(click_frame, frame));
+            if self.dev_note.open
+                || ctx
+                    .data_mut(|d| d.remove_temp::<bool>(pressed_open))
+                    .unwrap_or(false)
+            {
+                self.close_dev_note();
+                return;
+            }
+            if !available {
+                self.toasts.warning(l.text(hint).to_owned());
+                return;
+            }
             if let Some(s) = self.snapshot.as_ref() {
                 if let Some(match_id) = s.live_match_id {
                     let clock = s
@@ -77,14 +110,12 @@ impl BuddyApp {
                 }
             }
         }
-        if !self.interactive {
-            self.close_dev_note();
-        }
         if !self.dev_note.open {
             return;
         }
         let (mut cancel, mut close, mut changed) = (false, false, false);
         let editor = &mut self.dev_note;
+        let parent_viewport = ctx.viewport_id();
         let popup = crate::overlay_tooltip::interactive(
             ctx,
             anchor.rect,
@@ -96,19 +127,17 @@ impl BuddyApp {
                         ui.monospace(clock_label(clock));
                     }
                 });
+                let id = ui.make_persistent_id("developer_note_text");
                 let field = ui.add(
                     egui::TextEdit::multiline(&mut editor.comment)
-                        .id_salt("developer_note_text")
+                        .id(id)
                         .desired_rows(3)
                         .desired_width(ui.available_width())
                         .char_limit(2000)
                         .hint_text(l.text("Comment (optional)")),
                 );
-                if editor.focus {
-                    field.request_focus();
-                    editor.focus = false;
-                }
-                if ui.input(|i| i.focused) {
+                crate::overlay_tooltip::focus_field(ui, parent_viewport, field.id, &mut editor.focus);
+                if !editor.focus && ui.input(|i| i.focused) {
                     editor.was_focused = true;
                 } else if editor.was_focused {
                     close = true;

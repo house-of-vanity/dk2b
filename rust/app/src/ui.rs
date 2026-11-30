@@ -745,8 +745,11 @@ impl BuddyApp {
             if let Some(id) = id {
                 edit = edit.id(id);
             }
-            let response = ui.add_enabled(can_send, edit);
+            let response = ui.add_enabled(can_send || (id.is_some() && ai_enabled), edit);
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if enter && id.is_some() {
+                response.request_focus();
+            }
             if (ui
                 .add_enabled(
                     can_send && !self.question.trim().is_empty(),
@@ -830,15 +833,23 @@ impl BuddyApp {
         }
     }
 
-    fn review_timeline(&mut self, ui: &mut egui::Ui, detail: &MatchDetail) {
+    fn review_timeline(&mut self, ui: &mut egui::Ui, detail: &MatchDetail, show_back: bool) {
         let mut target = self.review_target.unwrap_or(MatchSelection {
             id: detail.summary.id,
             clock: detail.requested_clock,
         });
         let before = target.clock;
-        let dragging = timeline(ui, detail, &mut target.clock, |ui| {
-            self.review_actions(ui, detail)
-        });
+        let mut back = false;
+        let dragging = timeline(
+            ui,
+            detail,
+            &mut target.clock,
+            show_back.then_some(&mut back),
+            |ui| self.review_actions(ui, detail),
+        );
+        if back {
+            self.browsing_matches = true;
+        }
         self.review_target = Some(target);
         self.seek_pending |= before != target.clock;
         if self.seek_pending
@@ -874,32 +885,29 @@ impl BuddyApp {
             self.send(target.command());
         }
         if narrow {
-            if ui
-                .small_button(format!("‹  {}", tr(ui, "Saved matches")))
-                .clicked()
-            {
-                self.browsing_matches = true;
-            }
-            self.history_detail(ui, &snapshot);
+            self.history_detail(ui, &snapshot, true);
             return;
         }
         desktop::match_columns(ui, |ui, sidebar| {
             if sidebar {
                 self.match_list(ui, &snapshot);
             } else {
-                self.history_detail(ui, &snapshot);
+                self.history_detail(ui, &snapshot, false);
             }
         });
     }
 
-    fn history_detail(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
+    fn history_detail(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot, show_back: bool) {
         let detail = snapshot
             .selected
             .as_ref()
             .filter(|d| self.review_target.is_none_or(|t| t.id == d.summary.id));
         if let Some(detail) = detail {
-            self.review_match(ui, detail);
+            self.review_match(ui, detail, show_back);
         } else {
+            if show_back && saved_matches_button(ui) {
+                self.browsing_matches = true;
+            }
             ui.centered_and_justified(|ui| {
                 if self.review_target.is_some() {
                     ui.spinner();
@@ -1029,14 +1037,15 @@ impl BuddyApp {
         });
     }
 
-    fn review_match(&mut self, ui: &mut egui::Ui, detail: &MatchDetail) {
+    fn review_match(&mut self, ui: &mut egui::Ui, detail: &MatchDetail, show_back: bool) {
         ui.spacing_mut().item_spacing.y = 4.0;
         let id = detail.summary.id;
         let motion = desktop::ChatReveal::read(ui, id, true);
         let focus = motion.progress(ui);
         let l = lang(ui);
-        self.review_timeline(ui, detail);
+        self.review_timeline(ui, detail, show_back);
         let hero = desktop::surface()
+            .inner_margin(egui::Margin::symmetric(6, 3))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 crate::hud::packet(
@@ -1066,9 +1075,6 @@ impl BuddyApp {
                     if let Some(clock) = detail.summary.last_game_clock {
                         ui.monospace(clock_label(clock));
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.weak(localized_format!(ui, "{0} packets", detail.summary.packets));
-                    });
                 });
             })
             .response
@@ -1224,6 +1230,7 @@ impl BuddyApp {
             - 1.4;
         let id = egui::Id::new("overlay_canvas");
         let panel = Self::hud_surface(ctx,id,egui::Pos2::ZERO,content_width,self.prefs.panel_margin(),opacity, |ui| self.render_overlay_view(ui,None));
+        self.dev_note_button(ctx, panel.response.rect);
         // LWA_ALPHA composites the GL backing as well as the panel. Paint under
         // its antialiased corners; the native region supplies the outer silhouette.
         #[cfg(windows)]
@@ -1256,7 +1263,6 @@ impl BuddyApp {
         }
         let bounds_key = egui::Id::new(("hud_bounds", ctx.viewport_id()));
         ctx.data_mut(|d| d.insert_temp(bounds_key, panel.response.rect));
-        self.dev_note_button(ctx, panel.response.rect);
         panel.inner
     }
 
@@ -1515,17 +1521,36 @@ impl eframe::App for BuddyApp {
     }
 }
 
+fn saved_matches_button(ui: &mut egui::Ui) -> bool {
+    ui.small_button(format!("‹  {}", tr(ui, "Saved matches"))).clicked()
+}
+
 fn timeline(
     ui: &mut egui::Ui,
     detail: &MatchDetail,
     target: &mut Option<f64>,
+    back: Option<&mut bool>,
     actions: impl FnOnce(&mut egui::Ui),
 ) -> bool {
     let mut position = target.or(detail.clock);
     let label = ui
         .horizontal(|ui| {
+            if let Some(back) = back {
+                *back = saved_matches_button(ui);
+            }
             let title = ui.strong(localized_format!(ui, "Match #{0}", detail.summary.id));
             let title_id = title.id;
+            let count = detail.summary.packets;
+            let badge = match detail.snapshot_bytes {
+                Some(bytes) => localized_format!(ui, "{0} · {1} MB", count, format!("{:.1}", bytes as f64 / 1_000_000.)),
+                None => count.to_string(),
+            };
+            egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .corner_radius(3)
+                .inner_margin(egui::Margin::symmetric(4, 1))
+                .show(ui, |ui| ui.label(egui::RichText::new(badge).small().monospace().color(MUTED)))
+                .response.on_hover_text(tr(ui, "Recorded snapshots and their total size"));
             if !detail.summary.dota_match_id.starts_with("local:") {
                 title.on_hover_text(localized_format!(
                     ui,

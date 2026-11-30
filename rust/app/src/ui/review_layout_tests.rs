@@ -65,6 +65,7 @@ pub(super) fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::Te
         ai_requests: vec![job],
         matches: vec![summary.clone()],
         selected: Some(MatchDetail {
+            snapshot_bytes: Some(12_300_000),
             summary,
             replay: Default::default(),
             latest: raw,
@@ -271,8 +272,10 @@ fn live_chat_grows_over_the_shop_with_visible_margins_and_an_anchored_composer()
             );
             draw(app, time + 0.01, vec![button(pos, false)]);
         };
-        press(&mut app, composer.center(), 1.);
-        let mid = draw(&mut app, 1.11, vec![]);
+        press(&mut app, piece(&base, "Assistant").center(), 1.);
+        let mid = draw(&mut app, 1.11, vec![egui::Event::Text("live draft".into())]);
+        assert_eq!(app.question, "live draft");
+        app.question.clear();
         let open = draw(&mut app, 1.211, vec![]);
         let expanded = piece(&open, "Assistant").top();
         assert!(
@@ -529,6 +532,27 @@ fn developer_badge_and_note_popup_preserve_overlay_geometry_and_cancel_the_mark(
         let cancel=visible(&popup.labels,"Cancel note",size).rect.center();
         for pressed in [true,false] { overlay_layout(&ctx,&mut app,size,vec![egui::Event::PointerMoved(cancel),egui::Event::PointerButton{pos:cancel,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]); }
         assert!(commands.try_iter().any(|cmd|matches!(cmd,ClientCommand::DeleteDevNote(id) if id==pending.0)));
+        // A second click on the open badge must finish the same mark, not create a duplicate.
+        let click = |app: &mut BuddyApp| {
+            for pressed in [true, false] {
+                overlay_layout(&ctx, app, size, vec![egui::Event::PointerMoved(beta),
+                    egui::Event::PointerButton { pos: beta, button: egui::PointerButton::Primary,
+                        pressed, modifiers: Default::default() }]);
+            }
+        };
+        overlay_layout(&ctx, &mut app, size, vec![]);
+        click(&mut app);
+        overlay_layout(&ctx, &mut app, size, vec![]);
+        overlay_layout(&ctx, &mut app, size, vec![egui::Event::Text("ward".into())]);
+        click(&mut app);
+        let updates: Vec<_> = commands.try_iter().collect();
+        let id = updates.iter().find_map(|cmd| match cmd {
+            ClientCommand::SaveDevNote { id, comment, .. } if comment.is_empty() => Some(id),
+            _ => None,
+        }).unwrap();
+        assert!(updates.iter().any(|cmd| matches!(cmd, ClientCommand::SaveDevNote { id: saved, comment, .. } if saved == id && comment == "ward")));
+        assert!(updates.iter().any(|cmd| matches!(cmd, ClientCommand::FinishDevNote(saved) if saved == id)));
+        assert_eq!(updates.iter().filter(|cmd| matches!(cmd, ClientCommand::SaveDevNote { comment, .. } if comment.is_empty())).count(), 1, "{updates:?}");
     }
 }
 
@@ -630,6 +654,62 @@ fn overlay_gesture(
         vec![button_event(to, false)],
     ]
     .map(|events| overlay_frame(ctx, app, events).1)
+}
+
+#[test]
+fn hud_last_players_mana_clears_the_purchase_heading() {
+    use crate::team_state::{TeamFrame, TeamMember};
+    let (mut app, _commands, _dir) = archived_app();
+    let size = egui::vec2(900., 800.);
+    for compact in [true, false] {
+        app.prefs.compact = compact;
+        for scale in [100, 150, 250] {
+            app.prefs.scale_percent = [scale, scale];
+            let ctx = egui::Context::default();
+            for players in [3, 5] {
+                let s = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+                s.live_match_id = Some(MATCH);
+                s.live = Some(s.selected.as_ref().unwrap().latest.clone());
+                s.teammates = (1..players).map(|i| TeamMember {
+                    endpoint_id: i.to_string(), nickname: format!("P{i}"), stale:false, proximity_trend:None,
+                    frame: TeamFrame::from_gsi(&json!({"map":{"matchid":"123","clock_time":760},
+                        "player":{"steamid":i+10,"team_name":"radiant"},
+                        "hero":{"name":"npc_dota_hero_lion","mana":210+i,"max_mana":500}})).unwrap()
+                }).collect();
+                let hud = overlay_layout(&ctx, &mut app, size, vec![]);
+                let mana = visible(&hud.labels, &(210+players-1).to_string(), size);
+                let heading = visible(&hud.labels, "Balance", size);
+                assert!(mana.clip.expand(0.5).contains_rect(mana.rect));
+                assert!(mana.rect.bottom() < heading.rect.top());
+            }
+        }
+    }
+}
+
+#[test]
+fn idle_hud_lists_self_first_and_excludes_offline_contacts_from_names_and_count() {
+    use crate::model::PartyPeer;
+    let (mut app, _commands, _dir) = archived_app();
+    for compact in [true, false] {
+        app.prefs.compact = compact;
+        let s = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+        s.live = None;
+        s.party.endpoint_id = "self".into();
+        s.party.nickname = "Local".into();
+        s.party.invisible = true;
+        s.party.contacts = [("Other",true), ("Hidden",false)].map(|(name, online)| PartyPeer {
+            endpoint_id:name.into(), nickname:name.into(), online,..Default::default()
+        }).into();
+        let size = egui::vec2(480.,400.);
+        let hud = overlay_layout(&egui::Context::default(), &mut app, size, vec![]);
+        let me = visible(&hud.labels,"Local · You",size).rect;
+        let peer = visible(&hud.labels,"Other",size).rect;
+        let heading = visible(&hud.labels,"Online contacts · 1",size).rect;
+        assert!(heading.bottom() <= me.top() && me.bottom() < peer.top());
+        assert!((me.left() - peer.left()).abs() < 1.);
+        assert!((peer.center().y - me.center().y - 24.).abs() < 1.);
+        assert!(!hud.labels.iter().any(|l| l.text.contains("Hidden")));
+    }
 }
 
 #[test]
@@ -764,6 +844,60 @@ fn compact_network_footer_accepts_contacts_and_hides_invisible_match_members() {
     frame(&ctx,&mut app,size,vec![]);let footer=frame(&ctx,&mut app,size,vec![]);
     visible(&footer,"1/2",size);
     assert!(!footer.iter().any(|l|l.text.contains("HiddenPlayer")||l.text=="2/5"||l.text=="Leave party"));
+}
+
+#[test]
+fn contact_rows_remove_the_selected_online_or_offline_id() {
+    use crate::model::{PartyCommand, PartyPeer};
+    let (mut app, commands, _directory) = archived_app();
+    let size = egui::vec2(640., 480.);
+    let ctx = egui::Context::default();
+    let party = &mut std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).party;
+    for (id, online) in [("Nova", true), ("Atlas", false)] {
+        party.contacts.push(PartyPeer {
+            endpoint_id: id.into(),
+            nickname: id.into(),
+            online,
+            ..Default::default()
+        });
+    }
+    frame(&ctx, &mut app, size, vec![]);
+    let page = frame(&ctx, &mut app, size, vec![]);
+    let contacts = format!("{}  Contacts", crate::phosphor::glyph("users"));
+    click(
+        &ctx,
+        &mut app,
+        size,
+        visible(&page, &contacts, size).rect.center(),
+    );
+    let delete = format!("{}  Delete", crate::phosphor::glyph("minus"));
+    for id in ["Nova", "Atlas"] {
+        frame(&ctx, &mut app, size, vec![]);
+        let popup = frame(&ctx, &mut app, size, vec![]);
+        let name = visible(&popup, id, size).rect;
+        let action = popup
+            .iter()
+            .filter(|l| l.text == delete && l.clip.contains_rect(l.rect))
+            .min_by(|a, b| {
+                (a.rect.center().y - name.center().y)
+                    .abs()
+                    .total_cmp(&(b.rect.center().y - name.center().y).abs())
+            })
+            .unwrap();
+        click(&ctx, &mut app, size, action.rect.center());
+        assert!(
+            matches!(commands.try_recv(), Ok(ClientCommand::Party(PartyCommand::ForgetContact(peer))) if peer == id)
+        );
+        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
+            .party
+            .contacts
+            .retain(|p| p.endpoint_id != id);
+        assert!(
+            !frame(&ctx, &mut app, size, vec![])
+                .iter()
+                .any(|l| l.text == id)
+        );
+    }
 }
 
 #[test]
@@ -1194,6 +1328,10 @@ fn archive_snapshot_stays_above_scrollable_chat_and_sends_at_selected_time() {
         // Scroll areas and text edit resolve their geometry over successive passes.
         frame(&ctx, &mut app, size, vec![]);
         let labels = frame(&ctx, &mut app, size, vec![]);
+        let badge = visible(&labels, "805 · 12.3 MB", size);
+        let title = visible(&labels, &format!("Match #{MATCH}"), size);
+        assert!(badge.rect.left() >= title.rect.right());
+        assert!((badge.rect.center().y - title.rect.center().y).abs() < 3.);
         let chat = visible(&labels, "Assistant", size);
         for name in [
             "HP", "MP", "3/0/2", "796", "382", "A1 · 2", "A8 · 2", "1", "6", "N", "XPM 667",
@@ -1260,10 +1398,18 @@ fn archive_discussion_keeps_the_rail_sidebar_and_composer_anchored() {
         let before = draw(&mut app, 0.1, vec![]);
         let rect = |labels: &[Label], name| visible(labels, name, size).rect;
         let composer = rect(&before, "Ask about this match…");
-        let detail_left = rect(&before, "Match #15").left();
+        let detail_left = if size.x < 760. {
+            rect(&before, "‹  Saved matches").left()
+        } else {
+            rect(&before, "Match #15").left()
+        };
         let gutter = (composer.left() - detail_left) / (size.x - detail_left);
         assert!((0.05..0.10).contains(&gutter));
-        let pos = composer.center();
+        let answer = before
+            .iter()
+            .find(|label| label.text.contains("Observation from the recording."))
+            .unwrap();
+        let pos = answer.rect.intersect(answer.clip).center();
         for (time, pressed) in [(1., true), (1.01, false)] {
             draw(
                 &mut app,
@@ -1279,7 +1425,13 @@ fn archive_discussion_keeps_the_rail_sidebar_and_composer_anchored() {
                 ],
             );
         }
-        let mid = draw(&mut app, 1.1, vec![]);
+        let mid = draw(
+            &mut app,
+            1.1,
+            vec![egui::Event::Text("archive draft".into())],
+        );
+        assert_eq!(app.question, "archive draft");
+        app.question.clear();
         let open = draw(&mut app, 1.3, vec![]);
         assert!(rect(&open, "Assistant").top() < rect(&mid, "Assistant").top());
         assert!(rect(&mid, "Assistant").top() < rect(&before, "Assistant").top());
@@ -1289,6 +1441,12 @@ fn archive_discussion_keeps_the_rail_sidebar_and_composer_anchored() {
         for label in ["HP", "MP", "3/0/2", "A8 · 2", "N"] {
             assert!(rect(&open, label).bottom() <= rect(&open, "Assistant").top());
         }
+        let hero_name = open
+            .iter()
+            .find(|label| label.text == "Sniper" && label.rect.left() >= detail_left)
+            .unwrap();
+        assert!(rect(&open, "MP").bottom() - hero_name.rect.top() < 50.);
+        assert!(rect(&open, "3/0/2").center().x > rect(&open, "HP").right());
         if size.x > 1000. {
             assert_eq!(rect(&before, "Victory"), rect(&open, "Victory"));
         }

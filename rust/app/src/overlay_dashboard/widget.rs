@@ -26,15 +26,13 @@ pub(crate) fn show(
         .live
         .as_ref()
         .filter(|_| snapshot.live_match_id.is_some());
-    let origin = ui.next_widget_position();
     if let Some(raw) = raw {
         group::show_live(ui, snapshot, raw, icons, knowledge, compact);
     }
-    // The chevron straddles the section divider under the portrait column.
-    let seam = ui.next_widget_position();
-    let y = seam.y.max(origin.y + 4.);
-    let toggle = Rect::from_center_size(egui::pos2(seam.x + 9., y), egui::vec2(16., 8.));
-    ui.add_space(toggle.bottom() - seam.y);
+    // Reserve the entire divider, including its heading, below the last player.
+    let (divider, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 12.), Sense::hover());
+    let y = divider.center().y;
+    let toggle = Rect::from_center_size(egui::pos2(divider.left() + 9., y), egui::vec2(16., 8.));
     ui.painter().hline(
         (toggle.right() + 1.)..=ui.max_rect().right(),
         y,
@@ -754,7 +752,7 @@ mod collapse_tests {
             };
             let open = frame(vec![]);
             assert!(
-                (open.0.center().y - open.2.y - 24.).abs() < 3.,
+                (open.0.center().y - open.2.y - 33.).abs() < 3.,
                 "The toggle should sit immediately below the hero"
             );
             let press = |at, pressed| egui::Event::PointerButton {

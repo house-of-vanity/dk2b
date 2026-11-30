@@ -221,6 +221,7 @@ Faster farm	ファーム加速
 Fight readiness	戦闘準備
 For two valid choices, sound like this: ‘[item] to [specific play], or [alternative] if [different threat].’	選択肢が二つある場合：「[具体的な行動]には[アイテム]、[別の脅威]には[代替アイテム]」のように説明してください。
 Forget contact	連絡先を削除
+Remove from my contact list on this device	この端末の自分の連絡先から削除
 from_seconds required	from_secondsを指定してください
 g	G
 Game clock	ゲーム時刻
@@ -4405,3 +4406,10 @@ Distance: {0} units	距離: {0} ユニット
 {0} units · moving away	{0} ユニット · 離れています
 Expand chat	チャットを広げる
 Collapse chat	チャットを折りたたむ
+Close	閉じる
+Clear slot	枠をクリア
+Choose a hero	ヒーローを選択
+Confirmed by Dota	Dota で確認済み
+Death after buyback	バイバック後に死亡
+{0} · {1} MB	{0} · {1} MB
+Recorded snapshots and their total size	記録されたスナップショット数と合計サイズ
