@@ -121,7 +121,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pacman -S --noconfirm --needed python
+          pacman -S --noconfirm --needed python vulkan-icd-loader vulkan-swrast xorg-server-xvfb xorg-xauth
           python scripts/release.py prepare "$RELEASE_TAG"
           mkdir -p /tmp/arch-build/source
           tar --exclude=.git --exclude=target -cf - . | tar -xf - -C /tmp/arch-build/source
@@ -143,6 +143,9 @@ jobs:
           appstreamcli validate --no-net /usr/share/metainfo/cy.hexor.dk2b.metainfo.xml
           test -s /usr/share/icons/hicolor/scalable/apps/cy.hexor.dk2b.svg
           test -s /usr/share/icons/hicolor/256x256/apps/cy.hexor.dk2b.png
+          cd /tmp/arch-build/source
+          runuser -u builder -- cargo build --release --locked -p dk2b-vulkan-layer --example dk2b-vulkan-probe
+          runuser -u builder -- xvfb-run -a python scripts/vulkan-smoke-linux.py target/release/examples/dk2b-vulkan-probe /usr/lib/dk2b/libdk2b_vulkan_layer.so
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-arch

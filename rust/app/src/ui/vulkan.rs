@@ -15,6 +15,8 @@ pub(super) struct State {
     connected: bool,
     focused: bool,
     restoring: bool,
+    hud_pixels: egui::Vec2,
+    pub(super) native_mapped: bool,
 }
 impl State {
     pub fn new(config: crate::config::Config) -> Self {
@@ -32,6 +34,8 @@ impl State {
             focused: false,
             last_shortcut: Instant::now() - Duration::from_secs(1),
             restoring: false,
+            hud_pixels: egui::Vec2::ZERO,
+            native_mapped: false,
         }
     }
     pub fn restore(mut self, mode: Mode, live: bool) -> Self {
@@ -56,6 +60,50 @@ impl State {
         } else {
             "Waiting for Dota Vulkan · restart Dota"
         }
+    }
+
+    pub(super) fn surface_mapping(&self, game: egui::Rect) -> Option<SurfaceMapping> {
+        SurfaceMapping::new(game, self.bridge.as_ref()?.extent()?)
+    }
+}
+
+/// X11 desktop points and Vulkan presentation pixels can have different origins and scales.
+#[derive(Clone, Copy)]
+pub(super) struct SurfaceMapping {
+    game: egui::Rect,
+    points_per_pixel: egui::Vec2,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_round_trips_between_game_pixels_and_desktop_points() {
+        let game = egui::Rect::from_min_size(egui::pos2(-1440., 80.), egui::vec2(1440., 900.));
+        let surface = SurfaceMapping::new(game, [1920, 1080]).unwrap();
+        let desktop = surface.desktop([480., 540.]);
+        assert_eq!(desktop, egui::pos2(-1080., 530.));
+        assert_eq!(surface.pixels(desktop), [480., 540.]);
+        assert!(SurfaceMapping::new(game, [0, 0]).is_none());
+    }
+}
+
+impl SurfaceMapping {
+    fn new(game: egui::Rect, extent: [u32; 2]) -> Option<Self> {
+        if !game.is_finite() || !game.is_positive() || extent.contains(&0) {
+            return None;
+        }
+        let pixels = egui::vec2(extent[0] as f32, extent[1] as f32);
+        Some(Self { game, points_per_pixel: game.size() / pixels })
+    }
+
+    pub(super) fn desktop(self, pixels: [f32; 2]) -> egui::Pos2 {
+        self.game.min + egui::Vec2::from(pixels) * self.points_per_pixel
+    }
+
+    pub(super) fn pixels(self, desktop: egui::Pos2) -> [f32; 2] {
+        ((desktop - self.game.min) / self.points_per_pixel).into()
     }
 }
 impl BuddyApp {
@@ -202,7 +250,7 @@ impl BuddyApp {
         origin.x = origin.x.clamp(0., (extent.x - width).max(0.));
         origin.y = origin
             .y
-            .clamp(0., (extent.y - self.overlay_size.y.min(extent.y)).max(0.));
+            .clamp(0., (extent.y - self.vulkan.hud_pixels.y.min(extent.y)).max(0.));
         let mut events = incoming.events;
         let pointer = events.iter().rev().find_map(|e| match e {
             egui::Event::PointerMoved(p) | egui::Event::PointerButton { pos: p, .. } => Some(*p),
@@ -227,7 +275,7 @@ impl BuddyApp {
         let anchor = ctx.data(|d| d.get_temp::<egui::Pos2>(drag_id));
         if let (Some(anchor), Some(pointer)) = (anchor, pointer) {
             origin = (pointer.to_vec2() - anchor.to_vec2() * scale)
-                .clamp(egui::Vec2::ZERO, (extent - self.overlay_size).max(egui::Vec2::ZERO));
+                .clamp(egui::Vec2::ZERO, (extent - self.vulkan.hud_pixels).max(egui::Vec2::ZERO));
         }
         let mut modifiers = egui::Modifiers::default();
         if !self.interactive {
@@ -275,17 +323,17 @@ impl BuddyApp {
             }
         });
         std::mem::swap(&mut self.icons, self.vulkan.icons.as_mut().unwrap());
-        self.overlay_size = (panel_size * scale).min(extent);
+        self.vulkan.hud_pixels = (panel_size * scale).min(extent);
         self.prefs.vulkan_position = [
             origin.x.clamp(0., (extent.x - width).max(0.)),
-            origin.y.clamp(0., (extent.y - self.overlay_size.y).max(0.)),
+            origin.y.clamp(0., (extent.y - self.vulkan.hud_pixels.y).max(0.)),
         ];
         if let Some(bridge) = &mut self.vulkan.bridge {
             bridge.publish(
                 &ctx,
                 output,
                 self.prefs.vulkan_position,
-                [self.overlay_size.x, self.overlay_size.y],
+                self.vulkan.hud_pixels.into(),
                 self.prefs.opacity,
                 self.interactive,
             );

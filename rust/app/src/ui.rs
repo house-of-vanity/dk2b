@@ -1386,13 +1386,18 @@ impl eframe::App for BuddyApp {
         }
         let vulkan_mode=self.prefs.mode==crate::vulkan_overlay::Mode::Vulkan && !self.visual_proof && !self.test_preview;
         let native_controls=vulkan_mode && cfg!(target_os="linux") && self.interactive;
-        self.paint_vulkan_overlay(ctx,vulkan_mode && !native_controls);
         let enabled=self.overlay && !self.quitting && (!vulkan_mode || native_controls);
         let show_overlay = if self.visual_proof || self.test_preview {
             enabled
         } else {
             self.game_focus.show_overlay(ctx, enabled)
         };
+        // The X11 focus monitor and the native viewport both start asynchronously.
+        // Keep the game-side HUD on screen until the controls have a visible window.
+        if !native_controls || !show_overlay {
+            self.vulkan.native_mapped = false;
+        }
+        self.paint_vulkan_overlay(ctx, vulkan_mode && !self.vulkan.native_mapped);
         if show_overlay {
             let mut builder = egui::ViewportBuilder::default()
                 .with_title(crate::game_focus::OVERLAY_TITLE)
@@ -1423,8 +1428,11 @@ impl eframe::App for BuddyApp {
                 builder = builder
                     .with_position(self.prefs.position)
                     .with_inner_size(self.overlay_size);
-                if native_controls && let Some(game)=crate::game_focus::game_rect(ctx) {
-                    builder=builder.with_position(game.min+egui::vec2(self.prefs.vulkan_position[0],self.prefs.vulkan_position[1])/ctx.pixels_per_point());
+                if native_controls
+                    && let Some(surface) = crate::game_focus::game_rect(ctx)
+                        .and_then(|game| self.vulkan.surface_mapping(game))
+                {
+                    builder = builder.with_position(surface.desktop(self.prefs.vulkan_position));
                 }
                 self.overlay_viewport = Some(viewport);
             }
@@ -1483,11 +1491,17 @@ impl eframe::App for BuddyApp {
                 }
                 self.chat_text.show_active_card(ctx, &mut self.icons);
                 self.toasts.show(ctx);
+                self.vulkan.native_mapped = native_controls && ctx.input(|i| {
+                    let view = i.viewport();
+                    view.minimized != Some(true) && view.outer_rect.is_some_and(|r| r.is_positive())
+                });
                 if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
                     if native_controls {
-                        if let Some(game)=crate::game_focus::game_rect(ctx) {
-                            let position=(rect.min-game.min)*(ctx.pixels_per_point()/self.prefs.scale());
-                            self.prefs.vulkan_position=[position.x,position.y];
+                        if self.vulkan.native_mapped
+                            && let Some(surface) = crate::game_focus::game_rect(ctx)
+                                .and_then(|game| self.vulkan.surface_mapping(game))
+                        {
+                            self.prefs.vulkan_position = surface.pixels(rect.min);
                         }
                     } else {self.prefs.position=[rect.min.x,rect.min.y];}
                 }

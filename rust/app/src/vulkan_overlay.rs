@@ -199,6 +199,9 @@ impl Bridge {
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
         })
     }
+    pub fn extent(&self) -> Option<[u32; 2]> {
+        self.incoming.lock().ok().map(|input| input.extent)
+    }
     pub fn hide(&self) {
         if let Ok(mut frame) = self.frame.lock() {
             if frame.visible {
@@ -330,6 +333,17 @@ mod tests {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn publish_file(target: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    if std::fs::read(target).ok().as_deref() != Some(bytes) {
+        let mut file = tempfile::NamedTempFile::new_in(target.parent().context("No layer directory")?)?;
+        file.write_all(bytes)?;
+        file.persist(target)?;
+    }
+    Ok(())
+}
+
 pub fn register(enabled: bool) -> Result<()> {
     if !Mode::supported() {
         return if enabled {
@@ -366,12 +380,24 @@ pub fn register(enabled: bool) -> Result<()> {
                 adjacent.display()
             );
         }
+        // Native Steam can mount a different /usr inside its game runtime.
+        // Publish the layer beside our user-owned endpoint. Atomic replacement
+        // also lets a running Dota finish using the previous shared object.
+        #[cfg(target_os = "linux")]
+        let adjacent = {
+            let target = directory.join(library_name);
+            publish_file(&target, &std::fs::read(adjacent)?)?;
+            target
+        };
         let json = serde_json::json!({ "file_format_version": "1.2.0", "layer": {
             "name": wire::LAYER_NAME, "type": "GLOBAL", "library_path": adjacent.canonicalize()?.to_string_lossy(),
             "api_version": "1.3.0", "implementation_version": "1", "description": "dk2b Dota 2 HUD",
             "disable_environment": { "DK2B_DISABLE_VULKAN": "1" }
         }});
+        #[cfg(not(target_os = "linux"))]
         std::fs::write(&manifest, serde_json::to_vec_pretty(&json)?)?;
+        #[cfg(target_os = "linux")]
+        publish_file(&manifest, &serde_json::to_vec_pretty(&json)?)?;
     }
     #[cfg(windows)]
     {
@@ -410,7 +436,7 @@ pub fn register(enabled: bool) -> Result<()> {
             .join("vulkan/implicit_layer.d/dk2b-overlay.json");
         if enabled {
             std::fs::create_dir_all(target.parent().unwrap())?;
-            std::fs::copy(&manifest, &target)?;
+            publish_file(&target, &std::fs::read(&manifest)?)?;
         } else if target.exists() {
             std::fs::remove_file(target)?;
         }

@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b"
-version = "0.1.0-rc10"
+version = "0.1.0-rc11"
 dependencies = [
  "anyhow",
  "axum",
@@ -1266,6 +1266,7 @@ dependencies = [
  "libloading 0.8.9",
  "serde_json",
  "windows-sys 0.61.2",
+ "x11-dl",
 ]
 
 [[package]]

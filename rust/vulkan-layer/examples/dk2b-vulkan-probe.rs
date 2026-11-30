@@ -1,19 +1,19 @@
 //! Real-loader/real-GPU test, isolated from Steam and Dota. Run scripts/vulkan-smoke.ps1.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() {
-    eprintln!("This probe currently uses a Win32 test surface.");
+    eprintln!("This probe requires Windows or Linux/X11.");
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn main() {
     unsafe {
-        windows::run();
+        probe::run();
     }
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "probe/hud.rs"]
 mod hud;
-#[cfg(windows)]
-mod windows {
+#[cfg(any(windows, target_os = "linux"))]
+mod probe {
     #![allow(unsafe_op_in_unsafe_fn)]
     use ash::vk;
     use dk2b_overlay_wire as wire;
@@ -24,8 +24,10 @@ mod windows {
         },
         time::Duration,
     };
+    #[cfg(windows)]
     use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
 
+    #[cfg(windows)]
     unsafe extern "system" fn window_proc(
         hwnd: windows_sys::Win32::Foundation::HWND,
         msg: u32,
@@ -51,9 +53,14 @@ mod windows {
 
     pub unsafe fn run() {
         let manual = std::env::args().any(|a| a == "--interactive");
+        #[cfg(target_os = "linux")]
+        assert!(
+            !manual,
+            "Interactive controls on Linux use the dk2b desktop client"
+        );
         assert!(
             std::env::var_os("DK2B_VULKAN_ENDPOINT").is_some(),
-            "Start with scripts/vulkan-smoke.ps1"
+            "Start with the vulkan-smoke script for your platform"
         );
         let endpoint_path = wire::endpoint_path().expect("test endpoint path");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -134,43 +141,61 @@ mod windows {
                 }
             }
         });
-        let module = GetModuleHandleW(std::ptr::null());
-        let name: Vec<u16> = if manual {
-            "Vulkan HUD test   |   Alt+D: HUD   Alt+I: drag\0"
-        } else {
-            "dk2b Vulkan probe\0"
-        }
-        .encode_utf16()
-        .collect();
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(window_proc),
-            hInstance: module,
-            lpszClassName: name.as_ptr(),
-            ..Default::default()
+        #[cfg(windows)]
+        let (module, window) = {
+            let module = GetModuleHandleW(std::ptr::null());
+            let name: Vec<u16> = if manual {
+                "Vulkan HUD test   |   Alt+D: HUD   Alt+I: drag\0"
+            } else {
+                "dk2b Vulkan probe\0"
+            }
+            .encode_utf16()
+            .collect();
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(window_proc),
+                hInstance: module,
+                lpszClassName: name.as_ptr(),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&class), 0);
+            let window = CreateWindowExW(
+                0,
+                name.as_ptr(),
+                name.as_ptr(),
+                WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                50,
+                50,
+                if manual { 800 } else { 380 },
+                if manual { 520 } else { 300 },
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                module,
+                std::ptr::null(),
+            );
+            assert!(!window.is_null());
+            (module, window)
         };
-        assert_ne!(RegisterClassW(&class), 0);
-        let window = CreateWindowExW(
-            0,
-            name.as_ptr(),
-            name.as_ptr(),
-            WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-            50,
-            50,
-            if manual { 800 } else { 380 },
-            if manual { 520 } else { 300 },
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            module,
-            std::ptr::null(),
-        );
-        assert!(!window.is_null());
+        #[cfg(target_os = "linux")]
+        let (x11, display, window) = {
+            let x = x11_dl::xlib::Xlib::open().unwrap();
+            let display = (x.XOpenDisplay)(std::ptr::null());
+            assert!(!display.is_null(), "X11 display required (or use xvfb-run)");
+            let root = (x.XDefaultRootWindow)(display);
+            let window = (x.XCreateSimpleWindow)(display, root, 0, 0, 380, 300, 0, 0, 0);
+            (x.XMapWindow)(display, window);
+            (x.XSync)(display, 0);
+            (x, display, window)
+        };
         let entry = ash::Entry::load().unwrap();
         let app = vk::ApplicationInfo::default()
             .application_name(c"dk2b-vulkan-probe")
             .api_version(vk::API_VERSION_1_1);
         let extensions = [
             ash::khr::surface::NAME.as_ptr(),
+            #[cfg(windows)]
             ash::khr::win32_surface::NAME.as_ptr(),
+            #[cfg(target_os = "linux")]
+            ash::khr::xlib_surface::NAME.as_ptr(),
         ];
         let instance = entry
             .create_instance(
@@ -181,11 +206,21 @@ mod windows {
             )
             .unwrap();
         let surface_api = ash::khr::surface::Instance::new(&entry, &instance);
+        #[cfg(windows)]
         let surface = ash::khr::win32_surface::Instance::new(&entry, &instance)
             .create_win32_surface(
                 &vk::Win32SurfaceCreateInfoKHR::default()
                     .hinstance(module as isize)
                     .hwnd(window as isize),
+                None,
+            )
+            .unwrap();
+        #[cfg(target_os = "linux")]
+        let surface = ash::khr::xlib_surface::Instance::new(&entry, &instance)
+            .create_xlib_surface(
+                &vk::XlibSurfaceCreateInfoKHR::default()
+                    .dpy(display.cast())
+                    .window(window),
                 None,
             )
             .unwrap();
@@ -319,36 +354,46 @@ mod windows {
                 )
                 .unwrap();
             device.bind_buffer_memory(buffer, memory, 0).unwrap();
+            #[cfg(windows)]
             let mut held = [false; 2];
-            'frames: for tick in 0u64.. {
-                let mut message = MSG::default();
-                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                    if message.message == WM_QUIT {
-                        break 'frames;
-                    }
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                }
-                if manual {
-                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-                        GetAsyncKeyState, VK_MENU,
-                    };
-                    let alt =
-                        GetForegroundWindow() == window && GetAsyncKeyState(VK_MENU as i32) < 0;
-                    for (i, key) in [b'D', b'I'].into_iter().enumerate() {
-                        let down = alt && GetAsyncKeyState(i32::from(key)) < 0;
-                        if down && !held[i] {
-                            if i == 0 {
-                                visible.fetch_xor(true, Ordering::SeqCst);
-                                green.store(false, Ordering::SeqCst);
-                            } else {
-                                visible.store(true, Ordering::SeqCst);
-                                green.fetch_xor(true, Ordering::SeqCst);
-                            }
+            for tick in 0u64.. {
+                #[cfg(windows)]
+                {
+                    let mut message = MSG::default();
+                    let mut quit = false;
+                    while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        if message.message == WM_QUIT {
+                            quit = true;
+                            break;
                         }
-                        held[i] = down;
+                        TranslateMessage(&message);
+                        DispatchMessageW(&message);
                     }
-                } else {
+                    if quit {
+                        break;
+                    }
+                    if manual {
+                        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                            GetAsyncKeyState, VK_MENU,
+                        };
+                        let alt =
+                            GetForegroundWindow() == window && GetAsyncKeyState(VK_MENU as i32) < 0;
+                        for (i, key) in [b'D', b'I'].into_iter().enumerate() {
+                            let down = alt && GetAsyncKeyState(i32::from(key)) < 0;
+                            if down && !held[i] {
+                                if i == 0 {
+                                    visible.fetch_xor(true, Ordering::SeqCst);
+                                    green.store(false, Ordering::SeqCst);
+                                } else {
+                                    visible.store(true, Ordering::SeqCst);
+                                    green.fetch_xor(true, Ordering::SeqCst);
+                                }
+                            }
+                            held[i] = down;
+                        }
+                    }
+                }
+                if !manual {
                     if tick == 90 {
                         break;
                     }
@@ -509,7 +554,8 @@ mod windows {
                         );
                         green_seen = true;
                     }
-                    if tick > 80 && hud[2] < 5 && hud[0] > 240 {
+                    let moved = pixel(140, 50);
+                    if tick > 80 && hud[2] < 5 && hud[0] > 240 && moved[1] < 5 && moved[0] > 240 {
                         final_blue_seen = true;
                     }
                     device.unmap_memory(memory);
@@ -549,7 +595,13 @@ mod windows {
         device.destroy_device(None);
         surface_api.destroy_surface(surface, None);
         instance.destroy_instance(None);
+        #[cfg(windows)]
         DestroyWindow(window);
+        #[cfg(target_os = "linux")]
+        {
+            (x11.XDestroyWindow)(display, window);
+            (x11.XCloseDisplay)(display);
+        }
         let _ = std::fs::remove_file(endpoint_path);
         println!(
             "PASS: loader dispatch, original pixels, alpha blending, enable/disable, swapchain recreation"

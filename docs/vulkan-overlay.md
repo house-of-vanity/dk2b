@@ -18,7 +18,8 @@ games' settings are preserved. A backup of `localconfig.vdf` is written before e
 Steam must be closed if its launch options need changing, because Steam caches that
 file. The adjacent copy button provides the required flags for manual setup.
 
-Restart Dota after first enabling the layer. On Windows, saving the Vulkan setup also checks the game's
+Restart Dota after first enabling the layer and after updating dk2b. A running game keeps its loaded
+layer until the process exits, including when switching to another demo hero. On Windows, saving the Vulkan setup also checks the game's
 installed Steam depots. If Vulkan Support is missing, dk2b asks Steam to install it.
 If Steam shows a confirmation, accept it and wait for the download before starting Dota.
 You can also enable **Dota 2 – Vulkan Support** under **Dota 2 → Properties → DLC**.
@@ -33,10 +34,11 @@ the game's window message handler. A muted rose border marks the interactive HUD
 Clicks and scrolling outside the panel and its open controls go to Dota immediately.
 A drag stays with the window where the mouse button was pressed until release.
 Clicking the game returns keyboard focus while leaving the HUD draggable.
-On Linux, the passive HUD is Vulkan-integrated; `Alt+I` uses the existing
-native interactive window at the HUD's location, avoiding an untested SDL input hook.
-Linux graphics code is shared with Windows and cross-checked for compilation; Linux
-desktop/input behavior still needs testing on an actual Linux machine. macOS exposes
+On Linux the HUD stays in the Vulkan frame while dk2b waits for the X11/XWayland controls
+to open. `Alt+I` opens a draggable native panel at the corresponding position on the
+game window. Moving it updates the position used by Vulkan. Pure Wayland compositors
+can restrict both global shortcuts and native panel positioning. Use an X11 session
+for the interactive controls. macOS exposes
 only the existing window renderer.
 
 The layer is registered per-user through the standard Vulkan loader locations. Its
@@ -83,7 +85,15 @@ readback, enable/disable, two swapchain lifetimes, and destruction. Run it outsi
 environments that prohibit loopback sockets. `DK2B_VULKAN_TRACE=1` enables layer diagnostics;
 `DK2B_VULKAN_ENDPOINT` overrides bridge discovery for isolated tests/custom deployments.
 
-On Linux build both packages with the same Cargo command. Native Steam is the supported
+For the Linux GPU check, build the release layer and its example and run on an X display:
+
+```sh
+cargo build --release --locked -p dk2b-vulkan-layer --lib --example dk2b-vulkan-probe
+python3 scripts/vulkan-smoke-linux.py target/release/examples/dk2b-vulkan-probe target/release/libdk2b_vulkan_layer.so
+```
+
+The Arch release workflow exercises the packaged library with Xvfb and Mesa software
+Vulkan. Native Steam is the supported
 initial target; Flatpak/container runtimes may require exposing the layer and endpoint
 paths inside their sandbox. HDR swapchains and non-graphics present queues currently
 leave the original frame untouched and report an unsupported-configuration error.
