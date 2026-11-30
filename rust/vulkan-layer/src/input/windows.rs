@@ -1,6 +1,9 @@
 #![allow(unsafe_op_in_unsafe_fn)]
-use egui::{Event, Modifiers, PointerButton, pos2};
-use std::sync::{Mutex, OnceLock};
+use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
+use std::{
+    collections::HashSet,
+    sync::{Mutex, OnceLock},
+};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::ScreenToClient,
@@ -16,6 +19,48 @@ struct Hook {
     active: bool,
     events: Vec<Event>,
     high: Option<u16>,
+    rects: Vec<Rect>,
+    scale: Vec2,
+    hud_buttons: u8,
+    game_buttons: u8,
+    hud_focus: bool,
+    wants_keyboard: bool,
+    hud_keys: HashSet<usize>,
+    relative_released: bool,
+}
+
+impl Hook {
+    fn over_hud(&self, pos: Pos2) -> bool {
+        self.active && self.rects.iter().any(|r| r.contains(pos))
+    }
+    fn owns_pointer(&self, pos: Pos2) -> bool {
+        self.hud_buttons != 0 || (self.game_buttons == 0 && self.over_hud(pos))
+    }
+    fn button(&mut self, pos: Pos2, button: PointerButton, down: bool) -> bool {
+        let bit = 1 << (button as u8);
+        if down {
+            let owned = self.owns_pointer(pos);
+            self.hud_focus = owned;
+            if owned {
+                self.hud_buttons |= bit;
+            } else {
+                self.game_buttons |= bit;
+            }
+            owned
+        } else {
+            let owned = self.hud_buttons & bit != 0;
+            self.hud_buttons &= !bit;
+            self.game_buttons &= !bit;
+            owned
+        }
+    }
+}
+
+unsafe fn client_cursor(hwnd: HWND) -> Pos2 {
+    let mut point = POINT::default();
+    GetCursorPos(&mut point);
+    ScreenToClient(hwnd, &mut point);
+    pos2(point.x as f32, point.y as f32)
 }
 fn hook() -> &'static Mutex<Hook> {
     static H: OnceLock<Mutex<Hook>> = OnceLock::new();
@@ -43,12 +88,17 @@ fn modifiers() -> Modifiers {
     }
 }
 impl Input {
-    pub fn poll(&mut self, active: bool) -> Vec<Event> {
+    pub fn poll(
+        &mut self,
+        frame: Option<&dk2b_overlay_wire::Frame>,
+        extent: [u32; 2],
+    ) -> Vec<Event> {
         unsafe {
             let hwnd = GetForegroundWindow();
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
-            let active = active && pid == std::process::id();
+            let frame = frame.filter(|f| f.visible && f.interactive && pid == std::process::id());
+            let active = frame.is_some();
             let mut h = hook().lock().unwrap_or_else(|e| e.into_inner());
             if active && h.window == 0 {
                 h.original = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, procedure as *const () as isize);
@@ -66,25 +116,79 @@ impl Input {
             }
             let active = active && h.window == hwnd as usize;
             h.active = active;
-            if h.window != 0 {
-                PostMessageW(h.window as HWND, relative_message(), usize::from(active), 0);
+            h.rects.clear();
+            h.wants_keyboard = frame.is_some_and(|f| f.wants_keyboard);
+            let cursor = client_cursor(hwnd);
+            if let Some(frame) = frame.filter(|_| active) {
+                let mut client = RECT::default();
+                if GetClientRect(hwnd, &mut client) != 0
+                    && client.right > 0
+                    && client.bottom > 0
+                    && extent.iter().all(|n| *n > 0)
+                {
+                    h.scale = vec2(
+                        extent[0] as f32 / client.right as f32,
+                        extent[1] as f32 / client.bottom as f32,
+                    );
+                    h.rects
+                        .push(Rect::from_min_size(frame.origin.into(), frame.size.into()));
+                    h.rects.extend_from_slice(&frame.popup_rects);
+                }
+            } else {
+                h.hud_focus = false;
+                h.hud_buttons = 0;
+                h.game_buttons = 0;
+                h.hud_keys.clear();
+                h.high = None;
+            }
+            let pos = (cursor.to_vec2() * h.scale).to_pos2();
+            // A release outside the client can go to another HWND. Finish that drag
+            // without taking Win32 capture away from the game.
+            if active
+                && (h.hud_buttons != 0 || h.game_buttons != 0)
+                && !Rect::from_min_size(Pos2::ZERO, vec2(extent[0] as f32, extent[1] as f32))
+                    .contains(pos)
+            {
+                for (button, vk) in [
+                    (PointerButton::Primary, VK_LBUTTON),
+                    (PointerButton::Secondary, VK_RBUTTON),
+                    (PointerButton::Middle, VK_MBUTTON),
+                    (PointerButton::Extra1, VK_XBUTTON1),
+                    (PointerButton::Extra2, VK_XBUTTON2),
+                ] {
+                    if GetAsyncKeyState(vk as i32) >= 0 && h.button(pos, button, false) {
+                        h.events.push(Event::PointerButton {
+                            pos,
+                            button,
+                            pressed: false,
+                            modifiers: modifiers(),
+                        });
+                    }
+                }
+            }
+            let over = active && h.owns_pointer(pos);
+            if h.relative_released != over && h.window != 0 {
+                PostMessageW(h.window as HWND, relative_message(), usize::from(over), 0);
+                h.relative_released = over;
             }
             let mut events = std::mem::take(&mut h.events);
-            if active {
-                let mut point = POINT::default();
-                GetCursorPos(&mut point);
-                ScreenToClient(hwnd, &mut point);
-                events.push(Event::PointerMoved(pos2(point.x as f32, point.y as f32)));
+            if over {
+                events.push(Event::PointerMoved(pos));
             } else {
                 events.push(Event::PointerGone);
             }
-            events.push(Event::WindowFocused(active));
+            events.push(Event::WindowFocused(h.hud_focus));
             events
         }
     }
     pub fn release(&mut self) {
         let window = if let Ok(mut h) = hook().lock() {
             h.active = false;
+            h.relative_released = false;
+            h.hud_buttons = 0;
+            h.game_buttons = 0;
+            h.hud_focus = false;
+            h.hud_keys.clear();
             h.events.clear();
             h.window
         } else {
@@ -132,27 +236,49 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
     let mut h = hook().lock().unwrap_or_else(|e| e.into_inner());
     let original: WNDPROC = std::mem::transmute(h.original);
     let active = h.active && h.window == hwnd as usize;
+    if !active && message != WM_NCDESTROY {
+        drop(h);
+        return CallWindowProcW(original, hwnd, message, w, l);
+    }
     let mods = modifiers();
-    let position = pos2((l as u16 as i16) as f32, ((l >> 16) as u16 as i16) as f32);
+    let mut point = POINT {
+        x: l as i16 as i32,
+        y: (l >> 16) as i16 as i32,
+    };
+    if matches!(message, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+        ScreenToClient(hwnd, &mut point);
+    }
+    let position = (vec2(point.x as f32, point.y as f32) * h.scale).to_pos2();
     let mut consumed = false;
     if active {
         let button = match message {
-            WM_LBUTTONDOWN | WM_LBUTTONUP => Some(PointerButton::Primary),
-            WM_RBUTTONDOWN | WM_RBUTTONUP => Some(PointerButton::Secondary),
-            WM_MBUTTONDOWN | WM_MBUTTONUP => Some(PointerButton::Middle),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => Some(PointerButton::Primary),
+            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => Some(PointerButton::Secondary),
+            WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_MBUTTONUP => Some(PointerButton::Middle),
+            WM_XBUTTONDOWN | WM_XBUTTONDBLCLK | WM_XBUTTONUP => Some(if w >> 16 == 1 {
+                PointerButton::Extra1
+            } else {
+                PointerButton::Extra2
+            }),
             _ => None,
         };
         if let Some(button) = button {
-            h.events.push(Event::PointerButton {
-                pos: position,
-                button,
-                pressed: matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN),
-                modifiers: mods,
-            });
-            consumed = true;
+            let pressed = !matches!(
+                message,
+                WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP
+            );
+            consumed = h.button(position, button, pressed);
+            if consumed {
+                h.events.push(Event::PointerButton {
+                    pos: position,
+                    button,
+                    pressed,
+                    modifiers: mods,
+                });
+            }
         } else {
             match message {
-                WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                WM_MOUSEWHEEL | WM_MOUSEHWHEEL if h.owns_pointer(position) => {
                     h.events.push(Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Line,
                         delta: if message == WM_MOUSEWHEEL {
@@ -165,7 +291,19 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                     consumed = true;
                 }
                 WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
-                    if let Some(key) = super::key(w as u32) {
+                    let pressed = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
+                    let repeat = l & (1 << 30) != 0;
+                    consumed = if !pressed {
+                        h.hud_keys.remove(&w)
+                    } else if repeat {
+                        h.hud_keys.contains(&w)
+                    } else if h.hud_focus && h.wants_keyboard && !mods.alt {
+                        h.hud_keys.insert(w);
+                        true
+                    } else {
+                        false
+                    };
+                    if consumed && let Some(key) = super::key(w as u32) {
                         h.events.push(Event::Key {
                             key,
                             physical_key: None,
@@ -175,9 +313,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                         });
                     }
                     // Keep system shortcuts (Alt+I/Alt+D/Alt+Tab) available.
-                    consumed = !mods.alt;
                 }
-                WM_CHAR => {
+                WM_CHAR if h.hud_focus && h.wants_keyboard && !mods.alt => {
                     let unit = w as u16;
                     if (0xD800..=0xDBFF).contains(&unit) {
                         h.high = Some(unit);
@@ -194,10 +331,41 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                     consumed = true;
                 }
                 WM_INPUT => {
-                    drop(h);
-                    return DefWindowProcW(hwnd, message, w, l);
+                    use windows_sys::Win32::UI::Input::{
+                        GetRawInputData, RAWINPUTHEADER, RID_HEADER, RIM_TYPEKEYBOARD,
+                        RIM_TYPEMOUSE,
+                    };
+                    let mut header = RAWINPUTHEADER::default();
+                    let len = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+                    let mut bytes = len;
+                    if GetRawInputData(
+                        l as _,
+                        RID_HEADER,
+                        (&raw mut header).cast(),
+                        &mut bytes,
+                        len,
+                    ) == len
+                    {
+                        let pointer = (client_cursor(hwnd).to_vec2() * h.scale).to_pos2();
+                        if (header.dwType == RIM_TYPEMOUSE && h.owns_pointer(pointer))
+                            || (header.dwType == RIM_TYPEKEYBOARD
+                                && h.hud_focus
+                                && h.wants_keyboard
+                                && !mods.alt)
+                        {
+                            drop(h);
+                            return DefWindowProcW(hwnd, message, w, l);
+                        }
+                    }
                 }
-                WM_MOUSEMOVE => consumed = true,
+                WM_MOUSEMOVE => consumed = h.owns_pointer(position),
+                WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED => {
+                    h.hud_focus = false;
+                    h.hud_buttons = 0;
+                    h.game_buttons = 0;
+                    h.hud_keys.clear();
+                    h.events.push(Event::WindowFocused(false));
+                }
                 _ => {}
             }
         }
@@ -211,8 +379,40 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
     }
     drop(h);
     if consumed {
-        0
+        isize::from(matches!(
+            message,
+            WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK
+        ))
     } else {
         CallWindowProcW(original, hwnd, message, w, l)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicks_belong_to_the_window_where_the_press_started() {
+        let inside = pos2(20., 20.);
+        let outside = pos2(200., 20.);
+        let mut h = Hook {
+            active: true,
+            rects: vec![Rect::from_min_size(Pos2::ZERO, vec2(100., 60.))],
+            ..Default::default()
+        };
+        assert!(h.button(inside, PointerButton::Primary, true));
+        assert!(h.owns_pointer(outside));
+        assert!(h.button(outside, PointerButton::Primary, false));
+        assert!(!h.owns_pointer(outside));
+        assert!(!h.button(outside, PointerButton::Secondary, true));
+        assert!(!h.hud_focus);
+        assert!(!h.owns_pointer(inside));
+        assert!(!h.button(inside, PointerButton::Secondary, false));
+        assert!(h.owns_pointer(inside));
+        assert!(h.button(inside, PointerButton::Primary, true));
+        assert!(h.button(inside, PointerButton::Primary, false));
+        h.active = false;
+        assert!(!h.owns_pointer(inside));
     }
 }

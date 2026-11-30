@@ -8,7 +8,7 @@ pub use windows::Input;
 pub struct Input;
 #[cfg(not(windows))]
 impl Input {
-    pub fn poll(&mut self, _: bool) -> Vec<egui::Event> {
+    pub fn poll(&mut self, _: Option<&dk2b_overlay_wire::Frame>, _: [u32; 2]) -> Vec<egui::Event> {
         vec![]
     }
     pub fn release(&mut self) {}

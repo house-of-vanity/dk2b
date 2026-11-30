@@ -3,7 +3,7 @@ use crate::vulkan_overlay::{Bridge, Mode};
 
 pub(super) struct State {
     pub mode_draft: Option<Mode>,
-    pub setup: Option<std::thread::JoinHandle<anyhow::Result<Mode>>>,
+    pub setup: Option<std::thread::JoinHandle<anyhow::Result<(Mode, &'static str)>>>,
     config: crate::config::Config,
     context: Option<egui::Context>,
     icons: Option<crate::icons::Icons>,
@@ -13,7 +13,7 @@ pub(super) struct State {
     pub error: Option<String>,
     pub last_shortcut: Instant,
     connected: bool,
-    drag_pointer: Option<egui::Pos2>,
+    focused: bool,
     restoring: bool,
 }
 impl State {
@@ -29,8 +29,8 @@ impl State {
             started: Instant::now(),
             error: None,
             connected: false,
+            focused: false,
             last_shortcut: Instant::now() - Duration::from_secs(1),
-            drag_pointer: None,
             restoring: false,
         }
     }
@@ -39,7 +39,7 @@ impl State {
             self.restoring = true;
             self.setup = Some(std::thread::spawn(move || {
                 crate::vulkan_overlay::register(true)?;
-                Ok(mode)
+                Ok((mode, "Dota setup saved. Restart Dota."))
             }));
         }
         self
@@ -73,21 +73,25 @@ impl BuddyApp {
             crate::platform::configure_dota_launch(mode == Mode::Vulkan)?;
             crate::platform::install_gsi(config.port, &config.token)?;
             crate::vulkan_overlay::register(mode == Mode::Vulkan)?;
-            Ok(mode)
+            #[cfg(windows)]
+            if mode == Mode::Vulkan {
+                return Ok((mode, crate::platform::vulkan_dlc_notice()));
+            }
+            Ok((mode, "Dota setup saved. Restart Dota."))
         }));
     }
     pub(super) fn poll_dota_setup(&mut self) {
         if self.vulkan.setup.as_ref().is_some_and(|j| j.is_finished()) {
             let task = self.vulkan.setup.take().unwrap();
             match task.join() {
-                Ok(Ok(mode)) => {
+                Ok(Ok((mode, notice))) => {
                     self.prefs.mode = mode;
                     self.vulkan.mode_draft = None;
                     self.vulkan.error = None;
                     self.vulkan.retry_after = Instant::now();
                     self.persist_prefs(false);
                     if !self.vulkan.restoring {
-                        self.toasts.success("Dota setup saved. Restart Dota.");
+                        self.toasts.success(notice);
                     }
                 }
                 result => {
@@ -170,6 +174,10 @@ impl BuddyApp {
             || incoming.extent.iter().any(|&n| n < 16 || n > 32768)
         {
             bridge.hide();
+            self.vulkan.focused = false;
+            if let Some(ctx) = &self.vulkan.context {
+                ctx.data_mut(|d| d.remove::<egui::Pos2>(egui::Id::new("vulkan_drag")));
+            }
             self.close_dev_note();
             return;
         }
@@ -200,11 +208,6 @@ impl BuddyApp {
             egui::Event::PointerMoved(p) | egui::Event::PointerButton { pos: p, .. } => Some(*p),
             _ => None,
         });
-        let drag_delta = pointer
-            .zip(self.vulkan.drag_pointer)
-            .map(|(next, previous)| next - previous)
-            .unwrap_or_default();
-        self.vulkan.drag_pointer = pointer.or(self.vulkan.drag_pointer);
         let focused = events
             .iter()
             .rev()
@@ -215,7 +218,17 @@ impl BuddyApp {
                     None
                 }
             })
-            .unwrap_or(self.interactive);
+            .unwrap_or(self.vulkan.focused) && self.interactive;
+        self.vulkan.focused = focused;
+        let drag_id = egui::Id::new("vulkan_drag");
+        if !self.interactive || !focused {
+            ctx.data_mut(|d| d.remove::<egui::Pos2>(drag_id));
+        }
+        let anchor = ctx.data(|d| d.get_temp::<egui::Pos2>(drag_id));
+        if let (Some(anchor), Some(pointer)) = (anchor, pointer) {
+            origin = (pointer.to_vec2() - anchor.to_vec2() * scale)
+                .clamp(egui::Vec2::ZERO, (extent - self.overlay_size).max(egui::Vec2::ZERO));
+        }
         let mut modifiers = egui::Modifiers::default();
         if !self.interactive {
             events.clear();
@@ -257,15 +270,8 @@ impl BuddyApp {
             panel_size = self.overlay_panel(ctx);
             self.chat_text.show_active_card(ctx, &mut self.icons);
             self.toasts.show(ctx);
-            let dragging = ctx
-                .data(|d| d.get_temp::<bool>(egui::Id::new("vulkan_drag")))
-                .unwrap_or(false);
-            if dragging {
-                if ctx.input(|i| i.pointer.primary_down()) {
-                    origin += drag_delta;
-                } else {
-                    ctx.data_mut(|d| d.remove::<bool>(egui::Id::new("vulkan_drag")));
-                }
+            if !ctx.input(|i| i.pointer.primary_down()) {
+                ctx.data_mut(|d| d.remove::<egui::Pos2>(drag_id));
             }
         });
         std::mem::swap(&mut self.icons, self.vulkan.icons.as_mut().unwrap());

@@ -170,6 +170,64 @@ fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+#[cfg(any(windows, test))]
+fn vulkan_dlc_installed(text: &str) -> Option<bool> {
+    let (nodes, _) = Parser { text, at: 0 }.nodes(0).ok()?;
+    let app = nodes
+        .iter()
+        .find(|n| n.name.eq_ignore_ascii_case("AppState"))?;
+    let field = |n: &Node, key: &str, value: &str| {
+        n.children.iter().any(|c| {
+            c.name.eq_ignore_ascii_case(key) && c.value.as_ref().is_some_and(|(v, _)| v == value)
+        })
+    };
+    if !field(app, "appid", "570") {
+        return None;
+    }
+    let installed = app
+        .children
+        .iter()
+        .find(|n| n.name.eq_ignore_ascii_case("InstalledDepots") && n.value.is_none())?;
+    // The common Vulkan depot contains the shaders. The Windows-specific depot can be empty.
+    Some(
+        installed
+            .children
+            .iter()
+            .any(|d| d.name == "401535" && field(d, "dlcappid", "476580")),
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn vulkan_dlc_notice() -> &'static str {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let installed = dota_dir()
+        .and_then(|d| fs::read_to_string(d.parent()?.parent()?.join("appmanifest_570.acf")).ok())
+        .and_then(|text| vulkan_dlc_installed(&text));
+    if installed == Some(true) {
+        return "Dota setup saved. Restart Dota.";
+    }
+    if installed == Some(false) {
+        let url: Vec<u16> = "steam://install/476580\0".encode_utf16().collect();
+        let null = std::ptr::null();
+        // SAFETY: shell dispatch of a fixed, NUL-terminated URI. Optional arguments are null.
+        #[allow(unsafe_code)]
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                null,
+                url.as_ptr(),
+                null,
+                null,
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize > 32 {
+            return "Vulkan Support requested from Steam. If no download starts, enable it in Dota 2 → Properties → DLC.";
+        }
+    }
+    "Dota setup saved. Check Vulkan Support in Steam → Dota 2 → Properties → DLC."
+}
+
 pub(super) fn edit(text: &str, vulkan: bool) -> Result<String> {
     anyhow::ensure!(text.len() < 16 * 1024 * 1024, "Steam config too large");
     let (nodes, _) = Parser { text, at: 0 }.nodes(0)?;
@@ -309,6 +367,25 @@ pub fn configure_dota_launch(vulkan: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vulkan_dlc_checks_installed_payload_in_the_dota_manifest() {
+        let manifest = |depots: &str| {
+            format!(
+                r#""AppState" {{ "appid" "570" "InstalledDepots" {{ {depots} }} "UserConfig" {{ "optionaldlc" "476580" }} }}"#
+            )
+        };
+        assert_eq!(
+            vulkan_dlc_installed(&manifest(r#""401535" { "dlcappid" "476580" }"#)),
+            Some(true)
+        );
+        assert_eq!(
+            vulkan_dlc_installed(&manifest(r#""401536" { "dlcappid" "476580" }"#)),
+            Some(false)
+        );
+        assert_eq!(vulkan_dlc_installed(&manifest("")), Some(false));
+        assert_eq!(vulkan_dlc_installed(r#""AppState" {"#), None);
+    }
     #[test]
     fn surgical_edit_preserves_other_games_and_arguments() {
         let text = r#"// header

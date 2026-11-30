@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
 };
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const MAX_PACKET: u64 = 64 * 1024 * 1024;
 pub const LAYER_NAME: &str = "VK_LAYER_DK2B_overlay";
 
@@ -53,6 +53,9 @@ pub struct Frame {
     pub pixels_per_point: f32,
     pub origin: [f32; 2],
     pub size: [f32; 2],
+    /// Interactive popups in swapchain pixels, in addition to the HUD rectangle.
+    pub popup_rects: Vec<egui::Rect>,
+    pub wants_keyboard: bool,
     pub opacity: f32,
     pub meshes: Vec<(egui::Rect, egui::Mesh)>,
     pub texture_version: u64,

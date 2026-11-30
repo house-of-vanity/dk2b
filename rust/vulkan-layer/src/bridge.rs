@@ -3,12 +3,12 @@ use dk2b_overlay_wire as wire;
 use std::{
     net::{SocketAddr, TcpStream},
     sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Default)]
 struct State {
-    frame: Option<(Arc<wire::Frame>, Instant)>,
+    frame: Option<Arc<wire::Frame>>,
     extent: [u32; 2],
     error: Option<String>,
 }
@@ -29,11 +29,7 @@ pub fn error(error: String) {
     }
 }
 pub fn frame() -> Option<Arc<wire::Frame>> {
-    let s = state().try_lock().ok()?;
-    s.frame
-        .as_ref()
-        .filter(|(_, time)| time.elapsed() < Duration::from_secs(2))
-        .map(|(f, _)| f.clone())
+    state().lock().unwrap_or_else(|e| e.into_inner()).frame.clone()
 }
 pub fn start() {
     let mut runtime = runtime().lock().unwrap_or_else(|e| e.into_inner());
@@ -96,13 +92,12 @@ fn connect(
     socket.set_read_timeout(Some(Duration::from_secs(2)))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut textures = Arc::default();
-    let mut interactive = false;
     while !stopped.load(std::sync::atomic::Ordering::Acquire) {
         let (extent, error) = {
             let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
             (s.extent, s.error.take())
         };
-        let events = input.poll(interactive);
+        let events = input.poll(frame().as_deref(), extent);
         wire::write(
             &mut socket,
             &wire::Input {
@@ -121,10 +116,9 @@ fn connect(
             textures = next.textures.clone();
         }
         next.textures = textures.clone();
-        interactive = next.visible && next.interactive;
-        let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-        s.frame = Some((Arc::new(next), Instant::now()));
-        drop(s);
+        let next = Arc::new(next);
+        let previous = state().lock().unwrap_or_else(|e| e.into_inner()).frame.replace(next);
+        drop(previous);
         std::thread::sleep(Duration::from_millis(16));
     }
     Ok(())

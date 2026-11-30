@@ -10,6 +10,9 @@ fn main() {
     }
 }
 #[cfg(windows)]
+#[path = "probe/hud.rs"]
+mod hud;
+#[cfg(windows)]
 mod windows {
     #![allow(unsafe_op_in_unsafe_fn)]
     use ash::vk;
@@ -23,7 +26,35 @@ mod windows {
     };
     use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
 
+    unsafe extern "system" fn window_proc(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        msg: u32,
+        w: usize,
+        l: isize,
+    ) -> isize {
+        if msg == WM_LBUTTONDOWN {
+            static CLICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let count = CLICKS.fetch_add(1, Ordering::Relaxed) + 1;
+            let title: Vec<u16> = format!(
+                "Vulkan HUD test   |   Alt+D: HUD   Alt+I: drag   |   Клики в игре: {count}\0"
+            )
+            .encode_utf16()
+            .collect();
+            SetWindowTextW(hwnd, title.as_ptr());
+        }
+        if msg == WM_CLOSE {
+            PostQuitMessage(0);
+            return 0;
+        }
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+
     pub unsafe fn run() {
+        let manual = std::env::args().any(|a| a == "--interactive");
+        assert!(
+            std::env::var_os("DK2B_VULKAN_ENDPOINT").is_some(),
+            "Start with scripts/vulkan-smoke.ps1"
+        );
         let endpoint_path = wire::endpoint_path().expect("test endpoint path");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = wire::Endpoint {
@@ -32,7 +63,7 @@ mod windows {
             version: wire::VERSION,
         };
         std::fs::write(&endpoint_path, serde_json::to_vec(&endpoint).unwrap()).unwrap();
-        let visible = Arc::new(AtomicBool::new(false));
+        let visible = Arc::new(AtomicBool::new(manual));
         let green = Arc::new(AtomicBool::new(false));
         let texture_green = green.clone();
         let seen = Arc::new(AtomicBool::new(false));
@@ -40,6 +71,8 @@ mod windows {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
+                let mut hud = manual.then(crate::hud::Hud::new);
+                let mut texture_version = None;
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
@@ -54,6 +87,21 @@ mod windows {
                     assert_eq!(input.token, "isolated-vulkan-probe");
                     assert!(input.error.is_none(), "Layer reported {:?}", input.error);
                     connected.store(true, Ordering::SeqCst);
+                    if let Some(hud) = &mut hud {
+                        let mut frame = hud.frame(
+                            &input,
+                            show.load(Ordering::Acquire),
+                            texture_green.load(Ordering::Acquire),
+                        );
+                        if texture_version == Some(frame.texture_version) {
+                            frame.textures = Arc::default();
+                        }
+                        texture_version = Some(frame.texture_version);
+                        if wire::write(&mut stream, &frame).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     let mut mesh = egui::Mesh::with_texture(egui::TextureId::Managed(0));
                     mesh.add_colored_rect(
                         egui::Rect::from_min_max(egui::pos2(20., 20.), egui::pos2(100., 100.)),
@@ -64,13 +112,18 @@ mod windows {
                         sequence: 1,
                         visible: show.load(Ordering::SeqCst),
                         pixels_per_point: 1.,
+                        origin: if green { [90., 0.] } else { [0., 0.] },
                         opacity: 0.5,
                         meshes: vec![(egui::Rect::EVERYTHING, mesh)],
                         texture_version: if green { 2 } else { 1 },
                         textures: Arc::new(vec![wire::Texture {
                             id: egui::TextureId::Managed(0),
                             size: [1, 1],
-                            rgba: if green { vec![0, 255, 0, 255] } else { vec![255, 0, 0, 255] },
+                            rgba: if green {
+                                vec![0, 255, 0, 255]
+                            } else {
+                                vec![255, 0, 0, 255]
+                            },
                             options: egui::TextureOptions::LINEAR,
                         }]),
                         ..Default::default()
@@ -82,9 +135,15 @@ mod windows {
             }
         });
         let module = GetModuleHandleW(std::ptr::null());
-        let name: Vec<u16> = "dk2b Vulkan probe\0".encode_utf16().collect();
+        let name: Vec<u16> = if manual {
+            "Vulkan HUD test   |   Alt+D: HUD   Alt+I: drag\0"
+        } else {
+            "dk2b Vulkan probe\0"
+        }
+        .encode_utf16()
+        .collect();
         let class = WNDCLASSW {
-            lpfnWndProc: Some(DefWindowProcW),
+            lpfnWndProc: Some(window_proc),
             hInstance: module,
             lpszClassName: name.as_ptr(),
             ..Default::default()
@@ -94,11 +153,11 @@ mod windows {
             0,
             name.as_ptr(),
             name.as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
             50,
             50,
-            380,
-            300,
+            if manual { 800 } else { 380 },
+            if manual { 520 } else { 300 },
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             module,
@@ -197,7 +256,7 @@ mod windows {
         let fence = device
             .create_fence(&vk::FenceCreateInfo::default(), None)
             .unwrap();
-        for generation in 0..2 {
+        for generation in 0..if manual { 1 } else { 2 } {
             let mut red_seen = false;
             let mut green_seen = false;
             let mut final_blue_seen = false;
@@ -260,14 +319,42 @@ mod windows {
                 )
                 .unwrap();
             device.bind_buffer_memory(buffer, memory, 0).unwrap();
-            for tick in 0..90 {
+            let mut held = [false; 2];
+            'frames: for tick in 0u64.. {
                 let mut message = MSG::default();
                 while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if message.message == WM_QUIT {
+                        break 'frames;
+                    }
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
-                visible.store((15..65).contains(&tick), Ordering::SeqCst);
-                green.store(tick >= 40, Ordering::SeqCst);
+                if manual {
+                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                        GetAsyncKeyState, VK_MENU,
+                    };
+                    let alt =
+                        GetForegroundWindow() == window && GetAsyncKeyState(VK_MENU as i32) < 0;
+                    for (i, key) in [b'D', b'I'].into_iter().enumerate() {
+                        let down = alt && GetAsyncKeyState(i32::from(key)) < 0;
+                        if down && !held[i] {
+                            if i == 0 {
+                                visible.fetch_xor(true, Ordering::SeqCst);
+                                green.store(false, Ordering::SeqCst);
+                            } else {
+                                visible.store(true, Ordering::SeqCst);
+                                green.fetch_xor(true, Ordering::SeqCst);
+                            }
+                        }
+                        held[i] = down;
+                    }
+                } else {
+                    if tick == 90 {
+                        break;
+                    }
+                    visible.store((15..65).contains(&tick), Ordering::SeqCst);
+                    green.store(tick >= 40, Ordering::SeqCst);
+                }
                 let (index, _) = swap_api
                     .acquire_next_image(swap, u64::MAX, acquired, vk::Fence::null())
                     .unwrap();
@@ -294,7 +381,7 @@ mod windows {
                         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 };
-                if had_frame {
+                if had_frame && !manual {
                     device.cmd_pipeline_barrier(
                         command,
                         vk::PipelineStageFlags::ALL_COMMANDS,
@@ -335,7 +422,9 @@ mod windows {
                     &[],
                     &[],
                     &[barrier(
-                        if had_frame {
+                        if manual && had_frame {
+                            vk::ImageLayout::PRESENT_SRC_KHR
+                        } else if had_frame {
                             vk::ImageLayout::TRANSFER_SRC_OPTIMAL
                         } else {
                             vk::ImageLayout::UNDEFINED
@@ -350,7 +439,11 @@ mod windows {
                     image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     &vk::ClearColorValue {
-                        float32: [0., 0., 1., 1.],
+                        float32: if manual {
+                            [0.09, 0.15, 0.22, 1.]
+                        } else {
+                            [0., 0., 1., 1.]
+                        },
                     },
                     &[range],
                 );
@@ -382,7 +475,7 @@ mod windows {
                     )
                     .unwrap();
                 device.wait_for_fences(&[fence], true, u64::MAX).unwrap();
-                if had_frame {
+                if had_frame && !manual {
                     let ptr = device
                         .map_memory(memory, 0, bytes, vk::MemoryMapFlags::empty())
                         .unwrap() as *const u8;
@@ -397,10 +490,23 @@ mod windows {
                         "Game frame damaged: {outside:?}"
                     );
                     let hud = pixel(50, 50);
-                    if (25..40).contains(&tick) && hud[2] > 100 && hud[0] > 100 && hud[1] < 5 {
+                    if (25..40).contains(&tick) {
+                        assert!(
+                            hud[2] > 100 && hud[0] > 100 && hud[1] < 5,
+                            "HUD disappeared on frame {tick}: {hud:?}"
+                        );
                         red_seen = true;
                     }
-                    if (50..65).contains(&tick) && hud[1] > 100 && hud[0] > 100 && hud[2] < 5 {
+                    if (50..65).contains(&tick) {
+                        let moved = pixel(140, 50);
+                        assert!(
+                            moved[1] > 100
+                                && moved[0] > 100
+                                && moved[2] < 5
+                                && hud[0] > 240
+                                && hud[1] < 5,
+                            "HUD move on frame {tick}: {hud:?} -> {moved:?}"
+                        );
                         green_seen = true;
                     }
                     if tick > 80 && hud[2] < 5 && hud[0] > 240 {
@@ -425,7 +531,10 @@ mod windows {
             swap_api.destroy_swapchain(swap, None);
             device.destroy_buffer(buffer, None);
             device.free_memory(memory, None);
-            assert!(red_seen && green_seen && final_blue_seen, "GPU pixels in generation {generation}: red={red_seen} replacement={green_seen} hidden={final_blue_seen}");
+            assert!(
+                manual || (red_seen && green_seen && final_blue_seen),
+                "GPU pixels in generation {generation}: red={red_seen} replacement={green_seen} hidden={final_blue_seen}"
+            );
             println!("swapchain generation {generation} completed");
         }
         assert!(

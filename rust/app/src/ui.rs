@@ -1232,7 +1232,7 @@ impl BuddyApp {
             - 2.0 * self.prefs.panel_margin()
             - 1.4;
         let id = egui::Id::new("overlay_canvas");
-        let panel = Self::hud_surface(ctx,id,egui::Pos2::ZERO,content_width,self.prefs.panel_margin(),opacity, |ui| self.render_overlay_view(ui,None));
+        let panel = Self::hud_surface(ctx,id,egui::Pos2::ZERO,content_width,self.prefs.panel_margin(),opacity,self.interactive, |ui| self.render_overlay_view(ui,None));
         self.dev_note_button(ctx, panel.response.rect);
         // LWA_ALPHA composites the GL backing as well as the panel. Paint under
         // its antialiased corners; the native region supplies the outer silhouette.
@@ -1260,7 +1260,7 @@ impl BuddyApp {
                     .is_some_and(|r| !r.enabled() && r.sense.interactive())
             });
             if !over_disabled_control {
-                if vulkan { ctx.data_mut(|d| d.insert_temp(egui::Id::new("vulkan_drag"), true)); }
+                if vulkan { ctx.data_mut(|d| d.insert_temp(egui::Id::new("vulkan_drag"), pos)); }
                 else { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
             }
         }
@@ -1269,7 +1269,7 @@ impl BuddyApp {
         panel.inner
     }
 
-    fn hud_surface(ctx:&egui::Context,id:egui::Id,position:egui::Pos2,content_width:f32,margin:f32,opacity:f32,draw:impl FnOnce(&mut egui::Ui))->egui::InnerResponse<egui::Vec2>{
+    fn hud_surface(ctx:&egui::Context,id:egui::Id,position:egui::Pos2,content_width:f32,margin:f32,opacity:f32,interactive:bool,draw:impl FnOnce(&mut egui::Ui))->egui::InnerResponse<egui::Vec2>{
         egui::Area::new(id)
             .fixed_pos(position)
             .movable(false)
@@ -1281,7 +1281,7 @@ impl BuddyApp {
                     .fill(crate::hud::tint([12, 19, 28], opacity))
                     .stroke(egui::Stroke::new(
                         0.7_f32,
-                        crate::hud::tint([82, 112, 137], opacity),
+                        crate::hud::tint(if interactive { [151, 110, 125] } else { [82, 112, 137] }, opacity),
                     ))
                     .corner_radius(crate::native_overlay::CORNER_RADIUS)
                     .inner_margin(margin)
@@ -1305,7 +1305,6 @@ impl eframe::App for BuddyApp {
             .load(std::sync::atomic::Ordering::SeqCst)
         {
             self.quitting = true;
-            self.overlay = false;
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
         }
         self.receive(ctx);

@@ -18,15 +18,22 @@ games' settings are preserved. A backup of `localconfig.vdf` is written before e
 Steam must be closed if its launch options need changing, because Steam caches that
 file. The adjacent copy button provides the required flags for manual setup.
 
-Restart Dota after first enabling the layer. Hover the plug beside the renderer
+Restart Dota after first enabling the layer. On Windows, saving the Vulkan setup also checks the game's
+installed Steam depots. If Vulkan Support is missing, dk2b asks Steam to install it.
+If Steam shows a confirmation, accept it and wait for the download before starting Dota.
+You can also enable **Dota 2 – Vulkan Support** under **Dota 2 → Properties → DLC**.
+Hover the plug beside the renderer
 to check the connection. The disk icon saves the setup and the copy icon copies the Steam flags.
 Switching back to the transparent-window renderer unregisters
 the per-user layer; it does not change the game's graphics API back. Already running
 games stop drawing the Vulkan HUD immediately when dk2b changes mode or hides it.
 
 `Alt+D` toggles the HUD; `Alt+I` toggles interaction. On Windows, input is routed through
-the game's window message handler while interaction is active, with system shortcuts
-preserved. On Linux, the passive HUD is Vulkan-integrated; `Alt+I` uses the existing
+the game's window message handler. A muted rose border marks the interactive HUD.
+Clicks and scrolling outside the panel and its open controls go to Dota immediately.
+A drag stays with the window where the mouse button was pressed until release.
+Clicking the game returns keyboard focus while leaving the HUD draggable.
+On Linux, the passive HUD is Vulkan-integrated; `Alt+I` uses the existing
 native interactive window at the HUD's location, avoiding an untested SDL input hook.
 Linux graphics code is shared with Windows and cross-checked for compilation; Linux
 desktop/input behavior still needs testing on an actual Linux machine. macOS exposes

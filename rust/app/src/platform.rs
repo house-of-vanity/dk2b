@@ -3,6 +3,8 @@ use anyhow::{Context, Result, bail};
 use std::{env, fs, io::Write, path::PathBuf};
 mod steam_launch;
 pub use steam_launch::configure_dota_launch;
+#[cfg(windows)]
+pub(crate) use steam_launch::vulkan_dlc_notice;
 
 const CONFIG_NAME: &str = "gamestate_integration_doka2_buddy.cfg";
 const CONFIG_MARKER: &str = "Doka2 Buddy Integration";

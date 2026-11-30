@@ -59,6 +59,9 @@ impl Drop for Bridge {
 impl Bridge {
     pub fn start(ctx: egui::Context) -> Result<Self> {
         let path = wire::endpoint_path().context("Cannot find Vulkan bridge directory")?;
+        Self::start_at(ctx, path)
+    }
+    fn start_at(ctx: egui::Context, path: std::path::PathBuf) -> Result<Self> {
         std::fs::create_dir_all(path.parent().unwrap())?;
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
@@ -94,14 +97,25 @@ impl Bridge {
                         continue;
                     }
                 };
-                let _ = socket.set_read_timeout(Some(Duration::from_millis(700)));
+                // Winsock inherits the listener's nonblocking mode on accept.
+                // The worker reads length-prefixed messages with read_exact,
+                // including the idle time between two game frames.
+                if socket.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                let _ = socket.set_read_timeout(Some(Duration::from_secs(5)));
                 let _ = socket.set_write_timeout(Some(Duration::from_millis(700)));
                 let _ = socket.set_nodelay(true);
                 let mut texture_version = u64::MAX;
+                let trace = std::env::var_os("DK2B_VULKAN_TRACE").is_some();
+                let mut last_status = None;
                 while !stopped.load(Ordering::Acquire) {
                     let request: wire::Input = match wire::read(&mut socket) {
                         Ok(r) => r,
-                        Err(_) => break,
+                        Err(error) => {
+                            if trace { eprintln!("Vulkan bridge input: {error}"); }
+                            break;
+                        }
                     };
                     if request.token != endpoint.token
                         || request.version != wire::VERSION
@@ -110,6 +124,7 @@ impl Bridge {
                         break;
                     }
                     {
+                        if let Some(error) = &request.error { eprintln!("Vulkan layer: {error}"); }
                         let mut input = input_worker.lock().unwrap_or_else(|e| e.into_inner());
                         input.extent = request.extent;
                         if input.events.len() + request.events.len() <= 1024 {
@@ -127,6 +142,15 @@ impl Bridge {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
+                    if trace {
+                        let status = (request.extent, frame.visible, frame.interactive, frame.meshes.is_empty(), frame.texture_version);
+                        if last_status != Some(status) {
+                            eprintln!("Vulkan HUD: extent={:?} visible={} mouse={} meshes={} textures={} atlas_bytes={} origin={:?} size={:?}",
+                                request.extent, frame.visible, frame.interactive, frame.meshes.len(), frame.textures.len(),
+                                frame.textures.iter().map(|t| t.rgba.len()).sum::<usize>(), frame.origin, frame.size);
+                            last_status = Some(status);
+                        }
+                    }
                     let result = if frame.texture_version == texture_version {
                         let mut next = (*frame).clone();
                         next.textures = Arc::default();
@@ -134,7 +158,8 @@ impl Bridge {
                     } else {
                         wire::write(&mut socket, frame.as_ref())
                     };
-                    if result.is_err() {
+                    if let Err(error) = result {
+                        if trace { eprintln!("Vulkan bridge output: {error}"); }
                         break;
                     }
                     texture_version = frame.texture_version;
@@ -238,11 +263,29 @@ impl Bridge {
             );
         }
         let textures = self.cached_textures.clone();
+        let mut popup_rects = Vec::new();
+        if interactive {
+            let layers = ctx.memory(|m| m.areas().visible_layer_ids());
+            for layer in layers {
+                if matches!(layer.order, egui::Order::Middle | egui::Order::Foreground)
+                    && layer.id != egui::Id::new("overlay_canvas")
+                    && let Some(area) = egui::containers::AreaState::load(ctx, layer.id)
+                    && area.interactable
+                {
+                    let rect = area.rect();
+                    let scale = output.pixels_per_point;
+                    let offset = egui::vec2(origin[0], origin[1]);
+                    popup_rects.push(egui::Rect::from_min_max(rect.min * scale + offset, rect.max * scale + offset));
+                }
+            }
+        }
         self.sequence += 1;
         let frame = wire::Frame {
             sequence: self.sequence,
             visible: true,
             interactive,
+            popup_rects,
+            wants_keyboard: interactive && ctx.wants_keyboard_input(),
             pixels_per_point: output.pixels_per_point,
             origin,
             size,
@@ -255,6 +298,35 @@ impl Bridge {
         for id in output.textures_delta.free {
             self.textures.remove(&id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Write, net::TcpStream, thread};
+
+    #[test]
+    fn same_connection_accepts_frame_gaps_and_fragmented_requests() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("endpoint.json");
+        let bridge = Bridge::start_at(egui::Context::default(), path.clone())?;
+        let endpoint: wire::Endpoint = serde_json::from_slice(&std::fs::read(path)?)?;
+        let mut socket = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, endpoint.port))?;
+        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut packet = vec![];
+        wire::write(&mut packet, &wire::Input {
+            token: endpoint.token, version: wire::VERSION, extent: [2560, 1440], ..Default::default()
+        })?;
+        for _ in 0..3 {
+            socket.write_all(&packet[..2])?;
+            thread::sleep(Duration::from_millis(40));
+            socket.write_all(&packet[2..])?;
+            let _: wire::Frame = wire::read(&mut socket)?;
+            thread::sleep(Duration::from_millis(35));
+        }
+        assert!(bridge.connected());
+        Ok(())
     }
 }
 

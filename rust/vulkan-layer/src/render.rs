@@ -76,10 +76,11 @@ impl Swapchain {
             return Err("Swapchain queue family changed".into());
         }
         let slot = gpu.slot;
-        // A bounded wait: on a busy GPU leave this frame untouched.
+        // The renderer rotates its vertex buffers with this slot. A regular
+        // frame on a busy GPU can take well over 2 ms before reuse is safe.
         match gpu
             .api
-            .wait_for_fences(&[gpu.fences[slot]], true, 2_000_000)
+            .wait_for_fences(&[gpu.fences[slot]], true, 1_000_000_000)
         {
             Ok(()) => {}
             Err(vk::Result::TIMEOUT) => return Ok(None),

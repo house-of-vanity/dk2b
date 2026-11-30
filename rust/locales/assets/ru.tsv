@@ -4359,6 +4359,8 @@ Vulkan integration error	Ошибка интеграции Vulkan
 Vulkan layer connected	Слой Vulkan подключён
 Waiting for Dota Vulkan · restart Dota	Ожидание Vulkan · перезапустите Dota
 Dota setup saved. Restart Dota.	Настройки Dota сохранены. Перезапустите Dota.
+Vulkan Support requested from Steam. If no download starts, enable it in Dota 2 → Properties → DLC.	Запрос на установку отправлен в Steam. Если загрузка не началась, включите Vulkan Support в Dota 2 → Свойства → Доп. контент.
+Dota setup saved. Check Vulkan Support in Steam → Dota 2 → Properties → DLC.	Настройки Dota сохранены. Проверьте Vulkan Support в Steam → Dota 2 → Свойства → Доп. контент.
 Developer mode	Режим разработчика
 Developer settings	Настройки разработчика
 Developer note · click to mark this moment	Заметка разработчика · отметить этот момент

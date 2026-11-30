@@ -181,6 +181,7 @@ impl BuddyApp {
             width - 2. * margin - 1.4,
             margin,
             1.,
+            false,
             |ui| self.render_overlay_view(ui, Some(&mut window)),
         );
         let bounds_key = egui::Id::new(("hud_bounds", ctx.viewport_id()));
