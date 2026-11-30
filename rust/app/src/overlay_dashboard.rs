@@ -32,7 +32,8 @@ pub fn show(
     let s = snapshot?;
     let raw = s.live.as_ref()?;
     team_overview(ui, s, raw, icons, knowledge, None);
-    desktop_shop::show(ui, s, raw, icons, knowledge, interactive)
+    let grid = desktop_shop::Grid::new(ui);
+    desktop_shop::show(ui, &grid, s, raw, icons, knowledge, interactive)
 }
 
 pub fn show_replay(
@@ -353,15 +354,15 @@ fn fit_label(ui: &Ui, rect: Rect, text: &str, color: Color32) -> Rect {
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
     let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let area = Rect::from_min_size(
-        egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
-        galley.size(),
-    )
-    .intersect(rect);
+    let area = Align2::LEFT_CENTER.align_size_within_rect(galley.size(), rect);
+    // Truncate width; allow the font's ink to extend beyond its logical line box.
+    let mut clip = ui.clip_rect();
+    clip.min.x = clip.min.x.max(rect.left());
+    clip.max.x = clip.max.x.min(rect.right());
     ui.painter()
-        .with_clip_rect(rect)
+        .with_clip_rect(clip)
         .galley(area.min, galley, color);
-    area
+    area.intersect(rect)
 }
 
 fn image(ui: &Ui, rect: Rect, texture: Option<(egui::TextureHandle, Color32)>, fallback: &str) {

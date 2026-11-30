@@ -103,9 +103,7 @@ fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::TempDir) {
         pending_questions: vec![],
         last_refresh: Instant::now(),
         toasts: Default::default(),
-        _hotkeys: None,
-        overlay_key: 0,
-        interact_key: 0,
+        hotkeys: None,
         tray: None,
         menu_events: mpsc::channel().1,
         exit_requested: Default::default(),
@@ -303,6 +301,86 @@ fn frame_labels(output: egui::FullOutput) -> Vec<Label> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn purchase_card_descenders_and_prices_fit_at_fractional_dpi() {
+    use crate::model::{OverlayPlan, PurchaseOption};
+    let (mut app, _commands, _dir) = archived_app();
+    let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+    let raw = snapshot.selected.as_ref().unwrap().latest.clone();
+    snapshot.overlay_plan = Some(OverlayPlan {
+        hero: "sniper".into(),
+        purchases: ["kaya", "null_talisman", "aether_lens", "dagon"]
+            .into_iter()
+            .map(|item| PurchaseOption {
+                item: item.into(),
+                cost: 2000,
+                reason: "detail".into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let ctx = egui::Context::default();
+    install_font(&ctx);
+    for dpi in [1., 1.25, 1.5, 2.] {
+        for width in [620., 1180.] {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 360.))),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(dpi);
+            let result = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let grid = crate::overlay_dashboard::desktop_shop::Grid::new(ui);
+                    crate::overlay_dashboard::desktop_shop::show(
+                        ui,
+                        &grid,
+                        snapshot,
+                        &raw,
+                        &mut app.icons,
+                        &app.chat_text,
+                        true,
+                    );
+                });
+            });
+            let mut names = Vec::new();
+            let mut prices = Vec::new();
+            let mut details = Vec::new();
+            for shape in result.shapes {
+                if let Shape::Text(text) = shape.shape {
+                    let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+                    let label = text.galley.job.text.as_str();
+                    if ["Kaya", "Null Talisman", "Aether Lens", "Dagon"].contains(&label) {
+                        assert!(
+                            shape.clip_rect.contains_rect(ink),
+                            "{label}: {ink:?} vs {:?} at {dpi}x",
+                            shape.clip_rect
+                        );
+                        names.push(ink);
+                    } else if label.starts_with(crate::phosphor::glyph("coins"))
+                        && label.contains("2000")
+                    {
+                        prices.push(ink);
+                    } else if label == "detail" {
+                        details.push(ink);
+                    }
+                }
+            }
+            assert_eq!((names.len(), prices.len(), details.len()), (4, 4, 4));
+            for ((name, price), detail) in names.into_iter().zip(prices).zip(details) {
+                assert!(
+                    name.bottom() <= price.top() && price.bottom() <= detail.top(),
+                    "overlapping lines at {dpi}x"
+                );
+            }
+        }
+    }
 }
 
 #[test]

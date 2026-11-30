@@ -1,5 +1,6 @@
 //! Native desktop and external overlay. Neither window touches the game process.
 mod desktop;
+mod hotkeys;
 mod party;
 mod settings;
 mod timeline;
@@ -59,10 +60,6 @@ impl OverlayPrefs {
     }
 }
 
-use global_hotkey::{
-    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
-    hotkey::{Code, HotKey, Modifiers},
-};
 use tray_icon::menu::MenuEvent;
 
 const GREEN: Color32 = Color32::from_rgb(104, 221, 170);
@@ -108,9 +105,7 @@ struct BuddyApp {
     pending_questions: Vec<PendingQuestion>,
     last_refresh: Instant,
     toasts: toasts::Toasts,
-    _hotkeys: Option<GlobalHotKeyManager>,
-    overlay_key: u32,
-    interact_key: u32,
+    hotkeys: Option<hotkeys::Global>,
     tray: Option<Tray>,
     menu_events: Receiver<MenuEvent>,
     exit_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -193,23 +188,8 @@ impl BuddyApp {
     ) -> Self {
         rx.attach(ctx);
         let mut toasts = toasts::Toasts::default();
-        let show = HotKey::new(Some(Modifiers::ALT), Code::KeyD);
-        let interact = HotKey::new(Some(Modifiers::ALT), Code::KeyI);
-        let hotkeys = match GlobalHotKeyManager::new() {
-            Ok(manager) => {
-                if let Err(error) = manager.register(show) {
-                    toasts.warning(format!("Alt+D unavailable: {error}"));
-                }
-                if let Err(error) = manager.register(interact) {
-                    toasts.warning(format!("Alt+I unavailable: {error}"));
-                }
-                Some(manager)
-            }
-            Err(error) => {
-                toasts.warning(format!("Global hotkeys unavailable: {error}"));
-                None
-            }
-        };
+        let test_preview = std::env::var_os("DOKA_UI_PREVIEW").is_some();
+        let hotkeys = (!test_preview).then(|| hotkeys::Global::new(ctx, &mut toasts));
         i18n::install(ctx, config.language);
         let tray = match create_tray(config.language) {
             Ok(tray) => Some(tray),
@@ -306,9 +286,7 @@ impl BuddyApp {
             pending_questions: Vec::new(),
             last_refresh: Instant::now() - Duration::from_secs(5),
             toasts,
-            _hotkeys: hotkeys,
-            overlay_key: show.id(),
-            interact_key: interact.id(),
+            hotkeys,
             tray,
             menu_events,
             exit_requested,
@@ -323,7 +301,7 @@ impl BuddyApp {
             overlay_chat: false,
             overlay_size,
             visual_proof,
-            test_preview: std::env::var_os("DOKA_UI_PREVIEW").is_some(),
+            test_preview,
             native_opacity: Default::default(),
         }
     }
@@ -433,22 +411,19 @@ impl BuddyApp {
     }
 
     fn toggle_overlay_input(&mut self) {
-        self.overlay = true;
-        self.interactive = !self.interactive;
+        hotkeys::Shortcut::Mouse.apply(&mut self.overlay, &mut self.interactive);
     }
 
     fn native_events(&mut self, ctx: &egui::Context) {
-        while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-            if event.state != HotKeyState::Pressed {
-                continue;
-            }
-            if event.id == self.overlay_key {
-                self.overlay = !self.overlay;
-            }
-            if event.id == self.interact_key {
-                self.toggle_overlay_input();
-            }
+        if let Some(global) = &mut self.hotkeys {
+            global.dispatch(&mut self.overlay, &mut self.interactive);
         }
+        hotkeys::focused(
+            ctx,
+            self.hotkeys.as_ref(),
+            &mut self.overlay,
+            &mut self.interactive,
+        );
         while let Ok(event) = self.menu_events.try_recv() {
             if let Some(tray) = &self.tray {
                 if event.id == tray.show {
@@ -1373,6 +1348,12 @@ impl eframe::App for BuddyApp {
                 self.overlay_viewport = Some(viewport);
             }
             ctx.show_viewport_immediate(viewport, builder, |ctx, _| {
+                hotkeys::focused(
+                    ctx,
+                    self.hotkeys.as_ref(),
+                    &mut self.overlay,
+                    &mut self.interactive,
+                );
                 let compact = self.prefs.compact;
                 let panel_size = self.overlay_panel(ctx);
                 let panel_pixels = self.prefs.scale() * ctx.pixels_per_point();

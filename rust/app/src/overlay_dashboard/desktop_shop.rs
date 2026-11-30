@@ -3,18 +3,45 @@ use super::*;
 const GAP: f32 = 4.;
 const TOOLBAR: f32 = 25.;
 
-fn grid(width: f32) -> (usize, f32) {
-    if width >= 940. { (4, 82.) } else { (2, 54.) }
+pub(crate) struct Grid {
+    columns: usize,
+    card_height: f32,
+    title_height: f32,
+    detail_offset: f32,
 }
 
-pub(crate) fn height(width: f32) -> f32 {
-    let (columns, card) = grid(width);
-    (4 / columns) as f32 * (card + GAP) + TOOLBAR
+impl Grid {
+    pub(crate) fn new(ui: &Ui) -> Self {
+        let wide = ui.available_width() >= 940.;
+        let (title_height, small_height) = ui.fonts_mut(|fonts| {
+            (
+                fonts.row_height(&FontId::proportional(13.)).ceil(),
+                fonts.row_height(&FontId::proportional(11.)).ceil(),
+            )
+        });
+        let detail_offset = (title_height + 1. + small_height).max(26.) + 2.;
+        let lines = if wide { 2. } else { 1. };
+        Self {
+            columns: if wide { 4 } else { 2 },
+            card_height: (10. + detail_offset + lines * small_height).max(if wide {
+                82.
+            } else {
+                54.
+            }),
+            title_height,
+            detail_offset,
+        }
+    }
+
+    pub(crate) fn height(&self) -> f32 {
+        (4 / self.columns) as f32 * (self.card_height + GAP) + TOOLBAR
+    }
 }
 
 /// The four slots and action row keep the same bounds while a plan is generated.
 pub(crate) fn show(
     ui: &mut Ui,
+    grid: &Grid,
     snapshot: &UiSnapshot,
     raw: &Value,
     icons: &mut Icons,
@@ -22,8 +49,9 @@ pub(crate) fn show(
     interactive: bool,
 ) -> Option<ClientCommand> {
     let width = ui.available_width();
-    let (columns, card_height) = grid(width);
-    let (area, _) = ui.allocate_exact_size(egui::vec2(width, height(width)), Sense::hover());
+    let columns = grid.columns;
+    let card_height = grid.card_height;
+    let (area, _) = ui.allocate_exact_size(egui::vec2(width, grid.height()), Sense::hover());
     let hero = raw["hero"]["name"]
         .as_str()
         .unwrap_or("")
@@ -64,7 +92,7 @@ pub(crate) fn show(
             );
         let rect = Rect::from_min_size(origin, egui::vec2(cell_width, card_height));
         ui.push_id(("purchase_slot", index), |ui| {
-            card(ui, rect, index == 0, pick, raw, icons, knowledge)
+            card(ui, grid, rect, index == 0, pick, raw, icons, knowledge)
         });
     }
     let bar = Rect::from_min_max(egui::pos2(area.left(), area.bottom() - TOOLBAR), area.max);
@@ -107,6 +135,7 @@ pub(crate) fn show(
 
 fn card(
     ui: &mut Ui,
+    grid: &Grid,
     rect: Rect,
     primary: bool,
     pick: &PurchaseOption,
@@ -125,7 +154,6 @@ fn card(
         },
     );
     let inner = rect.shrink(5.);
-    let tall = rect.height() > 60.;
     let art = Rect::from_min_size(inner.min, egui::vec2(34., 26.));
     image(
         ui,
@@ -138,7 +166,7 @@ fn card(
     let name = display_name(knowledge, "items", &pick.item, &pick.item);
     let name_box = Rect::from_min_max(
         egui::pos2(art.right() + 5., inner.top()),
-        egui::pos2(inner.right(), inner.top() + 15.),
+        egui::pos2(inner.right(), inner.top() + grid.title_height),
     );
     fit_label(ui, name_box, &name, Color32::WHITE);
     let hover = ui.interact(art.union(name_box), ui.id().with("item"), Sense::hover());
@@ -192,14 +220,17 @@ fn card(
             .on_hover_text(tr(ui, "Gold needed"));
     }
     let reason = pick.reason_for(lang(ui)).trim();
-    let detail = Rect::from_min_max(egui::pos2(inner.left(), inner.top() + 28.), inner.max);
+    let detail = Rect::from_min_max(
+        egui::pos2(inner.left(), inner.top() + grid.detail_offset),
+        inner.max,
+    );
     let mut job = egui::text::LayoutJob::simple(
         reason.to_owned(),
         FontId::proportional(11.),
         MUTED,
         detail.width(),
     );
-    job.wrap.max_rows = if tall { 2 } else { 1 };
+    job.wrap.max_rows = if grid.columns == 4 { 2 } else { 1 };
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     p.with_clip_rect(detail).galley(detail.min, galley, MUTED);
     ui.interact(detail, ui.id().with("reason"), Sense::hover())

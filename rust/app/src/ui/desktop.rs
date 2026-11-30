@@ -212,7 +212,8 @@ impl BuddyApp {
             .unwrap_or_default();
         let fraction = motion.fraction(now);
         let width = ui.available_width();
-        let shop_height = crate::overlay_dashboard::desktop_shop::height(width);
+        let grid = crate::overlay_dashboard::desktop_shop::Grid::new(ui);
+        let shop_height = grid.height();
         let visible_height = shop_height * (1. - fraction);
         let (visible, _) =
             ui.allocate_exact_size(egui::vec2(width, visible_height), egui::Sense::hover());
@@ -222,6 +223,7 @@ impl BuddyApp {
             shop.shrink_clip_rect(visible);
             if let Some(cmd) = crate::overlay_dashboard::desktop_shop::show(
                 &mut shop,
+                &grid,
                 &s,
                 raw,
                 &mut self.icons,
