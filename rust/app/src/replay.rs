@@ -138,12 +138,11 @@ impl TimelineCache {
 pub(crate) fn trail(db: &Connection, id: i64, packet: i64, clock: Option<f64>) -> Result<Trail> {
     // Feed the same ordered observations as the live tracker, including casts
     // or heals between two packets in the same game second and missing-clock
-    // resets. Inventory and status changes can invalidate a measured regen rate.
+    // resets. Only intervals observed up to the selected packet contribute.
     let mut q = db.prepare_cached(
         "WITH anchor AS (SELECT session_id FROM gsi_packets WHERE id=?2)
          SELECT json_object('map',json_object('clock_time',p.game_clock),
-                            'hero',json_extract(p.raw_json,'$.hero'),'player',json_extract(p.raw_json,'$.player'),
-                            'items',json_extract(p.raw_json,'$.items'))
+                            'hero',json_extract(p.raw_json,'$.hero'),'player',json_extract(p.raw_json,'$.player'))
          FROM gsi_packets p WHERE p.match_id=?1 AND p.session_id=(SELECT session_id FROM anchor)
              AND p.id BETWEEN COALESCE((SELECT MIN(id) FROM gsi_packets WHERE match_id=?1
                 AND session_id=(SELECT session_id FROM anchor) AND id<=?2

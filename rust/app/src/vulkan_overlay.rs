@@ -218,7 +218,6 @@ impl Bridge {
         output: egui::FullOutput,
         origin: [f32; 2],
         size: [f32; 2],
-        opacity: f32,
         interactive: bool,
     ) {
         let changed = !output.textures_delta.is_empty();
@@ -292,7 +291,7 @@ impl Bridge {
             pixels_per_point: output.pixels_per_point,
             origin,
             size,
-            opacity,
+            opacity: 1.,
             meshes,
             texture_version: self.texture_version,
             textures,

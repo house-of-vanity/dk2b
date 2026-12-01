@@ -4335,6 +4335,10 @@ Hide item suggestions	Свернуть рекомендации
 Show item suggestions	Развернуть рекомендации
 No current item suggestions.	Пока нет новых рекомендаций.
 Balance	Баланс
+Recommendations	Рекомендации
+Spells ready	Способности готовы
+Combo mana unknown	Расход маны для связки неизвестен
+−{0} mana	−{0} маны
 Survivability	Выживаемость
 Control	Контроль
 Support	Поддержка
@@ -4400,9 +4404,6 @@ Vital stats	Базовые показатели
 Attack	Атака
 Apply setup	Применить
 Open replay overlay	Открыть оверлей записи
-Item advice	Советы по предметам
-AI item suggestions saved at this moment	Рекомендации ИИ по предметам на выбранной отметке
-No item suggestions saved at this moment	На этой отметке нет сохранённых рекомендаций
 Distance: {0} units	Расстояние: {0} ед.
 {0} units · closing	{0} ед. · сближение
 {0} units · moving away	{0} ед. · отдаление

@@ -14,13 +14,13 @@ pub(crate) fn show(
     interactive: bool,
     compact: bool,
     expanded: &mut bool,
-) -> Option<ClientCommand> {
+) -> (Option<ClientCommand>, Option<egui::Pos2>) {
     ui.spacing_mut().item_spacing = egui::vec2(1., 1.);
     let Some(snapshot) = snapshot else {
         ui.allocate_ui(egui::vec2(ui.available_width(), 90.), |ui| {
             ui.label(tr(ui, "Connecting…"));
         });
-        return None;
+        return (None, None);
     };
     let raw = snapshot
         .live
@@ -70,16 +70,6 @@ pub(crate) fn show(
         points,
         egui::Stroke::new(1.2_f32, if response.hovered() { MINT } else { MUTED }),
     ));
-    let purpose = snapshot
-        .overlay_plan
-        .as_ref()
-        .and_then(|plan| {
-            BuildPurpose::SHOP_FOCUSES
-                .iter()
-                .copied()
-                .find(|p| p.key() == plan.selected_intent)
-        })
-        .unwrap_or(BuildPurpose::SelfBuild);
     if *expanded {
         let header = Rect::from_min_max(
             egui::pos2(toggle.right() + 3., toggle.top() - 1.),
@@ -90,8 +80,8 @@ pub(crate) fn show(
         layout::text(
             ui,
             header,
-            ui.id().with("direction_heading"),
-            purpose.label(lang(ui)),
+            ui.id().with("recommendations_heading"),
+            tr(ui, "Recommendations"),
             8.,
             MINT,
         );
@@ -218,7 +208,8 @@ pub(crate) fn show(
                     MUTED
                 },
             );
-            if response.hud_hover(purpose.label(lang(ui))).clicked() {
+            crate::overlay_tooltip::button_label(&response, purpose.label(lang(ui)));
+            if response.clicked() {
                 direction_command =
                     snapshot
                         .live_match_id
@@ -432,7 +423,8 @@ pub(crate) fn show(
         .hud_hover(hint);
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(50));
-    visibility_command.or(command)
+    let note_corner = draft_rect.left_top() - egui::vec2(2., 0.);
+    (visibility_command.or(command), Some(note_corner))
 }
 
 fn item(
@@ -726,7 +718,7 @@ mod collapse_tests {
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
                             let top = ui.next_widget_position().y;
-                            action = show(
+                            (action, _) = show(
                                 ui,
                                 Some(&snapshot),
                                 &mut icons,
@@ -744,7 +736,7 @@ mod collapse_tests {
                     .shapes
                     .iter()
                     .find_map(|s| match &s.shape {
-                        egui::Shape::Text(t) if t.galley.job.text == "Player" => Some(t.pos),
+                        egui::Shape::Text(t) if t.galley.job.text == "600" => Some(t.pos),
                         _ => None,
                     })
                     .unwrap();

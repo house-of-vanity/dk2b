@@ -155,6 +155,11 @@ def sample(clock, gold):
     value["hero"]["name"] = "npc_dota_hero_sniper"
     value["hero"]["alive"] = True
     value["player"]["gold"] = gold
+    value["player"]["team_slot"] = 0
+    if clock == CLOCK + 13:
+        value["events"] = [{"event_type": "generic_event", "data": {
+            "type": "CHAT_MESSAGE_HERO_KILL", "time": CLOCK + 3.25,
+            "playerid1": 5, "playerid2": 0}}]
     return value
 
 
@@ -165,7 +170,7 @@ def exercise(args, root, collector, model):
     try:
         server_id = collector.start()
         agent.start()
-        match = agent.ingest(sample(60, 100))["match_id"]
+        match = agent.ingest(sample(-59, 100))["match_id"]
         agent.ingest(sample(CLOCK, 835))
         question = "Was my purchase reasonable at this point?"
         with closing(WebSocket(agent.port)) as ws:
@@ -207,6 +212,8 @@ def exercise(args, root, collector, model):
             submit(ws, draft)
             full_path = "/api/reports/" + draft["report_id"]
             manifest = http(collector.base, full_path)
+            require(any(e["clock"] == CLOCK + 3.25 and e["kind"] == "kill" and e["other_slot"] == 5
+                        for e in manifest["timeline"]["events"]), "Missing timeline kill marker")
             require(manifest["nickname"] == "Smoke Reviewer", "Reporter nickname was not exported")
             require(next(r for r in http(collector.base, "/api/reports") if r["id"] == draft["report_id"])["nickname"] == "Smoke Reviewer", "Listing lost the reporter nickname")
             require(manifest["cursor"] == anchor and manifest["comment"] == draft["comment"], "Report anchor or comment changed")
@@ -290,7 +297,10 @@ def exercise(args, root, collector, model):
                             "--hero", "sniper", "--clock", str(CLOCK), *screenshots], check=True, timeout=120)
         defaults = http(collector.base, "/api/ai/defaults")
         require(defaults["provider"] == "openai" and not defaults.get("api_key"), "Provider defaults leaked a key or lost provider")
-        require("items" in http(collector.base, "/api/reference"), "Browser reference data missing")
+        reference = manifest.get("reference")
+        expected = {key: reference[key] for key in ("items", "abilities", "heroes")} if reference else {}
+        require(http(collector.base, "/api/reference?report=" + draft["report_id"]) == expected,
+                "Browser reference data differs from the archived match")
         ids = [draft["report_id"], private["report_id"]]
         require(http(collector.base, "/api/reports/delete", {"ids":ids})["deleted"] == 2, "Bulk delete lost reports")
         require(http(collector.base, "/api/reports") == [], "Deleted reports remain in listing")

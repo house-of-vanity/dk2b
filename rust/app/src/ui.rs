@@ -5,6 +5,8 @@ mod party;
 mod settings;
 mod vulkan;
 mod dev;
+mod kill_feed;
+mod review_draft;
 mod timeline;
 mod toasts;
 mod tray;
@@ -820,7 +822,6 @@ impl BuddyApp {
                         });
                 });
         }
-        self.recorded_item_advice(ui, detail);
         if desktop::icon_action(
             ui,
             "game-controller",
@@ -847,7 +848,7 @@ impl BuddyApp {
             show_back.then_some(&mut back),
             |ui| self.review_actions(ui, detail),
         );
-        if let Some(time) = timeline::kill_feed(ui, detail, target.clock, &mut self.icons, &self.chat_text) {
+        if let Some(time) = self.review_combat(ui, detail, target.clock) {
             target.clock = Some(time);
         }
         if back {
@@ -995,49 +996,6 @@ impl BuddyApp {
                     }
                 },
             );
-    }
-
-    fn recorded_item_advice(&mut self, ui: &mut egui::Ui, detail: &MatchDetail) {
-        let l = lang(ui);
-        ui.push_id(("recorded_ai_recommendations", detail.summary.id), |ui| {
-            let open = desktop::text_action(ui, "coins", l.text("Item advice"), true)
-                .on_hover_text(l.text("AI item suggestions saved at this moment"));
-            egui::Popup::from_toggle_button_response(&open)
-                .width(320.0)
-                .layout(egui::Layout::top_down(egui::Align::Min))
-                .show(|ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("recorded_ai_purchases")
-                        .max_height(150.0)
-                        .min_scrolled_height(150.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if let Some(plan) = &detail.replay.recorded {
-                                if plan.generating {
-                                    ui.weak(l.text("Choosing items…"));
-                                }
-                                if let Some(error) = &plan.error {
-                                    ui.colored_label(egui::Color32::LIGHT_RED, error);
-                                }
-                                for purchase in &plan.purchases {
-                                    crate::overlay_dashboard::purchase(
-                                        ui,
-                                        purchase,
-                                        &detail.latest,
-                                        &mut self.icons,
-                                        &self.chat_text,
-                                        true,
-                                    );
-                                }
-                                if plan.purchases.is_empty() {
-                                    ui.weak(l.text("No item suggestions saved at this moment"));
-                                }
-                            } else {
-                                ui.weak(l.text("No item suggestions saved at this moment"));
-                            }
-                        });
-                });
-        });
     }
 
     fn review_match(&mut self, ui: &mut egui::Ui, detail: &MatchDetail, show_back: bool) {
@@ -1227,13 +1185,16 @@ impl BuddyApp {
             }
         }
         let vulkan = crate::vulkan_overlay::is_context(ctx);
-        let opacity = if vulkan { 1. } else { crate::native_overlay::paint_opacity(self.prefs.opacity) };
+        let opacity = if vulkan { self.prefs.opacity } else { crate::native_overlay::paint_opacity(self.prefs.opacity) };
         let content_width = self.prefs.overlay_width(self.overlay_spell_slots)
             - 2.0 * self.prefs.panel_margin()
             - 1.4;
         let id = egui::Id::new("overlay_canvas");
-        let panel = Self::hud_surface(ctx,id,egui::Pos2::ZERO,content_width,self.prefs.panel_margin(),opacity,self.interactive, |ui| self.render_overlay_view(ui,None));
-        self.dev_note_button(ctx, panel.response.rect);
+        let mut note_corner = None;
+        let panel = Self::hud_surface(ctx,id,egui::Pos2::ZERO,content_width,self.prefs.panel_margin(),opacity,self.interactive, |ui| {
+            note_corner = self.render_overlay_view(ui,None);
+        });
+        self.dev_note_button(ctx, note_corner.unwrap_or(panel.response.rect.right_top() + egui::vec2(-2., 2.)));
         // LWA_ALPHA composites the GL backing as well as the panel. Paint under
         // its antialiased corners; the native region supplies the outer silhouette.
         #[cfg(windows)]
@@ -1277,6 +1238,11 @@ impl BuddyApp {
             .constrain(false)
             .show(ctx, |ui| {
                 ui.set_clip_rect(ctx.content_rect());
+                // The Vulkan surface also contains separate popup layers. Fade the HUD locally.
+                let opacity = if crate::vulkan_overlay::is_context(ctx) {
+                    ui.multiply_opacity(opacity);
+                    1.
+                } else { opacity };
                 egui::Frame::new()
                     .fill(crate::hud::tint([12, 19, 28], opacity))
                     .stroke(egui::Stroke::new(

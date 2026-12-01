@@ -204,16 +204,15 @@ fn archive_slots(
     }
 }
 
+pub(crate) fn kda(v: &Value) -> String {
+    format!("{}/{}/{}", num(v, "/player/kills"), num(v, "/player/deaths"), num(v, "/player/assists"))
+}
+
 fn combat_stats(v: &Value, language: Language) -> [(&'static str, String, Color32); 4] {
     [
         (
             language.text("K / D / A"),
-            format!(
-                "{}/{}/{}",
-                num(v, "/player/kills"),
-                num(v, "/player/deaths"),
-                num(v, "/player/assists")
-            ),
+            kda(v),
             Color32::WHITE,
         ),
         (language.text("GOLD"), num(v, "/player/gold"), GOLD),

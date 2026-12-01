@@ -55,11 +55,33 @@ impl Stamp {
         }
     }
 
-    // Applied to successive packets of one continuously observed local game too.
+    // At the showcase the match clock resets for pre-game; game_time keeps advancing.
+    pub fn continues_draft(&self, next: &Self, gap_ms: i64) -> bool {
+        let phase = |s: &str| match s {
+            "DOTA_GAMERULES_STATE_HERO_SELECTION" => 1,
+            "DOTA_GAMERULES_STATE_STRATEGY_TIME" => 2,
+            "DOTA_GAMERULES_STATE_TEAM_SHOWCASE" => 3,
+            "DOTA_GAMERULES_STATE_PRE_GAME" => 4,
+            _ => 0,
+        };
+        let (before, after) = (phase(&self.phase), phase(&next.phase));
+        (1..=3).contains(&before) && after > before
+            && (0..=60_000).contains(&gap_ms)
+            && !self.hero.is_empty() && self.hero == next.hero
+            && !self.team.is_empty() && self.team == next.team
+            && !self.slot.zip(next.slot).is_some_and(|(a, b)| a != b)
+            && self.game_time.zip(next.game_time).is_some_and(|(a, b)| {
+                b >= a && b - a <= gap_ms as f64 / 1000. + 3.
+            })
+    }
+
     pub fn starts_new_game(&self, next: &Self) -> bool {
         if (!self.team.is_empty() && !next.team.is_empty() && self.team != next.team)
             || self.slot.zip(next.slot).is_some_and(|(a, b)| a != b)
             || (self.phase == ENDED && next.phase != ENDED)
+            || (next.phase == "DOTA_GAMERULES_STATE_HERO_SELECTION"
+                && matches!(self.phase.as_str(), "DOTA_GAMERULES_STATE_STRATEGY_TIME"
+                    | "DOTA_GAMERULES_STATE_TEAM_SHOWCASE" | "DOTA_GAMERULES_STATE_PRE_GAME"))
         {
             return true;
         }
@@ -120,6 +142,9 @@ pub(super) fn resume(
         return Ok(None);
     }
     let previous = Stamp::from(&old.raw);
+    if previous.continues_draft(stamp, now.saturating_sub(old.received)) {
+        return Ok(Some(old.id));
+    }
     if previous.phase != LIVE
         || !matches!(stamp.phase.as_str(), LIVE | ENDED)
         || previous.starts_new_game(stamp)

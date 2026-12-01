@@ -80,6 +80,15 @@ pub(crate) fn hero(name: &str) -> Option<&'static str> {
         .map(|(key, _)| *key)
 }
 
+fn hero_by_id(value: &Value) -> Option<&'static str> {
+    let id = u16::try_from(value.as_u64()?).ok()?;
+    HEROES.iter().find_map(|(&name, &number)| (id == number).then_some(name))
+}
+
+pub(crate) fn player_hero(unit: &Value) -> Option<&'static str> {
+    unit["name"].as_str().and_then(hero).or_else(|| hero_by_id(&unit["id"]))
+}
+
 fn enemy_team(packet: &Value) -> Option<u8> {
     if packet
         .pointer("/player/activity")
@@ -158,18 +167,12 @@ pub(crate) fn pick(team: &Value, slot: u8) -> Option<&'static str> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
     let number = team.get(format!("pick{slot}_id"));
-    let by_id = |id: &Value| {
-        let id = u16::try_from(id.as_u64()?).ok()?;
-        HEROES
-            .iter()
-            .find_map(|(&name, &number)| (id == number).then_some(name))
-    };
     // These are numbered committed picks. The top-level "pick" means pick phase,
     // and neither it, a hover/selection, nor ban slots identify a picked hero.
     match (class, number) {
-        (Some(raw), Some(id)) => hero(raw).filter(|&h| Some(h) == by_id(id)),
+        (Some(raw), Some(id)) => hero(raw).filter(|&h| Some(h) == hero_by_id(id)),
         (Some(raw), None) => hero(raw),
-        (None, id) => by_id(id?),
+        (None, id) => hero_by_id(id?),
     }
 }
 

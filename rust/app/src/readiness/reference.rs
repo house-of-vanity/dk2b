@@ -32,7 +32,10 @@ static ABILITIES: LazyLock<HashMap<&'static str, Entry>> = LazyLock::new(|| {
 });
 
 pub(super) fn innate_ui(name: &str) -> bool {
-    ABILITIES.get(name).is_some_and(|entry| entry.innate_ui)
+    // Both names for Suffer In Silence occur in the ability catalog. GSI
+    // numbers it between Last Word and Global Silence despite its separate HUD slot.
+    matches!(name, "silencer_brain_drain" | "silencer_oppressive_silence")
+        || ABILITIES.get(name).is_some_and(|entry| entry.innate_ui)
 }
 
 pub fn reference_kind(name: &str) -> Option<AbilityKind> {

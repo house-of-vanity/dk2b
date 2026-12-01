@@ -311,7 +311,7 @@ async fn contacts_exchange_draft_assignments_and_clears_before_locking_a_hero() 
     let (a, mut b) = tokio::try_join!(alice.start(&lookup), bob.start(&lookup))?;
     a.command(PartyCommand::AddContact(bob.id())).await?;
     b.command(PartyCommand::AddContact(alice.id())).await?;
-    let player = |account| serde_json::json!({"map":{"matchid":"123456","clock_time":0,
+    let player = |account| serde_json::json!({"map":{"matchid":"123456",
         "game_state":"DOTA_GAMERULES_STATE_HERO_SELECTION"},"player":{"steamid":account,"team_name":"radiant"}});
     let mut raw = player("1");
     b.observe(TeamFrame::from_gsi(&player("2")).unwrap());
@@ -321,6 +321,20 @@ async fn contacts_exchange_draft_assignments_and_clears_before_locking_a_hero() 
     crate::draft::assign(&mut raw, 5, None)?;
     a.observe(TeamFrame::from_gsi(&raw).unwrap());
     b.next_team(&alice.id(), |f| f.is_some_and(|f| f.state[crate::draft::EDITS]["5"][2] == "")).await?;
+    // The local player locks their hero in Dota without touching our picker.
+    // A peer still choosing sees that pick at the correct scoreboard position.
+    raw["hero"] = serde_json::json!({"id":2});
+    raw["player"]["team_slot"] = serde_json::json!(3);
+    crate::draft::observe(&mut raw);
+    assert_eq!(raw["dk2b_draft"]["3"]["hero"], "axe");
+    a.observe(TeamFrame::from_gsi(&raw).unwrap());
+    let picked = b.next_team(&alice.id(), |f| f.is_some_and(|f| f.state["hero"]["name"] == "npc_dota_hero_axe")).await?;
+    let mut other = player("2");
+    crate::draft::observe_peers(&mut other, &[crate::team_state::TeamMember {
+        endpoint_id: picked.peer, nickname: picked.nickname, stale: false,
+        proximity_trend: None, frame: picked.state.unwrap(),
+    }]);
+    assert_eq!(other["dk2b_draft"]["3"], raw["dk2b_draft"]["3"]);
     tokio::try_join!(a.stop(), b.stop())?;
     Ok(())
 }

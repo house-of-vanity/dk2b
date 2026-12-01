@@ -128,6 +128,23 @@ pub fn at_button(
     )
 }
 
+/// A short icon label fits next to its button even when the HUD is scaled up.
+pub fn button_label(button: &egui::Response, label: &str) {
+    if !button.hovered() {
+        return;
+    }
+    let ctx = &button.ctx;
+    let anchor = ctx.layer_transform_to_global(button.layer_id)
+        .map_or(button.rect, |t| t * button.rect);
+    let width = ctx.fonts_mut(|fonts| {
+        fonts.layout_no_wrap(label.to_owned(), egui::FontId::proportional(10.), egui::Color32::WHITE)
+            .size().x.ceil() + 12.
+    });
+    show_card(ctx, anchor, button.id, false, width, Attachment::Button, |ui| {
+        ui.label(label);
+    });
+}
+
 /// Give the first keystroke to the field, including when a native card was
 /// initially opened hidden for measurement. Only activate a native child.
 pub fn focus_field(ui: &egui::Ui, parent: egui::ViewportId, field: egui::Id, pending: &mut bool) {
@@ -139,6 +156,23 @@ pub fn focus_field(ui: &egui::Ui, parent: egui::ViewportId, field: egui::Id, pen
         ui.memory_mut(|m| m.request_focus(field));
         *pending = false;
     }
+}
+
+fn compact_frame(ui: &mut egui::Ui, width: f32, content: impl FnOnce(&mut egui::Ui)) {
+    let frame = egui::Frame::new()
+        .fill(egui::Color32::from_rgb(16, 23, 32))
+        .inner_margin(5.)
+        .corner_radius(4);
+    frame.show(ui, |ui| {
+        ui.set_width((width - frame.total_margin().sum().x).max(1.));
+        ui.style_mut().override_font_id = Some(egui::FontId::proportional(10.));
+        ui.spacing_mut().item_spacing = egui::vec2(3., 1.);
+        ui.spacing_mut().interact_size.y = 14.;
+        for font in ui.style_mut().text_styles.values_mut() {
+            font.size = 10.;
+        }
+        content(ui);
+    });
 }
 
 fn show_card(
@@ -157,6 +191,29 @@ fn show_card(
         interactive.then_some(source),
     ));
     if ctx.embed_viewports() || window.is_none() {
+        if !interactive {
+            let bounds = ctx.content_rect();
+            let width = preferred_width.min(bounds.width());
+            let area_id = source.with(("hud_hover_card", ctx.viewport_id()));
+            let size = ctx
+                .memory(|m| m.area_rect(area_id))
+                .map_or(egui::vec2(width, 70.), |r| r.size());
+            let hud = ctx
+                .data(|d| d.get_temp(egui::Id::new(("hud_bounds", ctx.viewport_id()))))
+                .unwrap_or(anchor);
+            let (rect, _) = placement(anchor, size, bounds, hud, attachment);
+            return Some(
+                egui::Area::new(area_id)
+                    .order(egui::Order::Tooltip)
+                    .movable(false)
+                    .interactable(false)
+                    .fixed_pos(rect.min)
+                    .constrain_to(bounds)
+                    .show(ctx, |ui| compact_frame(ui, width, &mut content))
+                    .response
+                    .rect,
+            );
+        }
         if attachment == Attachment::Button {
             let bounds = ctx.content_rect();
             let area_id = source.with("button_card");
@@ -168,11 +225,7 @@ fn show_card(
             let (rect, _) = placement(anchor, size, bounds, anchor, attachment);
             return Some(
                 egui::Area::new(area_id)
-                    .order(if interactive {
-                        egui::Order::Foreground
-                    } else {
-                        egui::Order::Tooltip
-                    })
+                    .order(egui::Order::Foreground)
                     .movable(false)
                     .interactable(interactive)
                     .fixed_pos(rect.min)
@@ -187,37 +240,20 @@ fn show_card(
                     .rect,
             );
         }
-        if interactive {
-            return Some(
-                egui::Area::new(source.with("interactive_card"))
-                    .order(egui::Order::Foreground)
-                    .movable(false)
-                    .fixed_pos(anchor.left_bottom() + egui::vec2(0., 3.))
-                    .show(ctx, |ui| {
-                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            ui.set_width(preferred_width);
-                            content(ui);
-                        })
+        return Some(
+            egui::Area::new(source.with("interactive_card"))
+                .order(egui::Order::Foreground)
+                .movable(false)
+                .fixed_pos(anchor.left_bottom() + egui::vec2(0., 3.))
+                .show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_width(preferred_width);
+                        content(ui);
                     })
-                    .response
-                    .rect,
-            );
-        }
-        let bounds_key = egui::Id::new(("hud_bounds", ctx.viewport_id()));
-        let hover_anchor = ctx
-            .data(|d| d.get_temp::<egui::Rect>(bounds_key))
-            .unwrap_or(anchor);
-        // Embedded/backends without native viewport geometry still need a
-        // real anchored card, including its hoverable bounds.
-        return egui::Tooltip::always_open(
-            ctx.clone(),
-            egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hud_tooltip")),
-            egui::Id::new(("hud_tooltip", id)),
-            hover_anchor,
-        )
-        .gap(3.0)
-        .show(|ui| content(ui))
-        .map(|response| response.response.rect);
+                })
+                .response
+                .rect,
+        );
     }
     let window = window.unwrap();
     let origin = window.min;
@@ -262,23 +298,12 @@ fn show_card(
                 .movable(false)
                 .constrain(false)
                 .show(tip, |ui| {
-                    egui::Frame::new()
-                        .fill(egui::Color32::from_rgb(16, 23, 32))
-                        .inner_margin(5.)
-                        .corner_radius(4)
-                        .show(ui, |ui| {
-                            ui.set_width(width - 10.);
-                            ui.style_mut().override_font_id = Some(egui::FontId::proportional(10.));
-                            ui.spacing_mut().item_spacing = egui::vec2(3., 1.);
-                            ui.spacing_mut().interact_size.y = 14.;
-                            for font in ui.style_mut().text_styles.values_mut() {
-                                font.size = 10.;
-                            }
-                            if interactive && previous.is_none() {
-                                ui.set_invisible();
-                            }
-                            content(ui);
-                        })
+                    compact_frame(ui, width, |ui| {
+                        if interactive && previous.is_none() {
+                            ui.set_invisible();
+                        }
+                        content(ui);
+                    })
                 });
             let natural = panel.response.rect.size().ceil();
             let (placed, fitted) = placement(desktop_anchor, natural, bounds, window, attachment);
@@ -395,7 +420,9 @@ mod tests {
 }
 impl Hover for egui::Response {
     fn hud_hover_ui(self, mut content: impl FnMut(&mut egui::Ui)) -> Self {
-        if self.ctx.viewport_id() == egui::ViewportId::ROOT {
+        if self.ctx.viewport_id() == egui::ViewportId::ROOT
+            && !crate::vulkan_overlay::is_context(&self.ctx)
+        {
             return self.on_hover_ui(|ui| content(ui));
         }
         if self.hovered() {
@@ -408,7 +435,9 @@ impl Hover for egui::Response {
         self
     }
     fn hud_hover(self, text: impl ToString) -> Self {
-        if self.ctx.viewport_id() == egui::ViewportId::ROOT {
+        if self.ctx.viewport_id() == egui::ViewportId::ROOT
+            && !crate::vulkan_overlay::is_context(&self.ctx)
+        {
             return self.on_hover_text(text.to_string());
         }
         if self.hovered() {

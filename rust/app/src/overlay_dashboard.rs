@@ -108,57 +108,6 @@ fn farm(ui: &mut Ui, pace: &FarmPace) {
     });
 }
 
-pub(crate) fn purchase(
-    ui: &mut Ui,
-    pick: &PurchaseOption,
-    raw: &Value,
-    icons: &mut Icons,
-    knowledge: &ChatText,
-    interactive: bool,
-) {
-    let name = display_name(knowledge, "items", &pick.item, &pick.item);
-    let progress = knowledge.purchase_progress(raw, &pick.item);
-    ui.push_id(("purchase", &pick.item), |ui| {
-        let (row, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 23.0), Sense::hover());
-        let art = Rect::from_min_size(row.min, egui::vec2(32.0, 23.0));
-        image(
-            ui,
-            art,
-            icons
-                .get(ui.ctx(), "items", &pick.item)
-                .map(|t| (t, Color32::WHITE)),
-            "coins",
-        );
-        let cost = progress.assembly.as_ref().map_or(pick.cost, |a| a.total);
-        let price = ui.painter().layout_no_wrap(
-            format!("{} {cost}", glyph("coins")),
-            FontId::proportional(12.0),
-            GOLD,
-        );
-        let price_pos = egui::pos2(
-            row.right() - price.size().x,
-            row.center().y - price.size().y * 0.5,
-        );
-        ui.painter().galley(price_pos, price, GOLD);
-        let title = Rect::from_min_max(
-            egui::pos2(art.right() + 6.0, row.top()),
-            egui::pos2(price_pos.x - 5.0, row.bottom()),
-        );
-        let text = fit_label(ui, title, &name, Color32::WHITE);
-        if interactive {
-            knowledge.attach_tooltip(&response, art.union(text), "items", &pick.item, None);
-        }
-        let reason = pick.reason_for(lang(ui));
-        if !reason.trim().is_empty() {
-            ui.horizontal_top(|ui| {
-                ui.add_space(32.0);
-                ui.add(egui::Label::new(RichText::new(reason).size(12.0).color(MUTED)).wrap());
-            });
-        }
-    });
-}
-
 fn positive_seconds(value: &Value) -> Option<f64> {
     value
         .as_f64()
@@ -412,7 +361,7 @@ mod tests {
             live_match_id: Some(71),
             overlay_plan: Some(plan),
             live: Some(json!({
-                "hero":{"name":"npc_dota_hero_enigma","mana":330,"alive":true},
+                "hero":{"name":"npc_dota_hero_enigma","mana":400,"alive":true},
                 "player":{"quickbuy":["item_blink"]},
                 "items":{"stash0":{"name":"item_ogre_axe"}},
                 "abilities":{
@@ -475,7 +424,7 @@ mod tests {
             (action, text)
         };
         let (_, first) = frame(vec![], &snapshot, true);
-        for text in ["Farm pace", "Black King Bar", "0", "Blink Dagger"] {
+        for text in ["Farm pace", "Black King Bar", glyph("check"), "Blink Dagger"] {
             assert!(first.iter().any(|(s, _)| s == text), "Missing {text}");
         }
         assert!(
@@ -518,7 +467,7 @@ mod tests {
         assert!(!russian.iter().any(|(s, _)| s.contains("Другие варианты")));
         for text in [
             "Темп фарма",
-            "0",
+            glyph("check"),
             "Black King Bar",
             "Займите позицию для начала боя.",
         ] {

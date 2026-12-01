@@ -255,6 +255,13 @@ impl TeamFrame {
             return None;
         }
         let mut state = project(raw);
+        // A locked hero can arrive as a numeric ID before the named hero block.
+        // Publish the normal wire name immediately so older peers see the pick too.
+        if entity_name(&state["hero"]["name"]).and_then(crate::observed_enemies::hero).is_none()
+            && let Some(hero) = crate::observed_enemies::player_hero(&raw["hero"])
+        {
+            state["hero"]["name"] = json!(format!("npc_dota_hero_{hero}"));
+        }
         // GSI can include hidden replacement abilities. Keep their raw snapshots
         // locally, and send only visible abilities to the party. Older peers' full
         // snapshots still pass the original wire validation below.
@@ -266,8 +273,12 @@ impl TeamFrame {
         if let Some(lane) = crate::overlay_metrics::observed_lane(raw) {
             state["lane"] = json!(lane);
         }
-        if entity_name(&raw["hero"]["name"]).is_none() {
-            if !matches!(raw["map"]["game_state"].as_str(), Some("DOTA_GAMERULES_STATE_HERO_SELECTION" | "DOTA_GAMERULES_STATE_STRATEGY_TIME")) {
+        let drafting = matches!(raw["map"]["game_state"].as_str(), Some(
+            "DOTA_GAMERULES_STATE_HERO_SELECTION" | "DOTA_GAMERULES_STATE_STRATEGY_TIME"
+            | "DOTA_GAMERULES_STATE_TEAM_SHOWCASE"
+        ));
+        if entity_name(&state["hero"]["name"]).is_none() {
+            if !drafting {
                 return None;
             }
             state["drafting"] = json!(true);
@@ -275,7 +286,7 @@ impl TeamFrame {
         if let Some((x, y)) = crate::overlay_metrics::world_position(raw) {
             state["position"] = json!({"x":x,"y":y})
         }
-        let clock = raw["map"]["clock_time"].as_f64()?;
+        let clock = raw["map"]["clock_time"].as_f64().or_else(|| drafting.then_some(0.))?;
         Some(Self {
             dota_match_id,
             account_id,

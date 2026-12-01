@@ -96,54 +96,59 @@ pub fn header(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, i
                     text(ui, &review.report.comment, icons, inbox, lang);
                 });
         });
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(clock_text(review.clock()))
-                .monospace()
-                .size(19.)
-                .color(MINT),
-        );
-        if ui
-            .small_button("◀")
-            .on_hover_text(lang.text("Previous packet"))
-            .clicked()
-        {
-            review.step(-1);
-        }
-        if ui
-            .small_button("▶")
-            .on_hover_text(lang.text("Next packet"))
-            .clicked()
-        {
-            review.step(1);
-        }
-        if ui
-            .small_button(format!(
-                "{}   {}",
-                lang.text("Report moment"),
-                clock_text(
-                    review
-                        .report
-                        .cursor
-                        .requested_clock
-                        .or_else(|| review.report.selected().and_then(|p| p.clock))
-                )
-            ))
-            .clicked()
-        {
-            review.set_cursor(review.report.cursor);
-        }
-    });
+    let clock_label = ui
+        .horizontal_wrapped(|ui| {
+            let clock_label = ui.label(
+                RichText::new(clock_text(review.clock()))
+                    .monospace()
+                    .size(19.)
+                    .color(MINT),
+            );
+            if ui
+                .small_button("◀")
+                .on_hover_text(lang.text("Previous packet"))
+                .clicked()
+            {
+                review.step(-1);
+            }
+            if ui
+                .small_button("▶")
+                .on_hover_text(lang.text("Next packet"))
+                .clicked()
+            {
+                review.step(1);
+            }
+            if ui
+                .small_button(format!(
+                    "{}   {}",
+                    lang.text("Report moment"),
+                    clock_text(
+                        review
+                            .report
+                            .cursor
+                            .requested_clock
+                            .or_else(|| review.report.selected().and_then(|p| p.clock))
+                    )
+                ))
+                .clicked()
+            {
+                review.set_cursor(review.report.cursor);
+            }
+            clock_label.id
+        })
+        .inner;
     if let Some((low, high)) = review.bounds() {
         let (seek, _) = crate::timeline::rail(
             ui,
             [low, high],
             review.clock().unwrap_or(low),
             &review.timeline,
-            ui.id().with("match_clock"),
+            &review.heroes,
+            clock_label,
         );
         if let Some(clock) = seek {
             review.seek(clock);
+            ui.ctx().request_repaint();
         }
     }
     ui.small(

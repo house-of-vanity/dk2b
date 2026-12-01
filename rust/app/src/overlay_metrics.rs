@@ -47,82 +47,111 @@ impl PlayerMetrics {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RegenInterval {
+    end: f64,
+    seconds: f64,
+    gain: f64,
+}
+
+impl RegenInterval {
+    fn rate(self) -> f64 {
+        self.gain / self.seconds
+    }
+}
+
 #[derive(Default)]
 struct ResourceTrend {
-    samples: VecDeque<(f64, f64)>,
-    cap: Option<f64>,
-    previous: Option<(f64, f64)>,
+    intervals: VecDeque<RegenInterval>,
+    last_clock: Option<f64>,
+    last_amount: Option<(f64, f64)>,
+    anchor: Option<(f64, f64)>,
     measured: Option<(f64, f64)>,
 }
 
 impl ResourceTrend {
-    fn observe(&mut self, clock: f64, amount: Option<f64>, cap: Option<f64>) -> Option<f64> {
-        let (Some(amount), Some(cap)) = (amount, cap) else {
-            *self = Self::default();
-            return None;
-        };
-        if self.cap != Some(cap)
-            || self
-                .previous
-                .is_some_and(|(t, _)| clock < t || clock - t > 12.0)
-        {
-            *self = Self::default();
-        }
-        self.cap = Some(cap);
-        if let Some((time, value)) = self.previous {
-            if amount < value {
-                // A cast or hit spends points, but does not invalidate a recently
-                // measured passive rate. Start a new measurement window.
-                self.samples.clear();
-            } else if self
-                .measured
-                .is_some_and(|(_, r)| amount - value > r * (clock - time + 1.0) + 2.0)
-            {
-                // An external restore or changed rate broke the old observation.
-                self.samples.clear();
-                self.measured = None;
-            }
-        }
-        self.previous = Some((clock, amount));
-        self.measured = self.measured.filter(|(time, _)| clock - time <= 16.0);
-        if amount >= cap || amount < 0.0 {
-            self.samples.clear();
-            return self.measured.map(|(_, rate)| rate);
-        }
-        // Dota may emit several rising integer values during one clock second.
-        // Compare the first sample of each second instead of treating these as jumps.
+    fn observe(
+        &mut self,
+        clock: f64,
+        amount: Option<f64>,
+        cap: Option<f64>,
+        direct: Option<f64>,
+    ) -> Option<f64> {
         if self
-            .samples
-            .back()
-            .is_some_and(|(t, _)| clock.floor() == t.floor())
+            .last_clock
+            .is_some_and(|last| clock < last || clock - last > 12.0)
         {
-            return self.measured.map(|(_, rate)| rate);
+            *self = Self::default();
         }
-        self.samples.push_back((clock, amount));
-        while self.samples.front().is_some_and(|(t, _)| clock - t > 30.0) {
-            self.samples.pop_front();
-        }
-        let &(start, value) = self.samples.front()?;
-        let span = clock - start;
-        if span >= 8.0 && self.samples.len() >= 4 && amount > value {
-            let rate = (amount - value) / span;
-            // Integer resource values and the one-second game timer introduce
-            // rounding and phase error. A non-linear heal must not set the rate.
-            if self
-                .samples
-                .iter()
-                .all(|(t, v)| (v - (value + rate * (t - start))).abs() <= 1.25 + rate * 0.55)
-            {
-                self.measured = Some((clock, rate));
+        let new_second = self
+            .last_clock
+            .is_none_or(|last| clock.floor() > last.floor());
+        self.last_clock = Some(clock);
+        self.measured = self.measured.filter(|(time, _)| clock - time <= 45.0);
+        let previous = self.last_amount;
+        self.last_amount = amount.zip(cap);
+        if let Some(rate) = direct {
+            self.measured = Some((clock, rate));
+            self.anchor = None;
+            self.intervals.clear();
+        } else if let Some((amount, cap)) = self.last_amount.filter(|(v, cap)| v < cap) {
+            // A hit, cast, or capacity change invalidates only the interval crossing it.
+            // Check every packet, including changes within the same game second.
+            if previous.is_none_or(|(last, last_cap)| last > amount || last_cap != cap) {
+                self.anchor = None;
             }
+            // Only anchor on the first packet of a second. If a cast happened late
+            // in that second, the short remainder is not a full second of regen.
+            if new_second {
+                if let Some((start, value)) = self.anchor {
+                    let interval = RegenInterval {
+                        end: clock,
+                        seconds: clock - start,
+                        gain: amount - value,
+                    };
+                    self.record(interval);
+                }
+                self.anchor = Some((clock, amount));
+            }
+        } else {
+            // A full bar or missing sample cannot tell us the underlying rate.
+            self.anchor = None;
         }
         self.measured.map(|(_, rate)| rate)
+    }
+
+    fn record(&mut self, newest: RegenInterval) {
+        self.intervals
+            .retain(|sample| newest.end - sample.end <= 20.0);
+        self.intervals.push_back(newest);
+        // A heal or mana restore is a positive jump. Use the median interval rate
+        // to exclude bursts, then sum gains and elapsed time to smooth integer ticks.
+        let mut rates: Vec<_> = self.intervals.iter().map(|sample| sample.rate()).collect();
+        rates.sort_unstable_by(f64::total_cmp);
+        let median = rates[rates.len() / 2];
+        let consistent = |sample: &RegenInterval| {
+            (sample.gain - median * sample.seconds).abs() <= 1.0 + median * 0.55
+        };
+        if newest.gain <= 0.0 || !consistent(&newest) {
+            return;
+        }
+        let mut seconds = 0.0;
+        let mut gain = 0.0;
+        let mut count = 0;
+        for sample in self.intervals.iter().filter(|s| consistent(s)) {
+            seconds += sample.seconds;
+            gain += sample.gain;
+            count += 1;
+        }
+        if seconds >= 8.0 && count >= 3 && count * 2 > self.intervals.len() {
+            self.measured = Some((newest.end, gain / seconds));
+        }
     }
 }
 
 #[derive(Default)]
 pub struct PlayerTracker {
-    provenance: Option<u64>,
+    hero_name: Option<String>,
     match_id: Option<i64>,
     mana: ResourceTrend,
     health: ResourceTrend,
@@ -137,36 +166,18 @@ impl PlayerTracker {
         fn number(v: &Value) -> Option<f64> {
             v.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
         }
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hasher = DefaultHasher::new();
-        for field in [
-            "name",
-            "level",
-            "has_debuff",
-            "permanent_buffs",
-            "regen_rune",
-            "clarity",
-            "healing_salve",
-        ] {
-            raw["hero"][field].hash(&mut hasher);
-        }
-        for slot in [
-            "slot0", "slot1", "slot2", "slot3", "slot4", "slot5", "neutral0",
-        ] {
-            raw["items"][slot]["name"].as_str().hash(&mut hasher);
-        }
-        let provenance = hasher.finish();
-        if self.match_id != Some(match_id) || self.provenance != Some(provenance) {
+        let hero = &raw["hero"];
+        let name = hero["name"].as_str();
+        if self.match_id != Some(match_id) || self.hero_name.as_deref() != name {
             self.reset();
             self.match_id = Some(match_id);
-            self.provenance = Some(provenance);
+            self.hero_name = name.map(str::to_owned);
         }
         let mut result = PlayerMetrics {
             gpm: number(&raw["player"]["gpm"]),
             xpm: number(&raw["player"]["xpm"]),
             ..Default::default()
         };
-        let hero = &raw["hero"];
         let Some(clock) = raw["map"]["clock_time"]
             .as_f64()
             .filter(|n| n.is_finite() && hero["alive"] != false)
@@ -174,16 +185,22 @@ impl PlayerTracker {
             self.reset();
             return result;
         };
-        let mp = self
-            .mana
-            .observe(clock, number(&hero["mana"]), number(&hero["max_mana"]));
-        let hp = self
-            .health
-            .observe(clock, number(&hero["health"]), number(&hero["max_health"]));
-        result.mana_regen = number(&hero["mana_regen"]).or(mp);
-        result.hp_regen = number(&hero["health_regen"]).or(hp);
-        result.hp_regen_estimated = hp.is_some() && number(&hero["health_regen"]).is_none();
-        result.mana_regen_estimated = mp.is_some() && number(&hero["mana_regen"]).is_none();
+        let mana_rate = number(&hero["mana_regen"]);
+        let hp_rate = number(&hero["health_regen"]);
+        result.mana_regen = self.mana.observe(
+            clock,
+            number(&hero["mana"]),
+            number(&hero["max_mana"]),
+            mana_rate,
+        );
+        result.hp_regen = self.health.observe(
+            clock,
+            number(&hero["health"]),
+            number(&hero["max_health"]),
+            hp_rate,
+        );
+        result.hp_regen_estimated = result.hp_regen.is_some() && hp_rate.is_none();
+        result.mana_regen_estimated = result.mana_regen.is_some() && mana_rate.is_none();
         result
     }
 }
@@ -369,8 +386,8 @@ mod tests {
                 measured.mana_regen
             );
         }
-        assert_eq!(tracker.observe(1, &packet(10, 211)).mana_regen, None);
-        assert_eq!(tracker.observe(1, &packet(11, 3)).mana_regen, None);
+        assert_eq!(tracker.observe(1, &packet(10, 211)).mana_regen, Some(2.0));
+        assert_eq!(tracker.observe(1, &packet(11, 3)).mana_regen, Some(2.0));
         assert_eq!(tracker.observe(1, &packet(40, 40)).mana_regen, None);
         assert_eq!(tracker.observe(2, &packet(49, 58)).mana_regen, None);
         let mut actual = packet(50, 58);
@@ -378,6 +395,9 @@ mod tests {
         let supplied = tracker.observe(2, &actual);
         assert_eq!(supplied.mana_regen, Some(3.5));
         assert!(!supplied.mana_regen_estimated);
+        let carried = tracker.observe(2, &packet(51, 10));
+        assert_eq!(carried.mana_regen, Some(3.5));
+        assert!(carried.mana_regen_estimated);
     }
 
     #[test]
@@ -385,17 +405,54 @@ mod tests {
         let mut meter = ResourceTrend::default();
         for t in 0..=10 {
             for mp in [100 + 2 * t, 101 + 2 * t] {
-                meter.observe(t as f64, Some(mp as f64), Some(1000.0));
+                meter.observe(t as f64, Some(mp as f64), Some(1000.0), None);
             }
         }
-        assert_eq!(meter.observe(11., Some(30.), Some(1000.)), Some(2.0));
-        assert_eq!(meter.observe(20., Some(28.), Some(1000.)), Some(2.0));
-        assert_eq!(meter.observe(27., Some(24.), Some(1000.)), None);
-        for t in 28..=39 {
-            meter.observe(t as f64, Some((24 + 2 * (t - 27)) as f64), Some(1000.));
+        for t in 11..=55 {
+            assert_eq!(
+                meter.observe(t as f64, Some(1000.), Some(1000.), None),
+                Some(2.0)
+            );
         }
-        assert_eq!(meter.observe(40., Some(50.), Some(1000.)), Some(2.0));
-        assert_eq!(meter.observe(41., Some(52.), Some(1100.)), None);
+        assert_eq!(meter.observe(56., Some(1000.), Some(1000.), None), None);
+    }
+
+    #[test]
+    fn learns_and_updates_both_rates_during_combat() {
+        let mut tracker = PlayerTracker::default();
+        let (mut hp, mut mp) = (400, 200);
+        for t in 0..=50 {
+            let mp_rate = if t < 24 { 3 } else { 6 };
+            let packet = |hp, mp| {
+                json!({"map":{"clock_time":t},
+                "hero":{"name":"silencer","has_debuff":t % 2 == 0,"alive":true,
+                    "health":hp,"max_health":1200,"mana":mp,"max_mana":700 + 10*(t/7)}})
+            };
+            hp += 5;
+            mp += mp_rate;
+            if t % 6 == 2 {
+                mp += 70;
+            }
+            if t % 5 == 0 {
+                hp += 40;
+            }
+            tracker.observe(1, &packet(hp, mp));
+            if t % 4 == 0 {
+                hp -= 26;
+            }
+            if t % 3 == 0 {
+                mp -= 36;
+            }
+            let m = tracker.observe(1, &packet(hp, mp));
+            if t >= 17 {
+                assert_eq!(m.hp_regen, Some(5.0));
+                if t < 24 || t >= 45 {
+                    assert_eq!(m.mana_regen, Some(mp_rate as f64));
+                }
+            }
+        }
+        let dead = json!({"map":{"clock_time":51},"hero":{"name":"silencer","alive":false}});
+        assert_eq!(tracker.observe(1, &dead).hp_regen, None);
     }
 
     #[test]

@@ -4335,6 +4335,10 @@ Hide item suggestions	Hide item suggestions
 Show item suggestions	Show item suggestions
 No current item suggestions.	No current item suggestions.
 Balance	Balance
+Recommendations	Recommendations
+Spells ready	Spells ready
+Combo mana unknown	Combo mana unknown
+−{0} mana	−{0} mana
 Survivability	Survivability
 Control	Control
 Support	Support
@@ -4400,9 +4404,6 @@ Vital stats	Vital stats
 Attack	Attack
 Apply setup	Apply setup
 Open replay overlay	Open replay overlay
-Item advice	Item advice
-AI item suggestions saved at this moment	AI item suggestions saved at this moment
-No item suggestions saved at this moment	No item suggestions saved at this moment
 Distance: {0} units	Distance: {0} units
 {0} units · closing	{0} units · closing
 {0} units · moving away	{0} units · moving away

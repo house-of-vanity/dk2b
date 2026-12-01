@@ -2,103 +2,12 @@ use super::{GREEN, MUTED, clock_label};
 use crate::i18n::{Language, lang, tr};
 use crate::model::{ArchiveTimeline, LocalCombatEvent, LocalCombatKind};
 use crate::phosphor::glyph;
-use crate::{
-    chat_text::ChatText,
-    icons::Icons,
-    model::{HeroKill, MatchDetail},
-};
 use eframe::egui::{self, Align2, Color32, FontId, Id, Rect, Sense, Ui, pos2, vec2};
 
 const DEATH: Color32 = Color32::from_rgb(255, 139, 143);
 const TAVERN: Color32 = Color32::from_rgb(193, 65, 77);
 const MARK_HEIGHT: f32 = 17.0;
 const MARK_WIDTH: f32 = 30.0;
-
-fn participants(
-    ui: &mut Ui,
-    event: &HeroKill,
-    heroes: &[Option<String>; 10],
-    icons: &mut Icons,
-    catalog: &ChatText,
-) {
-    let names = ui.available_width() >= 230.;
-    for (index, slot) in [event.killer, event.victim].into_iter().enumerate() {
-        if index == 1 {
-            ui.weak("→");
-        }
-        let hero = slot.and_then(|s| heroes.get(usize::from(s))?.as_deref());
-        let name = match (hero, slot) {
-            (Some(hero), _) => crate::history_row::hero_name(hero, catalog, lang(ui)),
-            (_, Some(slot)) => format!(
-                "{} {}",
-                if slot < 5 { "Radiant" } else { "Dire" },
-                slot % 5 + 1
-            ),
-            _ => tr(ui, "Unknown player").to_owned(),
-        };
-        let texture = hero.and_then(|key| icons.get(ui.ctx(), "heroes", key));
-        if let Some(texture) = &texture {
-            ui.add(
-                egui::Image::new(texture)
-                    .fit_to_exact_size(vec2(29., 17.))
-                    .corner_radius(2),
-            )
-            .on_hover_text(&name);
-        }
-        if names || texture.is_none() {
-            ui.add(egui::Label::new(egui::RichText::new(&name).small()).truncate());
-        }
-    }
-}
-
-pub(super) fn kill_feed(
-    ui: &mut Ui,
-    detail: &MatchDetail,
-    cursor: Option<f64>,
-    icons: &mut Icons,
-    catalog: &ChatText,
-) -> Option<f64> {
-    let feed = &detail.combat;
-    if feed.kills.is_empty() {
-        return None;
-    }
-    let mut seek = None;
-    ui.push_id(("kill_feed", detail.summary.id), |ui| {
-        ui.horizontal(|ui| {
-            let button = ui.button(format!("{}  {} ▾", tr(ui, "Kill feed"), feed.kills.len()));
-            let clock = cursor.or(detail.clock);
-            if let Some(event) = feed.kills.iter().find(|e| {
-                clock.is_none_or(|t| e.clock <= t || (t.fract() == 0. && e.clock.floor() == t))
-            }) {
-                ui.weak(clock_label(event.clock));
-                participants(ui, event, &feed.heroes, icons, catalog);
-            }
-            egui::Popup::from_toggle_button_response(&button)
-                .layout(egui::Layout::top_down(egui::Align::Min))
-                .width(365.)
-                .show(|ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(240.)
-                        .show(ui, |ui| {
-                            for event in &feed.kills {
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .small_button(clock_label(event.clock))
-                                        .on_hover_text(tr(ui, "Choose a moment"))
-                                        .clicked()
-                                    {
-                                        seek = Some(event.clock);
-                                        ui.close();
-                                    }
-                                    participants(ui, event, &feed.heroes, icons, catalog);
-                                });
-                            }
-                        });
-                });
-        });
-    });
-    seek
-}
 
 pub(super) fn rail(
     ui: &mut Ui,
@@ -169,12 +78,25 @@ pub(super) fn rail(
             egui::Slider::new(&mut clock, first..=last)
                 .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.0 })
                 .smart_aim(false)
+                .clamping(egui::SliderClamping::Edits)
                 .step_by(1.0)
                 .show_value(false)
                 .trailing_fill(true),
         )
         .labelled_by(label);
-    let mut seek = slider.changed().then_some(clock);
+    // On a long match a single screen pixel can span several snapshots.
+    // The visible ends of the track must still select the first and last one.
+    let thumb_width = 5.0;
+    let edge = slider.interact_pointer_pos().and_then(|pos| {
+        if pos.x <= rect.left() + thumb_width / 2.0 {
+            Some(first)
+        } else if pos.x >= rect.right() - thumb_width / 2.0 {
+            Some(last)
+        } else {
+            None
+        }
+    });
+    let mut seek = edge.or_else(|| slider.changed().then_some(clock));
     let hover = slider.hover_pos();
     let mut dead_hint = None;
     let rail_h = ui.spacing().slider_rail_height;
@@ -259,7 +181,7 @@ pub(super) fn rail(
     }
     let thumb = Rect::from_center_size(
         pos2(x(seek.unwrap_or(clock)), rect.center().y),
-        vec2(5.0, height.min(16.0)),
+        vec2(thumb_width, height.min(16.0)),
     );
     ui.painter().rect(
         thumb,

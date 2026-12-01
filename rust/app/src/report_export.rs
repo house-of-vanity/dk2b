@@ -71,6 +71,7 @@ pub(crate) fn export(
         chat: include_chat.then(|| chat(&db, match_id)).transpose()?,
         timeline: json!({
             "notes": crate::dev_notes::notes(&db, match_id)?,
+            "heroes": crate::kill_events::heroes(&db, match_id)?,
             "events": crate::kill_events::local_marks(&db, match_id)?,
             "tavern": crate::tavern::intervals(&db, match_id)?,
             "sessions": sessions(&db, match_id)?,

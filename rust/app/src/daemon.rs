@@ -482,10 +482,8 @@ async fn ingest(State(state): State<AppState>, bytes: Bytes) -> Response {
             s.share_local(&party);
             return Ok((json!({"saved":false,"reason":"Recording paused"}),None));
         }
-        if let Some(id) = s.live_match_id.filter(|_| s.live.as_ref().is_some_and(|old| old["map"]["matchid"] == clean["map"]["matchid"])) {
-            crate::draft::inherit(s.store.connection(), id, &mut clean)?;
-            crate::draft::observe_peers(&mut clean, &s.team.members(Some(id)));
-        }
+        // append inherits the committed roster after resolving the capture. Two
+        // unrelated bot games can both report zero in map.matchid.
         match s.store.append(&clean, received) {
             Ok(id) => {
                 s.farm.observe(id,&clean);

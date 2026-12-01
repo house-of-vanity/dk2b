@@ -4335,6 +4335,10 @@ Hide item suggestions	おすすめを閉じる
 Show item suggestions	おすすめを開く
 No current item suggestions.	現在、新しいおすすめはありません。
 Balance	バランス
+Recommendations	おすすめ
+Spells ready	スキル使用可能
+Combo mana unknown	コンボの消費マナ不明
+−{0} mana	マナ −{0}
 Survivability	生存力
 Control	妨害
 Support	サポート
@@ -4400,9 +4404,6 @@ Vital stats	基礎能力
 Attack	攻撃
 Apply setup	設定を適用
 Open replay overlay	リプレイのオーバーレイを開く
-Item advice	アイテム提案
-AI item suggestions saved at this moment	この時点で記録されたAIのアイテム提案
-No item suggestions saved at this moment	この時点で記録されたアイテム提案はありません
 Distance: {0} units	距離: {0} ユニット
 {0} units · closing	{0} ユニット · 接近中
 {0} units · moving away	{0} ユニット · 離れています

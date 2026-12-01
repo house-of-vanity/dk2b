@@ -525,6 +525,12 @@ fn developer_badge_and_note_popup_preserve_overlay_geometry_and_cancel_the_mark(
             assert!(marked.labels.iter().any(|l|l.text==label.text && l.rect==label.rect),"Dev mode moved {}",label.text);
         }
         let beta=visible(&marked.labels,"β",size).rect.center();
+        let beta_target = Rect::from_center_size(beta, egui::vec2(18., 16.));
+        let tp = visible(&marked.labels, crate::phosphor::glyph("sign-out"), size).rect;
+        let draft = visible(&marked.labels, crate::phosphor::glyph("users"), size).rect;
+        assert!(beta_target.top() > tp.bottom());
+        assert!(beta_target.right() < draft.left() && beta_target.y_range().contains(draft.center().y),
+            "Note {beta_target:?}, draft {draft:?}, teleport {tp:?}, Vulkan {vulkan}");
         for pressed in [true,false] { overlay_layout(&ctx,&mut app,size,vec![egui::Event::PointerMoved(beta),egui::Event::PointerButton{pos:beta,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]); }
         let pending=commands.try_iter().find_map(|cmd|if let ClientCommand::SaveDevNote{id,match_id,clock,comment}=cmd {Some((id,match_id,clock,comment))}else{None}).expect("Click must create a note immediately");
         assert_eq!(pending.1,MATCH); assert_eq!(pending.2,Some(760.)); assert!(pending.3.is_empty());
@@ -658,6 +664,78 @@ fn overlay_gesture(
 }
 
 #[test]
+fn vulkan_recommendation_icons_show_each_category_on_hover() {
+    use crate::model::{BuildPurpose, OverlayPlan};
+    let (mut app, _commands, _dir) = archived_app();
+    app.interactive = true;
+    let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+    snapshot.live_match_id = Some(MATCH);
+    snapshot.live = Some(snapshot.selected.as_ref().unwrap().latest.clone());
+    snapshot.overlay_plan = Some(OverlayPlan { selected_intent: "self".into(), ..Default::default() });
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(true);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("vulkan_backend"), true));
+    crate::i18n::install(&ctx, Language::Russian);
+    let size = egui::vec2(1280., 720.);
+    let mut time = 0.;
+    let mut frame = |events| {
+        time += 0.2;
+        frame_labels(ctx.run(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events, time: Some(time), ..Default::default()
+        }, |ctx| { app.overlay_panel(ctx); }))
+    };
+    frame(vec![]);
+    let hud = frame(vec![]);
+    for purpose in BuildPurpose::SHOP_FOCUSES {
+        let icon = visible(&hud, crate::phosphor::glyph(purpose.icon()), size).rect;
+        frame(vec![egui::Event::PointerMoved(icon.center())]);
+        frame(vec![]);
+        let labels = frame(vec![]);
+        let name = purpose.label(Language::Russian);
+        let tip = visible(&labels, name, size).rect;
+        assert!(tip.distance_to_pos(icon.center()) < 36., "{name}");
+        assert_eq!(labels.iter().filter(|l| l.text == name).count(), 1);
+    }
+}
+
+#[test]
+fn vulkan_farm_hover_has_an_opaque_compact_card_outside_the_hud() {
+    let (mut app, _commands, _dir) = archived_app();
+    let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+    snapshot.live_match_id = Some(MATCH);
+    snapshot.live = Some(snapshot.selected.as_ref().unwrap().latest.clone());
+    snapshot.metrics.gpm = Some(130.);
+    app.prefs.opacity = 0.4;
+    app.interactive = true;
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(true);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("vulkan_backend"), true));
+    let size = egui::vec2(1280., 720.);
+    let mut draw = |events| ctx.run(egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+        events, ..Default::default()
+    }, |ctx| { app.overlay_panel(ctx); });
+    let _ = draw(vec![]);
+    let labels = frame_labels(draw(vec![]));
+    let source = visible(&labels, "GPM 130", size).rect.center();
+    let _ = draw(vec![egui::Event::PointerMoved(source)]);
+    let mut output = draw(vec![]);
+    for _ in 0..15 { output = draw(vec![]); }
+    let frame = output.shapes.iter().find_map(|s| match &s.shape {
+        Shape::Rect(r) if r.fill == Color32::from_rgb(16, 23, 32) => Some(r.rect),
+        _ => None,
+    }).expect("opaque HUD tooltip");
+    let hud = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("hud_bounds", egui::ViewportId::ROOT)))).unwrap();
+    assert!(!hud.intersects(frame));
+    assert!((frame.width() - 196.).abs() < 1.);
+    let labels = frame_labels(output);
+    for title in ["Per minute", "Gold", "XP", "You"] {
+        assert!(frame.contains_rect(visible(&labels, title, size).rect));
+    }
+}
+
+#[test]
 fn hud_last_players_mana_clears_the_purchase_heading() {
     use crate::team_state::{TeamFrame, TeamMember};
     let (mut app, _commands, _dir) = archived_app();
@@ -679,7 +757,7 @@ fn hud_last_players_mana_clears_the_purchase_heading() {
                 }).collect();
                 let hud = overlay_layout(&ctx, &mut app, size, vec![]);
                 let mana = visible(&hud.labels, &(210+players-1).to_string(), size);
-                let heading = visible(&hud.labels, "Balance", size);
+                let heading = visible(&hud.labels, "Recommendations", size);
                 assert!(mana.clip.expand(0.5).contains_rect(mana.rect));
                 assert!(mana.rect.bottom() < heading.rect.top());
             }
@@ -688,7 +766,7 @@ fn hud_last_players_mana_clears_the_purchase_heading() {
 }
 
 #[test]
-fn idle_hud_lists_self_first_and_excludes_offline_contacts_from_names_and_count() {
+fn idle_hud_lists_self_first_without_redundant_labels_or_offline_contacts() {
     use crate::model::PartyPeer;
     let (mut app, _commands, _dir) = archived_app();
     for compact in [true, false] {
@@ -703,10 +781,10 @@ fn idle_hud_lists_self_first_and_excludes_offline_contacts_from_names_and_count(
         }).into();
         let size = egui::vec2(480.,400.);
         let hud = overlay_layout(&egui::Context::default(), &mut app, size, vec![]);
-        let me = visible(&hud.labels,"Local · You",size).rect;
+        let me = visible(&hud.labels,"Local",size).rect;
         let peer = visible(&hud.labels,"Other",size).rect;
-        let heading = visible(&hud.labels,"Online contacts · 1",size).rect;
-        assert!(heading.bottom() <= me.top() && me.bottom() < peer.top());
+        assert!(me.bottom() < peer.top());
+        assert!(!hud.labels.iter().any(|l| l.text.contains("Online contacts") || l.text.contains("· You")));
         assert!((me.left() - peer.left()).abs() < 1.);
         assert!((peer.center().y - me.center().y - 24.).abs() < 1.);
         assert!(!hud.labels.iter().any(|l| l.text.contains("Hidden")));
@@ -736,13 +814,13 @@ fn teammate_cooldown_repaints_without_a_plan_and_archive_uses_its_own_view() {
     let ctx = egui::Context::default();
     let initial = overlay_frame(&ctx, &mut app, vec![]).0;
     let expect_timer = |labels: &[Label], size: Vec2, expected: &str| {
-        let identity = visible(labels, "Purple", size);
+        assert!(!labels.iter().any(|label| label.text == "Purple"));
+        let mana = visible(labels, "600", size);
         let timer = labels
             .iter()
             .filter(|label| {
                 label.text == expected
-                    && label.rect.center().y >= identity.rect.center().y
-                    && label.rect.center().y <= identity.rect.center().y + 15.
+                    && (label.rect.center().y - mana.rect.center().y).abs() <= 9.
             })
             .max_by(|a, b| a.rect.right().total_cmp(&b.rect.right()))
             .expect("Right-hand player timer");
@@ -759,7 +837,8 @@ fn teammate_cooldown_repaints_without_a_plan_and_archive_uses_its_own_view() {
     expect_timer(&overlay_frame(&ctx, &mut app, vec![]).0, OVERLAY_SIZE, "30");
     std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).teammates[0].stale = true;
     let stale = overlay_frame(&ctx, &mut app, vec![]).0;
-    assert!(stale.iter().any(|l| l.text == "Purple"));
+    let peer_timer = visible(&initial, "120", OVERLAY_SIZE);
+    assert!(stale.iter().any(|l| l.text == "—" && (l.rect.center().y - peer_timer.rect.center().y).abs() < 9.));
     assert!(!stale.iter().any(|l| l.text == "30"));
     let size = egui::vec2(1200.0, 820.0);
     let ctx = egui::Context::default();
@@ -769,7 +848,7 @@ fn teammate_cooldown_repaints_without_a_plan_and_archive_uses_its_own_view() {
     let team_icon = archive.iter().find(|l| l.text == crate::phosphor::glyph("users") && (l.rect.center().y-header_y).abs()<4.).unwrap();
     click(&ctx, &mut app, size, team_icon.rect.center());
     frame(&ctx, &mut app, size, vec![]);
-    expect_timer(&frame(&ctx, &mut app, size, vec![]), size, "0");
+    expect_timer(&frame(&ctx, &mut app, size, vec![]), size, crate::phosphor::glyph("check"));
 }
 
 #[test]
@@ -783,9 +862,7 @@ fn overlay_drag_starts_on_dashboard_text_empty_space_and_frame_padding() {
     app.interactive = true;
     let ctx = egui::Context::default();
     let layout = overlay_layout(&ctx, &mut app, OVERLAY_SIZE, vec![]);
-    // The current dashboard paints the player's nickname, not a dk2b title.
-    // Derive all hit points from what is actually drawn rather than the old header.
-    let farm = visible(&layout.labels, "Test", OVERLAY_SIZE).rect.center();
+    let farm = visible(&layout.labels, "745", OVERLAY_SIZE).rect.center();
     let panel = layout
         .rectangles
         .iter()
@@ -990,7 +1067,7 @@ fn language_dropdown_updates_settings_archive_and_chart_without_applying_provide
     let history = frame(&ctx, &mut app, size, vec![]);
     for label in [
         "Sniper",
-        &format!("{}  Советы по предметам", crate::phosphor::glyph("coins")),
+        crate::phosphor::glyph("game-controller"),
         crate::phosphor::glyph("database"),
         "Вопрос об этом матче…",
     ] {
@@ -1509,80 +1586,37 @@ fn dota_setup_has_one_explanation_per_hover() {
 }
 
 #[test]
-fn recorded_purchase_popover_preserves_archive_controls_and_updates_at_the_cursor() {
-    use crate::model::{OverlayPlan, PurchaseOption};
-    for size in [egui::vec2(640.0, 480.0), egui::vec2(1200.0, 820.0)] {
-        let (mut app, commands, _directory) = archived_app();
-        let plan = |reason: &str| OverlayPlan {
-            purchases: vec![PurchaseOption {
-                item: "blink".into(),
-                cost: 2250,
-                reason: reason.into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
-            .selected
-            .as_mut()
-            .unwrap()
-            .replay
-            .recorded = Some(plan("Recorded purchase"));
+fn archived_draft_tooltips_identify_contacts_and_public_heroes() {
+    use crate::model::{ArchivedParticipant, PartyPeer};
+    for size in [egui::vec2(640., 480.), egui::vec2(1200., 820.)] {
+        let (mut app, _commands, _dir) = archived_app();
+        let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+        snapshot.party.contacts.push(PartyPeer {
+            endpoint_id: "peer".into(), nickname: "My contact".into(),
+            online: false, avatar_hash: None, game: None, probe: None,
+        });
+        let combat = &mut snapshot.selected.as_mut().unwrap().combat;
+        combat.heroes[0] = Some("axe".into());
+        combat.heroes[5] = Some("lich".into());
+        combat.party_slots[0] = Some(ArchivedParticipant::Peer {
+            endpoint_id: "peer".into(), nickname: "Archived name".into(),
+        });
         let ctx = egui::Context::default();
-        install_font(&ctx);
+        ctx.style_mut(|s| {
+            s.interaction.tooltip_delay = 0.;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
         frame(&ctx, &mut app, size, vec![]);
-        let baseline = frame(&ctx, &mut app, size, vec![]);
-        let advice = format!("{}  Item advice", crate::phosphor::glyph("coins"));
-        let names = [advice.as_str(), "HP", "Assistant", "Ask about this match…"];
-        let expected: Vec<_> = names
-            .iter()
-            .map(|name| visible(&baseline, name, size).rect)
-            .collect();
-        click(&ctx, &mut app, size, expected[0].center());
-        frame(&ctx, &mut app, size, vec![]);
-        let opened = frame(&ctx, &mut app, size, vec![]);
-        visible(&opened, "Recorded purchase", size);
-        for (name, rect) in names.iter().zip(&expected) {
-            assert_eq!(visible(&opened, name, size).rect, *rect);
+        let page = frame(&ctx, &mut app, size, vec![]);
+        for (team, hero, is_contact) in [("Radiant", "Axe", true), ("Dire", "Lich", false)] {
+            let label = visible(&page, team, size).rect;
+            let tile = egui::pos2(label.left() + 46., label.center().y);
+            frame(&ctx, &mut app, size, vec![egui::Event::PointerMoved(tile)]);
+            frame(&ctx, &mut app, size, vec![]);
+            let hovered = frame(&ctx, &mut app, size, vec![]);
+            visible(&hovered, hero, size);
+            assert_eq!(hovered.iter().any(|label| label.text == "My contact"), is_contact);
         }
-        // The open surface follows the selected recording state without
-        // allocating room in the snapshot/transcript beneath its anchor.
-        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
-            .selected
-            .as_mut()
-            .unwrap()
-            .replay
-            .recorded = Some(plan("Purchase at another cursor"));
-        let updated = frame(&ctx, &mut app, size, vec![]);
-        visible(&updated, "Purchase at another cursor", size);
-        for (name, rect) in names.iter().zip(&expected) {
-            assert_eq!(visible(&updated, name, size).rect, *rect);
-        }
-        frame(
-            &ctx,
-            &mut app,
-            size,
-            vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Default::default(),
-            }],
-        );
-        let closed = frame(&ctx, &mut app, size, vec![]);
-        assert!(
-            !closed
-                .iter()
-                .any(|label| label.text.contains("Purchase at another cursor"))
-        );
-        for (name, rect) in names.iter().zip(&expected) {
-            assert_eq!(visible(&closed, name, size).rect, *rect);
-        }
-        assert!(
-            commands.try_recv().is_err(),
-            "Opening recorded advice must not contact AI"
-        );
     }
 }
 
@@ -1597,19 +1631,29 @@ fn history_kill_feed_labels_both_players_and_seeks_from_the_list() {
         detail.combat.kills = vec![
             HeroKill { clock: 715., killer: Some(7), victim: Some(2) },
             HeroKill { clock: 511., killer: None, victim: Some(1) },
+            HeroKill { clock: 511., killer: Some(2), victim: Some(9) },
         ];
         let ctx = egui::Context::default();
         install_font(&ctx);
         frame(&ctx, &mut app, size, vec![]);
         let labels = frame(&ctx, &mut app, size, vec![]);
         assert!(visible(&labels, "Axe", size).rect.right() < visible(&labels,"Lion",size).rect.left());
-        click(&ctx,&mut app,size,visible(&labels,"Kill feed  2 ▾",size).rect.center());
+        let button = format!("{}  Kill feed  3", crate::phosphor::glyph("sword"));
+        click(&ctx,&mut app,size,visible(&labels,&button,size).rect.center());
         frame(&ctx, &mut app, size, vec![]);
         let menu = frame(&ctx, &mut app, size, vec![]);
         visible(&menu,"Unknown player",size);
         visible(&menu,"Radiant 2",size);
-        click(&ctx,&mut app,size,visible(&menu,&clock_label(511.),size).rect.center());
+        click(&ctx,&mut app,size,visible(&menu,"Radiant 2",size).rect.center());
         assert!(commands.try_iter().any(|c| matches!(c,ClientCommand::SeekMatch { match_id:MATCH, clock_seconds } if clock_seconds==511.)));
+        let menu = frame(&ctx, &mut app, size, vec![]);
+        click(&ctx, &mut app, size, visible(&menu, "Dire 5", size).rect.center());
+        let menu = frame(&ctx, &mut app, size, vec![]);
+        assert_eq!(menu.iter().filter(|label| label.text == "Dire 5").count(), 2,
+            "The summary must follow the chosen kill even at the same timestamp");
+        let selected = visible(&menu, &clock_label(715.), size);
+        click(&ctx, &mut app, size, selected.rect.center());
+        assert!(commands.try_iter().any(|c| matches!(c,ClientCommand::SeekMatch { match_id:MATCH, clock_seconds } if clock_seconds==715.)));
     }
 }
 

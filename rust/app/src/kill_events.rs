@@ -232,7 +232,75 @@ pub fn kills(
 }
 
 pub fn history(db: &Connection, match_id: i64) -> Result<CombatHistory> {
-    let kills = kills(db, match_id, i64::MAX, None, -1)?;
+    use crate::model::ArchivedParticipant;
+    let raw = final_packet(db, match_id)?;
+    let mut combat = CombatHistory {
+        heroes: roster(&raw),
+        kills: kills(db, match_id, i64::MAX, None, -1)?,
+        ..Default::default()
+    };
+    // The durable per-peer heads survive disconnects and are independent of the replay cursor.
+    let mut stmt = db.prepare_cached("SELECT endpoint_id,nickname,frame FROM teammate_heads WHERE match_id=?1 ORDER BY received_ms")?;
+    let mut rows = stmt.query([match_id])?;
+    let mut played_together = false;
+    while let Some(row) = rows.next()? {
+        let frame: crate::team_state::TeamFrame = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        played_together = true;
+        if let Some(slot) = archive_slot(
+            &mut combat.heroes,
+            &frame.team,
+            &frame.state["player"],
+            &frame.state["hero"],
+        ) {
+            combat.party_slots[slot] = Some(ArchivedParticipant::Peer {
+                endpoint_id: row.get(0)?,
+                nickname: row.get(1)?,
+            });
+        }
+    }
+    if played_together
+        && let Some(team) = raw["player"]["team_name"].as_str()
+        && let Some(slot) = archive_slot(&mut combat.heroes, team, &raw["player"], &raw["hero"])
+    {
+        combat.party_slots[slot] = Some(ArchivedParticipant::Local);
+    }
+    Ok(combat)
+}
+
+fn archive_slot(
+    heroes: &mut [Option<String>; 10],
+    team: &str,
+    player: &Value,
+    unit: &Value,
+) -> Option<usize> {
+    let hero = crate::observed_enemies::player_hero(unit);
+    let offset = match team {
+        "radiant" => 0,
+        "dire" => 5,
+        _ => return None,
+    };
+    if let Some(slot) = crate::draft::player_slot(player, Some(team)).map(|n| n as usize) {
+        if heroes[slot].is_none()
+            && !hero.is_some_and(|id| {
+                heroes[offset..offset + 5]
+                    .iter()
+                    .any(|entry| entry.as_deref() == Some(id))
+            })
+        {
+            heroes[slot] = hero.map(str::to_owned);
+        }
+        if hero.is_none() || heroes[slot].as_deref() == hero {
+            return Some(slot);
+        }
+    }
+    // Older agents reported only a participant ID, which is not a scoreboard position.
+    let hero = hero?;
+    let mut matches = (offset..offset + 5).filter(|&i| heroes[i].as_deref() == Some(hero));
+    let slot = matches.next()?;
+    matches.next().is_none().then_some(slot)
+}
+
+fn final_packet(db: &Connection, match_id: i64) -> Result<Value> {
     let raw: String = db.query_row(
         "SELECT raw_json FROM gsi_packets WHERE match_id=? ORDER BY id DESC LIMIT 1",
         [match_id],
@@ -240,12 +308,19 @@ pub fn history(db: &Connection, match_id: i64) -> Result<CombatHistory> {
     )?;
     let mut raw = serde_json::from_str(&raw)?;
     crate::draft::observe(&mut raw);
-    let heroes = std::array::from_fn(|i| {
+    Ok(raw)
+}
+
+fn roster(raw: &Value) -> [Option<String>; 10] {
+    std::array::from_fn(|i| {
         raw["dk2b_draft"][i.to_string()]["hero"]
             .as_str()
             .map(str::to_owned)
-    });
-    Ok(CombatHistory { heroes, kills })
+    })
+}
+
+pub fn heroes(db: &Connection, match_id: i64) -> Result<[Option<String>; 10]> {
+    Ok(roster(&final_packet(db, match_id)?))
 }
 
 #[cfg(test)]
@@ -265,6 +340,50 @@ mod tests {
         json!({"event_type":"generic_event","game_time":time.floor() as i64+110,
             "data":json!({"type":"CHAT_MESSAGE_HERO_KILL","playerid1":victim,
                           "playerid2":killer,"time":time,"value":200}).to_string()})
+    }
+
+    #[test]
+    fn archived_party_survives_disconnect_and_rewinding_before_first_peer_frame() -> Result<()> {
+        use crate::model::ArchivedParticipant;
+        use crate::team_state::{self, TeamFrame, TeamMember};
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let mut raw = packet(1, Value::Null);
+        crate::draft::assign(&mut raw, 2, Some("lich"))?;
+        let id = store.append(&raw, 100)?;
+        assert!(
+            store
+                .detail(id)?
+                .combat
+                .party_slots
+                .iter()
+                .all(Option::is_none)
+        );
+        let mut peer = packet(10, Value::Null);
+        peer["hero"]["name"] = json!("npc_dota_hero_axe");
+        peer["player"]["team_slot"] = json!(1);
+        peer["player"]["steamid"] = json!("200");
+        let member = TeamMember {
+            endpoint_id: "peer-id".into(),
+            nickname: "Archived name".into(),
+            frame: TeamFrame::from_gsi(&peer).unwrap(),
+            stale: false,
+            proximity_trend: None,
+        };
+        team_state::record(store.connection(), id, &member, 200)?;
+        team_state::record_stale(store.connection(), id, "peer-id", 20., 300)?;
+        let detail = store.detail_at(id, Some(1.))?;
+        assert!(detail.teammates.is_empty());
+        assert!(matches!(
+            detail.combat.party_slots[0],
+            Some(ArchivedParticipant::Local)
+        ));
+        assert!(
+            matches!(&detail.combat.party_slots[1], Some(ArchivedParticipant::Peer { endpoint_id, nickname }) if endpoint_id == "peer-id" && nickname == "Archived name")
+        );
+        assert!(detail.combat.party_slots[2..].iter().all(Option::is_none));
+        assert_eq!(detail.combat.heroes[1].as_deref(), Some("axe"));
+        assert_eq!(detail.combat.heroes[2].as_deref(), Some("lich"));
+        Ok(())
     }
 
     #[test]

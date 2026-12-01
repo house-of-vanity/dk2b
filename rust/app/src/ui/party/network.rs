@@ -279,11 +279,10 @@ pub(super) fn overlay_roster(ui: &mut Ui, icons: &mut Icons, network: &PartySnap
         ui.weak(l.text("Connecting…"));
         return;
     }
-    let online = || network.contacts.iter().filter(|p| p.online && p.endpoint_id != network.endpoint_id);
+    let online = network.contacts.iter().filter(|p| p.online && p.endpoint_id != network.endpoint_id);
     ui.spacing_mut().item_spacing = egui::vec2(5., 2.);
-    ui.label(RichText::new(format!("{} · {}", l.text("Online contacts"), online().count())).small().color(GREEN));
     egui::ScrollArea::vertical().id_salt("hud_online_contacts").max_height(94.).show(ui, |ui| {
-        for peer in std::iter::once(None).chain(online().map(Some)) {
+        for peer in std::iter::once(None).chain(online.map(Some)) {
             let (row, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.), egui::Sense::hover());
             let portrait = egui::Rect::from_center_size(
                 egui::pos2(row.left() + 14., row.center().y), egui::Vec2::splat(17.));
@@ -299,8 +298,7 @@ pub(super) fn overlay_roster(ui: &mut Ui, icons: &mut Icons, network: &PartySnap
                         egui::Stroke::new(2.0_f32, GREEN));
                     avatar(ui, icons, portrait, network.avatar_hash.as_deref(), &network.nickname, !network.invisible);
                     response.hud_hover(l.text(if network.invisible { "Invisible" } else { "Online" }));
-                    let name = if network.nickname.is_empty() { l.text("You").to_owned() }
-                        else { format!("{} · {}", network.nickname, l.text("You")) };
+                    let name = if network.nickname.is_empty() { l.text("You") } else { &network.nickname };
                     RichText::new(name).strong().color(GREEN)
                 }
             };

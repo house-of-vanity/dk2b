@@ -334,7 +334,6 @@ impl BuddyApp {
                 output,
                 self.prefs.vulkan_position,
                 self.vulkan.hud_pixels.into(),
-                self.prefs.opacity,
                 self.interactive,
             );
         }

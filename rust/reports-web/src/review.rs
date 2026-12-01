@@ -10,6 +10,7 @@ pub struct Review {
     pub formatted: Option<String>,
     pub failed_frame: bool,
     pub loading: Option<Cursor>,
+    pub heroes: [Option<String>; 10],
     pub timeline: dk2b_report_types::ArchiveTimeline,
 }
 
@@ -25,6 +26,11 @@ impl Review {
             .collect();
         times.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         Ok(Self {
+            heroes: report
+                .timeline
+                .get("heroes")
+                .and_then(|heroes| serde_json::from_value(heroes.clone()).ok())
+                .unwrap_or_default(),
             timeline: serde_json::from_value(report.timeline.clone()).unwrap_or_default(),
             cursor: report.cursor,
             report,
@@ -61,24 +67,6 @@ impl Review {
                 requested_clock: Some(clock),
             });
         }
-    }
-
-    #[cfg(test)]
-    pub fn slider(&mut self, ui: &mut egui::Ui, low: f64, high: f64) -> egui::Response {
-        let mut clock = self.clock().unwrap_or(low);
-        ui.spacing_mut().slider_width = (ui.available_width() - 1.).max(1.);
-        let response = ui.add_enabled(
-            high > low,
-            egui::Slider::new(&mut clock, low..=high)
-                .show_value(false)
-                // Imported fractional anchors must survive rendering, including on a pause.
-                .clamping(egui::SliderClamping::Edits)
-                .step_by(1.),
-        );
-        if response.changed() {
-            self.seek(clock);
-        }
-        response
     }
 
     pub fn step(&mut self, delta: isize) {
@@ -158,10 +146,8 @@ mod tests {
             ], "plans":[],"teammates":[],"chat":null,"timeline":{}
         })).unwrap();
         let mut view = Review::new(r).unwrap();
+        assert!(view.heroes.iter().all(Option::is_none));
         assert!(view.timeline.events.is_empty());
-        let _ = egui::Context::default().run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| view.slider(ui, 90., 120.));
-        });
         assert_eq!(view.packet().id, 18);
         assert_eq!(view.clock(), Some(104.5));
         assert_eq!(view.bounds(), Some((90., 120.)));

@@ -20,7 +20,7 @@ impl BuddyApp {
             self.dev_note.open = false;
         }
     }
-    pub(super) fn dev_note_button(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
+    pub(super) fn dev_note_button(&mut self, ctx: &egui::Context, right_top: egui::Pos2) {
         if !self.dev_mode() {
             self.close_dev_note();
             return;
@@ -41,13 +41,16 @@ impl BuddyApp {
         let size = egui::vec2(18., 16.);
         let anchor = egui::Area::new(egui::Id::new("dev_beta_badge"))
             .order(egui::Order::Foreground)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .fixed_pos(bounds.right_top() + egui::vec2(-2., 2.))
+            .fixed_pos(right_top - egui::vec2(size.x, 0.))
             .default_size(size)
             .sense(egui::Sense::hover())
             .movable(false)
             .constrain(false)
             .show(ctx, |ui| {
+                if crate::vulkan_overlay::is_context(ctx) {
+                    ui.multiply_opacity(self.prefs.opacity);
+                }
+                ui.set_width(size.x);
                 ui.spacing_mut().button_padding = egui::Vec2::ZERO;
                 ui.spacing_mut().interact_size = size;
                 let ink = if available {
@@ -58,7 +61,7 @@ impl BuddyApp {
                 ui.add_sized(
                     size,
                     egui::Button::new(egui::RichText::new("β").size(13.).color(ink))
-                        .fill(egui::Color32::from_rgb(24, 31, 39)),
+                        .frame(false),
                 )
             })
             .inner;

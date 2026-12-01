@@ -43,6 +43,7 @@ pub fn classify(v: &Value, own_account: Option<&str>) -> Result<(), String> {
             text_at(v, "/map/game_state").as_str(),
             "DOTA_GAMERULES_STATE_HERO_SELECTION"
                 | "DOTA_GAMERULES_STATE_STRATEGY_TIME"
+                | "DOTA_GAMERULES_STATE_TEAM_SHOWCASE"
                 | "DOTA_GAMERULES_STATE_PRE_GAME"
                 | "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"
                 | "DOTA_GAMERULES_STATE_POST_GAME"
@@ -233,15 +234,28 @@ impl Store {
         let account = text_at(packet, "/player/steamid");
         let mut next_local = None;
         let mut legacy_key = None;
-        let id = if is_local_test(packet) {
+        let id = if let Some(real) = positive_match_id(packet) {
+            // Some games acquire their public ID only after hero selection.
+            if let Some(old) = self.local_game.as_ref().filter(|old| {
+                old.account == account && old.id.starts_with("local:")
+                    && old.state.continues_draft(&local_resume::Stamp::from(packet), received.saturating_sub(old.received))
+            }) {
+                legacy_key = Some(old.id.clone());
+            } else if is_local_test(packet)
+                && self.local_game.as_ref().is_none_or(|old| old.id != real || old.account != account)
+            {
+                legacy_key = local_resume::legacy_positive(&self.db, &account, &real)?;
+            }
+            if is_local_test(packet) {
+                next_local = Some(local_resume::Capture {
+                    id: real.clone(), account: account.clone(), state: local_resume::Stamp::from(packet), received,
+                });
+            }
+            real
+        } else if is_local_test(packet) {
             let stamp = local_resume::Stamp::from(packet);
             let old = self.local_game.as_ref();
-            let id = if let Some(real) = positive_match_id(packet) {
-                if old.is_none_or(|o| o.id != real || o.account != account) {
-                    legacy_key = local_resume::legacy_positive(&self.db, &account, &real)?;
-                }
-                real
-            } else if let Some(old) = old.filter(|o| {
+            let id = if let Some(old) = old.filter(|o| {
                 o.account == account
                     && !o.state.starts_new_game(&stamp)
                     && (0..=60_000).contains(&received.saturating_sub(o.received))
@@ -581,6 +595,51 @@ mod tests {
         p["items"] = json!({"slot0":{"name":"item_blink"}});
         p["abilities"] = json!({"ability0":{"name":"axe_berserkers_call","level":3}});
         p
+    }
+
+    #[test]
+    fn unfinished_draft_survives_showcase_and_loading_then_accepts_late_picks() -> Result<()> {
+        for (showcase, online_id, next_hero, same_game) in [
+            (true, "0", "axe", true),
+            (false, "0", "axe", true),
+            (true, "1234", "axe", true),
+            (false, "0", "lion", false),
+        ] {
+            let mut store = Store::open(Path::new(":memory:"))?;
+            let mut raw = sanitize(packet("0"));
+            raw["map"]["game_state"] = json!("DOTA_GAMERULES_STATE_STRATEGY_TIME");
+            raw["map"]["game_time"] = json!(50);
+            raw["map"]["clock_time"] = json!(0);
+            raw["player"]["team_slot"] = json!(0);
+            let id = store.append(&raw, 1000)?;
+            let mut edited = raw.clone();
+            crate::draft::assign(&mut edited, 7, Some("lich"))?;
+            store.append(&edited, 1100)?;
+            if showcase {
+                raw["map"]["game_state"] = json!("DOTA_GAMERULES_STATE_TEAM_SHOWCASE");
+                assert!(classify(&raw, None).is_ok());
+                assert_eq!(store.append(&raw, 1200)?, id);
+            } else {
+                store.close_sessions("left eligible match")?;
+            }
+            raw["map"]["matchid"] = json!(online_id);
+            raw["map"]["game_state"] = json!("DOTA_GAMERULES_STATE_PRE_GAME");
+            raw["map"]["game_time"] = json!(67);
+            raw["map"]["clock_time"] = json!(-89);
+            raw["hero"]["name"] = json!(format!("npc_dota_hero_{next_hero}"));
+            let resumed = store.append(&raw, 18_100)?;
+            assert_eq!(resumed == id, same_game);
+            let mut latest = store.detail(resumed)?.latest;
+            if same_game {
+                assert_eq!(latest["dk2b_draft"]["7"]["hero"], "lich");
+                crate::draft::assign(&mut latest, 8, Some("lina"))?;
+                assert_eq!(store.append(&latest, 18_101)?, id);
+                assert_eq!(store.detail(id)?.latest["dk2b_draft"]["8"]["hero"], "lina");
+            } else {
+                assert!(latest["dk2b_draft"]["7"].is_null());
+            }
+        }
+        Ok(())
     }
 
     #[test]

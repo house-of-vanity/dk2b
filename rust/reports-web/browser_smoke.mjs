@@ -76,6 +76,51 @@ try {
     const t=Math.abs(Math.trunc(seconds));
     const expectedTime=(seconds<0?"−":"")+Math.floor(t/60)+":"+String(t%60).padStart(2,"0");
     const expectedHero=opt.hero.replace(/^npc_dota_hero_/,"").replaceAll("_"," ").toLowerCase();
+    const manifest = await (await fetch(new URL("/api/reports/" + address.hash.slice(1), address))).json();
+    const timed = manifest.packets.filter(p => p.clock != null).sort((a,b) => a.clock-b.clock || a.id-b.id);
+    // Locate the painted thumb on the actual canvas at either viewport width.
+    async function track() {
+        const {data} = await cdp("Page.captureScreenshot", {format:"png"});
+        const result = await cdp("Runtime.evaluate", {awaitPromise:true, returnByValue:true,
+            expression:`(async () => {
+                const png = Uint8Array.from(atob("${data}"), c=>c.charCodeAt(0));
+                const img = await createImageBitmap(new Blob([png], {type:"image/png"}));
+                const ctx = new OffscreenCanvas(img.width,img.height).getContext("2d");
+                ctx.drawImage(img,0,0);
+                const pixels = ctx.getImageData(0,0,img.width,img.height).data;
+                const color = (x,y) => {
+                    const i = 4*(y*img.width+x);
+                    return pixels[i]*65536 + pixels[i+1]*256 + pixels[i+2];
+                };
+                const thumb = 0xcddfe5;
+                for(let y=8; y<img.height-8; y++) for(let x=3; x<img.width-3; x++) {
+                    if(color(x,y)!==thumb || color(x,y-5)!==thumb || color(x,y+5)!==thumb) continue;
+                    const cy = y+1;
+                    const bg = color(x+8,cy-7);
+                    let left=x, right=x;
+                    while(left>0 && color(left-1,cy)!==bg) left--;
+                    while(right+1<img.width && color(right+1,cy)!==bg) right++;
+                    if(right-left>90) return {left,right,y:cy};
+                }
+            })()`});
+        assert(result.result.value, "Timeline track missing");
+        return result.result.value;
+    }
+    async function pointer(type,x,y,buttons) {
+        await cdp("Input.dispatchMouseEvent",{type,x,y,button:type==="mouseMoved"?"none":"left",buttons,clickCount:1});
+    }
+    async function expectFrame(expectedClock) {
+        const packet = timed.findLast(p=>p.clock<=expectedClock) || timed[0];
+        for(let i=0;i<80;i++) {
+            const {result} = await cdp("Runtime.evaluate",{expression:'document.querySelector("canvas").getAttribute("aria-label")'});
+            const response = packets.at(-1);
+            if(result.value?.endsWith("#"+packet.id) && response?.status===200 &&
+                response.url.pathname.endsWith("/packets/"+packet.id) &&
+                Number(response.url.searchParams.get("clock"))===expectedClock) return;
+            await wait(60);
+        }
+        assert.fail("Timeline did not load packet "+packet.id+" at "+expectedClock+"; last response "+packets.at(-1)?.url);
+    }
     for(const [width,height] of [[1190,800],[390,710]]){
         packets.length=0;
         await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
@@ -109,6 +154,27 @@ try {
             await wait(300);
             const image=await cdp("Page.captureScreenshot",{format:"png"});
             await writeFile(path.join(opt.screenshots,`reports-${width}.png`),Buffer.from(image.data,"base64"));
+        }
+        if(timed[0].clock < timed.at(-1).clock){
+            const {left,right,y} = await track();
+            await pointer("mousePressed",right,y,1);
+            await pointer("mouseReleased",right,y,0);
+            await expectFrame(timed.at(-1).clock);
+            await pointer("mousePressed",right,y,1);
+            await pointer("mouseMoved",Math.round((left+right)/2),y,1);
+            await pointer("mouseMoved",left,y,1);
+            await pointer("mouseReleased",left,y,0);
+            await expectFrame(timed[0].clock);
+            const low=timed[0].clock, high=timed.at(-1).clock;
+            const events=(manifest.timeline.events || []).filter(e=>e.clock>=low && e.clock<=high);
+            const xOf=e=>Math.max(left+15,Math.min(right-15,left+(right-left)*(e.clock-low)/(high-low)));
+            const mark=events.find(e=>e.clock>low && events.every(s=>s===e || Math.abs(xOf(s)-xOf(e))>32));
+            if(mark){
+                const x=Math.round(xOf(mark));
+                await pointer("mousePressed",x,y-17,1);
+                await pointer("mouseReleased",x,y-17,0);
+                await expectFrame(mark.clock);
+            }
         }
         console.log(`PASS browser ${width}×${height}: ${lastState.title}, packet ${opt["packet-id"]}`);
     }

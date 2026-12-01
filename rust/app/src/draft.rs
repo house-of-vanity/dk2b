@@ -73,7 +73,7 @@ fn add_observed(slots: &mut serde_json::Map<String, Value>, slot: u64, name: &st
     );
 }
 
-fn player_slot(player: &Value, team: Option<&str>) -> Option<u64> {
+pub(crate) fn player_slot(player: &Value, team: Option<&str>) -> Option<u64> {
     if let Some(index) = player["team_slot"].as_u64().filter(|n| *n < 5) {
         match team {
             Some("radiant") => return Some(index),
@@ -134,7 +134,7 @@ pub fn observe(raw: &mut Value) {
     slots.retain(|_, v| v["source"] != "gsi" || v["ordered"] == true);
     if let (Some(slot), Some(hero)) = (
         player_slot(&raw["player"], raw["player"]["team_name"].as_str()),
-        raw["hero"]["name"].as_str(),
+        crate::observed_enemies::player_hero(&raw["hero"]),
     ) {
         add_observed(&mut slots, slot, hero);
     }
@@ -150,7 +150,7 @@ pub fn observe(raw: &mut Value) {
                 continue;
             }
             let slot = player_slot(stats, Some(expected_team));
-            if let (Some(hero), Some(slot)) = (raw["hero"][team][&player]["name"].as_str(), slot) {
+            if let (Some(hero), Some(slot)) = (crate::observed_enemies::player_hero(&raw["hero"][team][&player]), slot) {
                 add_observed(&mut slots, slot, hero);
             }
         }

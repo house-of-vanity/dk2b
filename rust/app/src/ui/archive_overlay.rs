@@ -182,7 +182,7 @@ impl BuddyApp {
             margin,
             1.,
             false,
-            |ui| self.render_overlay_view(ui, Some(&mut window)),
+            |ui| { self.render_overlay_view(ui, Some(&mut window)); },
         );
         let bounds_key = egui::Id::new(("hud_bounds", ctx.viewport_id()));
         ctx.data_mut(|d| d.insert_temp(bounds_key, panel.response.rect));

@@ -173,7 +173,15 @@ pub struct MatchDetail {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CombatHistory {
     pub heroes: [Option<String>; 10],
+    #[serde(default)]
+    pub party_slots: [Option<ArchivedParticipant>; 10],
     pub kills: Vec<HeroKill>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ArchivedParticipant {
+    Local,
+    Peer { endpoint_id: String, nickname: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

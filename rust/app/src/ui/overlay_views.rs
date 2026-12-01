@@ -60,8 +60,9 @@ impl BuddyApp {
         &mut self,
         ui: &mut egui::Ui,
         mut archive: Option<&mut archive_overlay::ArchiveOverlay>,
-    ) {
+    ) -> Option<egui::Pos2> {
         let playback = archive.is_some();
+        let mut note_corner = None;
         let snapshot = match archive.as_ref() {
             Some(a) => Some(a.view.clone()),
             None => self.snapshot.clone(),
@@ -72,7 +73,7 @@ impl BuddyApp {
         };
         let fade = pause.transition(ui);
         let view = resolve(snapshot.as_ref().and_then(|s| s.live.as_ref()), fade >= 0.5);
-        ui.set_opacity(if matches!(view, View::Match | View::Pause) {
+        ui.multiply_opacity(if matches!(view, View::Match | View::Pause) {
             (2. * fade - 1.).abs()
         } else {
             1.
@@ -90,7 +91,7 @@ impl BuddyApp {
                     Some(a) => &mut a.shop_expanded,
                     None => &mut self.prefs.shop_expanded,
                 };
-                let command = crate::overlay_dashboard::show_widget(
+                let (command, corner) = crate::overlay_dashboard::show_widget(
                     ui,
                     snapshot.as_deref(),
                     &mut self.icons,
@@ -100,8 +101,9 @@ impl BuddyApp {
                     expanded,
                 );
                 if playback {
-                    return;
+                    return None;
                 }
+                note_corner = corner;
                 if let Some(command) = command {
                     self.send(command);
                 }
@@ -119,6 +121,7 @@ impl BuddyApp {
         if !playback {
             self.hero_picker(ui);
         }
+        note_corner
     }
 
     fn open_picker(&self, ui: &egui::Ui, slot: u8, anchor: Rect) {
@@ -258,7 +261,11 @@ impl BuddyApp {
         let Some(mut picker) = ui.ctx().data(|d| d.get_temp::<Picker>(picker_id())) else {
             return;
         };
-        if self.snapshot.as_ref().and_then(|s| s.live_match_id) != Some(picker.match_id) {
+        let Some(live_id) = self.snapshot.as_ref().and_then(|s| s.live_match_id) else {
+            // A loading packet can briefly suspend the live view during the showcase.
+            return;
+        };
+        if live_id != picker.match_id {
             ui.ctx().data_mut(|d| d.remove::<Picker>(picker_id()));
             return;
         }
@@ -443,7 +450,7 @@ impl BuddyApp {
     }
 }
 
-fn hero_tile(
+pub(super) fn hero_tile(
     ui: &egui::Ui,
     icons: &mut Icons,
     rect: Rect,

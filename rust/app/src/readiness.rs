@@ -120,20 +120,18 @@ impl State {
         .into()
     }
 }
+fn has_behavior(ability: &Value, tag: &str) -> bool {
+    let matches = |v: &Value| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(tag));
+    let flags = &ability["behavior"];
+    matches(flags) || flags.as_array().is_some_and(|a| a.iter().any(matches))
+}
+
 pub fn state(kind: &str, a: &Value, hero: &Value, definition: Option<&Value>) -> State {
     if kind == "abilities" && a["level"].as_u64() == Some(0) {
         return State::Unlearned;
     }
     let ability_class = ability_kind(a);
-    let has_behavior = |tag: &str| {
-        definition.is_some_and(|d| {
-            let behavior = &d["behavior"];
-            behavior.as_str() == Some(tag)
-                || behavior
-                    .as_array()
-                    .is_some_and(|values| values.iter().any(|v| v == tag))
-        })
-    };
+    let has_behavior = |tag: &str| definition.is_some_and(|d| has_behavior(d, tag));
     let hybrid = kind == "abilities"
         && (ability_class == AbilityKind::AttackModifier
             || has_behavior("Passive")
