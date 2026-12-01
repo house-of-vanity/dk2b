@@ -29,6 +29,8 @@ pub fn glyph(name: &str) -> &'static str {
         "clock-counter-clockwise" => "\u{e1a0}",
         "sign-out" => "\u{e42a}",
         "arrow-clockwise" => "\u{e036}",
+        "arrow-counter-clockwise" => "\u{e038}",
+        "trash" => "\u{e4a6}",
         "x" => "\u{e4f6}",
         "minus" => "\u{e32a}",
         "arrows-out" => "\u{e0a2}",

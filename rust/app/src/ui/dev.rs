@@ -11,6 +11,13 @@ pub(super) struct Editor {
     was_focused: bool,
 }
 impl BuddyApp {
+    pub(super) fn finish_dev_note_view(&mut self, ctx: &egui::Context) {
+        if ctx.data(|d| d.get_temp::<u64>(egui::Id::new("dev_note_rendered")))
+            != Some(ctx.cumulative_frame_nr())
+        {
+            self.close_dev_note();
+        }
+    }
     pub(super) fn dev_mode(&self) -> bool {
         self.snapshot.as_ref().is_some_and(|s| s.dev_mode)
     }
@@ -20,51 +27,60 @@ impl BuddyApp {
             self.dev_note.open = false;
         }
     }
-    pub(super) fn dev_note_button(&mut self, ctx: &egui::Context, right_top: egui::Pos2) {
-        if !self.dev_mode() {
+    pub(super) fn dev_note_block(&mut self, ui: &mut egui::Ui, preview: bool, interactive: bool) {
+        let ctx = ui.ctx().clone();
+        if !preview {
+            let frame = ctx.cumulative_frame_nr();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("dev_note_rendered"), frame));
+        }
+        let size = egui::vec2(18., 20.);
+        if !self.dev_mode() && !preview {
+            ui.allocate_space(size);
             self.close_dev_note();
             return;
         }
-        let l = i18n::current(ctx);
+        let l = i18n::current(&ctx);
         let live_match = self.snapshot.as_ref().and_then(|s| s.live_match_id);
-        if self.dev_note.open && (live_match != Some(self.dev_note.match_id) || !self.interactive) {
+        if !preview
+            && self.dev_note.open
+            && (live_match != Some(self.dev_note.match_id) || !interactive)
+        {
             self.close_dev_note();
         }
-        let available = live_match.is_some() && self.interactive;
+        let available = !preview && live_match.is_some() && interactive;
         let hint = if live_match.is_none() {
             "Waiting for a match"
-        } else if !self.interactive {
+        } else if !interactive {
             "Alt+I · Use overlay"
         } else {
             "Developer note · click to mark this moment"
         };
-        let size = egui::vec2(18., 16.);
-        let anchor = egui::Area::new(egui::Id::new("dev_beta_badge"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(right_top - egui::vec2(size.x, 0.))
-            .default_size(size)
-            .sense(egui::Sense::hover())
-            .movable(false)
-            .constrain(false)
-            .show(ctx, |ui| {
-                if crate::vulkan_overlay::is_context(ctx) {
-                    ui.multiply_opacity(self.prefs.opacity);
-                }
-                ui.set_width(size.x);
+        let anchor = ui
+            .scope(|ui| {
                 ui.spacing_mut().button_padding = egui::Vec2::ZERO;
                 ui.spacing_mut().interact_size = size;
-                let ink = if available {
-                    egui::Color32::from_rgb(255, 195, 95)
-                } else {
-                    MUTED
-                };
                 ui.add_sized(
                     size,
-                    egui::Button::new(egui::RichText::new("β").size(13.).color(ink))
-                        .frame(false),
+                    egui::Button::new(egui::RichText::new("β").size(13.).color(
+                        if available || preview {
+                            egui::Color32::from_rgb(255, 195, 95)
+                        } else {
+                            MUTED
+                        },
+                    ))
+                    .frame(false)
+                    .sense(if preview {
+                        egui::Sense::hover()
+                    } else {
+                        egui::Sense::click()
+                    }),
                 )
             })
             .inner;
+        if preview {
+            anchor.on_hover_text(l.text("Report button"));
+            return;
+        }
         let pressed_open = anchor.id.with("pressed_with_note_open");
         if anchor.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
             ctx.data_mut(|d| d.insert_temp(pressed_open, self.dev_note.open));

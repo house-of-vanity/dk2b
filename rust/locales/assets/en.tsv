@@ -4420,3 +4420,204 @@ Kill feed	Kill feed
 Unknown player	Unknown player
 Killed {0}	Killed {0}
 Killed by {0}	Killed by {0}
+Overlay editor	Overlay editor
+Overlay profile	Overlay profile
+Overlay profile switched	Overlay profile switched
+Overlay layout applied	Overlay layout applied
+Duplicate profile	Duplicate profile
+Delete profile	Delete profile
+Restore default layout	Restore default layout
+Undo	Undo
+Redo	Redo
+Apply	Apply
+Applied	Applied
+Unapplied changes	Unapplied changes
+Copy	Copy
+Structure	Structure
+Add block	Add block
+Main overlay	Main overlay
+Preview	Preview
+Fit	Fit
+Interact	Interact
+Sample	Sample
+Properties	Properties
+Visible	Visible
+Move up	Move up
+Move down	Move down
+Duplicate block	Duplicate block
+Delete block	Delete block
+Move into…	Move into…
+Profile name	Profile name
+Window width	Window width
+Automatic	Automatic
+One active window. Each profile stores its own windows and blocks.	One active window. Each profile stores its own windows and blocks.
+Cannot apply this block operation.	Cannot apply this block operation.
+Players	Players
+Collapsible block	Collapsible block
+Item suggestions	Item suggestions
+Overlay footer	Overlay footer
+Column	Column
+Row	Row
+Text	Text
+Spacer	Spacer
+Pause review	Pause review
+Section	Section
+Resource bars	Resource bars
+Compact numbers	Compact numbers
+Player source	Player source
+All players	All players
+Heading	Heading
+Initially expanded	Initially expanded
+Height	Height
+This block uses the current game data.	This block uses the current game data.
+Right-click to switch overlay profile	Right-click to switch overlay profile
+Default	Default
+GPM / XPM	GPM / XPM
+Draft button	Draft button
+Refresh button	Refresh button
+Connection status	Connection status
+Roshan status	Roshan status
+Data value	Data value
+Conditional block	Conditional block
+Status bar	Status bar
+Recommendation goal	Recommendation goal
+Item count	Item count
+Current direction	Current direction
+Spacing	Spacing
+Divider	Divider
+Combo readiness	Combo readiness
+Data status	Data status
+Paused	Paused
+Hero alive	Hero alive
+Game time	Game time
+HP fraction	HP fraction
+Mana fraction	Mana fraction
+Hero level	Hero level
+Game phase	Game phase
+Player count	Player count
+First item	First item
+Roshan location	Roshan location
+Value	Value
+Game state	Game state
+Missing source	Missing source
+Group…	Group…
+All conditions	All conditions
+Any condition	Any condition
+Negate	Negate
+Any	Any
+Add condition	Add condition
+Negated condition	Negated condition
+Equals	Equals
+Does not equal	Does not equal
+Greater than	Greater than
+At least	At least
+Less than	Less than
+At most	At most
+Is known	Is known
+Is unknown	Is unknown
+Block name	Block name
+Fill remaining width	Fill remaining width
+Fixed width	Fixed width
+Display when…	Display when…
+Keep space while hidden	Keep space while hidden
+Unknown values hide the block. Use Is unknown to handle missing data.	Unknown values hide the block. Use Is unknown to handle missing data.
+ready	ready
+updating	updating
+unavailable	unavailable
+stale	stale
+error	error
+upper_pit	upper_pit
+lower_pit	lower_pit
+moving_upper	moving_upper
+moving_lower	moving_lower
+dead	dead
+Combat sequence	Combat sequence
+Spell count	Spell count
+First spell	First spell
+Open DK2B	Open DK2B
+Overlay controls	Overlay controls
+Exit DK2B	Exit DK2B
+Block width	Width
+Fill width	Fill available
+Keep space	Keep space
+Layout blocks	Layout blocks
+Game blocks	Game blocks
+AI suggestions	AI suggestions
+Match screens	Match screens
+Search blocks	Search blocks
+No matching blocks	No matching blocks
+Drop blocks here	Drop blocks here
+Append to window	Append to window
+Drop inside	Drop inside
+Create row	Create row
+Create column	Create column
+Insert after	Insert after
+Insert before	Insert before
+Place blocks side by side.	Place blocks side by side.
+Stack blocks vertically.	Stack blocks vertically.
+A titled section you can fold.	A titled section you can fold.
+Show its contents when a rule is true.	Show its contents when a rule is true.
+Hero, resources, abilities and readiness in one aligned row.	Hero, resources, abilities and readiness in one aligned row.
+Item suggestions for a chosen goal. Uses AI.	Item suggestions for a chosen goal. Uses AI.
+Recommended spell order. Uses AI.	Recommended spell order. Uses AI.
+Gold and experience per minute.	Gold and experience per minute.
+Open the hero picker from a small button.	Open the hero picker from a small button.
+Refresh all active recommendation tasks.	Refresh all active recommendation tasks.
+Live game connection indicator.	Live game connection indicator.
+Observed Roshan location, available to conditions.	Observed Roshan location, available to conditions.
+Display a game field or another block's output.	Display a game field or another block's output.
+Your own caption or note.	Your own caption or note.
+Leave space between blocks.	Leave space between blocks.
+Your party and online contacts.	Your party and online contacts.
+Hero picks for both teams.	Hero picks for both teams.
+Match summary while the game is paused.	Match summary while the game is paused.
+Report button	Report button
+Vertical alignment	Vertical alignment
+Horizontal alignment	Horizontal alignment
+Align in row	Align in row
+Inherit	Inherit
+Top	Top
+Center	Center
+Bottom	Bottom
+Left	Left
+Right	Right
+View settings	View settings
+Name	Name
+View priority	View priority
+When several views match, the highest priority wins.	When several views match, the highest priority wins.
+Show when any state matches	Show when any state matches
+No states selected: editor preview only.	No states selected: editor preview only.
+New view	New view
+Duplicate view	Duplicate view
+Delete view	Delete view
+Fallback view	Fallback view
+No game data	No game data
+Main menu	Main menu
+Loading match	Loading match
+Waiting for players	Waiting for players
+Strategy time	Strategy time
+Team showcase	Team showcase
+Before horn	Before horn
+Match in progress	Match in progress
+Game paused	Game paused
+Match finished	Match finished
+Match disconnecting	Match disconnecting
+Custom game setup	Custom game setup
+Hero dead	Hero dead
+Health below 25%	Health below 25%
+Daytime	Daytime
+Nighttime	Nighttime
+Loading map	Loading map
+Free layout	Free layout
+Block library	Block library
+All blocks	All blocks
+Select a block to try its settings and preview.	Select a block to try its settings and preview.
+Drag this preview onto the overlay	Drag this preview onto the overlay
+Published values	Published values
+Position	Position
+New profile	New profile
+Create from demo	Create from demo
+Main view	Main view
+Actual size	Actual size
+Drag preview to add	Drag preview to add
+AI block temporarily paused. Refresh to retry.	AI block temporarily paused. Refresh to retry.

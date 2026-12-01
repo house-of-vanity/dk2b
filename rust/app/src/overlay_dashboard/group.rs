@@ -110,8 +110,16 @@ impl<'a> Row<'a> {
 
     fn combo_preview(&self) -> Option<spell_timing::ComboMana> {
         self.timing.combo.filter(|_| {
-            !self.stale && self.raw["hero"]["alive"] == true
-                && self.timing.slots.iter().filter(|s| s.combo_cast).take(2).count() == 2
+            !self.stale
+                && self.raw["hero"]["alive"] == true
+                && self
+                    .timing
+                    .slots
+                    .iter()
+                    .filter(|s| s.combo_cast)
+                    .take(2)
+                    .count()
+                    == 2
         })
     }
 
@@ -120,11 +128,17 @@ impl<'a> Row<'a> {
             return ("—".into(), MUTED, language.text("Stale data"));
         }
         let (value, color, hint) = match &self.timing.timer {
-            Timer::Ready if self.timing.combo.is_none() => ("?".into(), MUTED, language.text("Combo mana unknown")),
-            Timer::Ready if self.timing.combo.is_some_and(|c| c.missing > 0.) => (
-                glyph("drop").into(), GOLD, language.text("Not enough mana"),
+            Timer::Ready if self.timing.combo.is_none() => {
+                ("?".into(), MUTED, language.text("Combo mana unknown"))
+            }
+            Timer::Ready if self.timing.combo.is_some_and(|c| c.missing > 0.) => {
+                (glyph("drop").into(), GOLD, language.text("Not enough mana"))
+            }
+            Timer::Ready => (
+                glyph("check").to_owned(),
+                MINT,
+                language.text("Spells ready"),
             ),
-            Timer::Ready => (glyph("check").to_owned(), MINT, language.text("Spells ready")),
             Timer::Wait {
                 seconds,
                 mana_limited,
@@ -141,7 +155,11 @@ impl<'a> Row<'a> {
             Timer::Dead => ("—".into(), MUTED, language.text("Hero is dead")),
             Timer::AtLeast { seconds, reason } => (
                 format!("≥{seconds}"),
-                if reason.mana_shortage() { MANA_TIMER } else { Color32::WHITE },
+                if reason.mana_shortage() {
+                    MANA_TIMER
+                } else {
+                    Color32::WHITE
+                },
                 reason.text(language),
             ),
             Timer::NoActiveSpells => ("—".into(), MUTED, language.text("No learned active spells")),
@@ -221,6 +239,22 @@ pub(super) fn show(
     draw_rows(ui, &rows, icons, knowledge, false);
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PlayerOptions<'a> {
+    pub bars: bool,
+    pub compact_numbers: bool,
+    pub source: &'a str,
+}
+impl Default for PlayerOptions<'_> {
+    fn default() -> Self {
+        Self {
+            bars: true,
+            compact_numbers: false,
+            source: "all",
+        }
+    }
+}
+
 pub(super) fn show_live(
     ui: &mut Ui,
     snapshot: &UiSnapshot,
@@ -228,6 +262,26 @@ pub(super) fn show_live(
     icons: &mut Icons,
     knowledge: &ChatText,
     compact: bool,
+) {
+    show_configured_players(
+        ui,
+        snapshot,
+        raw,
+        icons,
+        knowledge,
+        compact,
+        PlayerOptions::default(),
+    );
+}
+
+pub(crate) fn show_configured_players(
+    ui: &mut Ui,
+    snapshot: &UiSnapshot,
+    raw: &Value,
+    icons: &mut Icons,
+    knowledge: &ChatText,
+    compact: bool,
+    options: PlayerOptions<'_>,
 ) {
     let (clock, stale) = live_clock(
         &raw["map"],
@@ -245,14 +299,19 @@ pub(super) fn show_live(
             }
         }
     }
-    if let (Some(received), Some(game_clock)) =
-        (snapshot.health.last_received, raw["map"]["clock_time"].as_f64())
-    {
+    if let (Some(received), Some(game_clock)) = (
+        snapshot.health.last_received,
+        raw["map"]["clock_time"].as_f64(),
+    ) {
         let paused = raw["map"]["paused"].as_bool();
         let now = ui.input(|i| i.time);
         for row in &mut rows {
             let key = ui.id().with(("mana_countdown", row.id));
-            let Timer::Wait { seconds, mana_limited: true } = &mut row.timing.timer else {
+            let Timer::Wait {
+                seconds,
+                mana_limited: true,
+            } = &mut row.timing.timer
+            else {
                 ui.data_mut(|d| d.remove::<ManaCountdown>(key));
                 continue;
             };
@@ -261,8 +320,16 @@ pub(super) fn show_live(
                 continue;
             }
             // Without a pause flag only advance when the game clock itself advances.
-            let time = if paused == Some(false) { now } else { game_clock };
-            let stream = egui::Id::new((snapshot.live_match_id, row.raw["hero"]["name"].as_str(), paused));
+            let time = if paused == Some(false) {
+                now
+            } else {
+                game_clock
+            };
+            let stream = egui::Id::new((
+                snapshot.live_match_id,
+                row.raw["hero"]["name"].as_str(),
+                paused,
+            ));
             let sample = ManaSample {
                 received,
                 player_clock: row.observed,
@@ -270,18 +337,38 @@ pub(super) fn show_live(
                 regen: row.metrics.mana_regen,
             };
             let counter = ui.data_mut(|d| {
-                let counter = ManaCountdown::observe(d.get_temp(key), stream, time, game_clock, sample, *seconds);
+                let counter = ManaCountdown::observe(
+                    d.get_temp(key),
+                    stream,
+                    time,
+                    game_clock,
+                    sample,
+                    *seconds,
+                );
                 d.insert_temp(key, counter);
                 counter
             });
             *seconds = counter.remaining(time);
             if paused == Some(false) && *seconds > 1 {
                 let next_tick = counter.deadline - time - f64::from(*seconds - 1);
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(next_tick.clamp(0.001, 1.)));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        next_tick.clamp(0.001, 1.),
+                    ));
             }
         }
     }
-    draw_rows(ui, &rows, icons, knowledge, compact);
+    rows.retain(|row| match options.source {
+        "local" => row.id == "local_player",
+        "team" => row.id != "local_player",
+        _ => true,
+    });
+    let party_spells = rows.iter().map(|r| r.timing.slots.len()).max().unwrap_or(0);
+    for row in &rows {
+        ui.push_id(row.id, |ui| {
+            draw_configured_row(ui, row, icons, knowledge, compact, party_spells, options)
+        });
+    }
 }
 
 // Keep the predicted ready instant fixed through the one-second quantization of GSI.
@@ -326,7 +413,10 @@ impl ManaCountdown {
                 ))
         });
         Self {
-            stream, game_clock, sample, last_draw: time,
+            stream,
+            game_clock,
+            sample,
+            last_draw: time,
             deadline: earlier.map_or(time + f64::from(seconds), |p| p.deadline),
         }
     }
@@ -436,12 +526,19 @@ fn player_hint(
     ui.add(
         egui::Label::new(RichText::new(format!("{} · {hero}", row.nickname)).strong()).truncate(),
     );
-    let shortfall = row.raw["hero"]["mana"].as_f64()
+    let shortfall = row.raw["hero"]["mana"]
+        .as_f64()
         .filter(|_| !row.stale && row.raw["hero"]["alive"] == true)
-        .and_then(|mana| row.timing.slots.iter().filter_map(|s| match s.state {
-            readiness::State::NoMana(Some(cost)) if cost > mana => Some(cost - mana),
-            _ => None,
-        }).reduce(f64::max));
+        .and_then(|mana| {
+            row.timing
+                .slots
+                .iter()
+                .filter_map(|s| match s.state {
+                    readiness::State::NoMana(Some(cost)) if cost > mana => Some(cost - mana),
+                    _ => None,
+                })
+                .reduce(f64::max)
+        });
     let waiting_for_mana = match row.timing.timer {
         Timer::Wait { mana_limited, .. } => mana_limited,
         Timer::Unknown(reason) | Timer::AtLeast { reason, .. } => reason.mana_shortage(),
@@ -454,7 +551,11 @@ fn player_hint(
     }
     if let Some(missing) = shortfall {
         let mut line = language.format("−{0} mana", &[format!("{:.0}", missing.ceil())]);
-        if let Timer::Wait { seconds, mana_limited: true } = row.timing.timer {
+        if let Timer::Wait {
+            seconds,
+            mana_limited: true,
+        } = row.timing.timer
+        {
             line.push_str(&format!(" · {seconds} {}", language.text("s")));
         }
         ui.colored_label(MANA_TIMER, line);
@@ -485,11 +586,17 @@ fn player_hint(
             }
         });
         for (field, regen_field, label, measured) in [
-            ("health", "health_regen", glyph("heart"), row.metrics.hp_regen),
+            (
+                "health",
+                "health_regen",
+                glyph("heart"),
+                row.metrics.hp_regen,
+            ),
             ("mana", "mana_regen", glyph("drop"), row.metrics.mana_regen),
         ] {
             if let Some(n) = row.raw["hero"][field].as_f64() {
-                let rate = row.raw["hero"][regen_field].as_f64()
+                let rate = row.raw["hero"][regen_field]
+                    .as_f64()
                     .filter(|r| r.is_finite() && *r >= 0.)
                     .or(measured);
                 let label = match rate {
@@ -513,11 +620,17 @@ fn player_hint(
                 );
             }
         }
-        let mut items = ["slot0", "slot1", "slot2", "slot3", "slot4", "slot5", "neutral0"]
-            .into_iter().filter_map(|slot| {
-                let id = row.raw["items"][slot]["name"].as_str()?.strip_prefix("item_")?;
-                (!id.is_empty() && id != "empty").then_some((slot, id))
-            }).peekable();
+        let mut items = [
+            "slot0", "slot1", "slot2", "slot3", "slot4", "slot5", "neutral0",
+        ]
+        .into_iter()
+        .filter_map(|slot| {
+            let id = row.raw["items"][slot]["name"]
+                .as_str()?
+                .strip_prefix("item_")?;
+            (!id.is_empty() && id != "empty").then_some((slot, id))
+        })
+        .peekable();
         if items.peek().is_some() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().interact_size.y = 16.;
@@ -526,7 +639,14 @@ fn player_hint(
                         ui.add_space(3.);
                     }
                     let (art, _) = ui.allocate_exact_size(egui::vec2(22., 16.), Sense::hover());
-                    image(ui, art, icons.get(ui.ctx(), "items", id).map(|t| (t, Color32::WHITE)), "coins");
+                    image(
+                        ui,
+                        art,
+                        icons
+                            .get(ui.ctx(), "items", id)
+                            .map(|t| (t, Color32::WHITE)),
+                        "coins",
+                    );
                 }
             });
         }
@@ -800,6 +920,26 @@ fn draw_row(
     compact: bool,
     party_spells: usize,
 ) {
+    draw_configured_row(
+        ui,
+        row,
+        icons,
+        knowledge,
+        compact,
+        party_spells,
+        PlayerOptions::default(),
+    );
+}
+
+fn draw_configured_row(
+    ui: &mut Ui,
+    row: &Row<'_>,
+    icons: &mut Icons,
+    knowledge: &ChatText,
+    compact: bool,
+    party_spells: usize,
+    options: PlayerOptions<'_>,
+) {
     let language = lang(ui);
     let death = death::at(row.raw, row.elapsed, row.stale);
     let unconfirmed_life = death.is_none() && row.raw["hero"]["alive"] != true;
@@ -901,8 +1041,20 @@ fn draw_row(
         .any(|key| row.raw["player"][*key].is_number());
     let kda = (!row.stale && has_score).then(|| crate::hud::kda(row.raw));
     for (index, field, maximum, tint, background) in [
-        (0, "health", "max_health", Color32::from_rgb(157, 66, 75), Color32::from_rgb(52, 33, 40)),
-        (1, "mana", "max_mana", Color32::from_rgb(53, 100, 163), Color32::from_rgb(29, 42, 61)),
+        (
+            0,
+            "health",
+            "max_health",
+            Color32::from_rgb(157, 66, 75),
+            Color32::from_rgb(52, 33, 40),
+        ),
+        (
+            1,
+            "mana",
+            "max_mana",
+            Color32::from_rgb(53, 100, 163),
+            Color32::from_rgb(29, 42, 61),
+        ),
     ] {
         let track = Rect::from_min_size(
             resources.min + egui::vec2(0., 1. + index as f32 * 13.),
@@ -912,11 +1064,18 @@ fn draw_row(
             .then(|| row.raw["hero"][field].as_f64())
             .flatten();
         let digits = match value {
-            Some(v) if field == "health" && v > 5000. => format!("{:.1}k", v / 1000.),
+            Some(v)
+                if (options.compact_numbers && v >= 1000.) || (field == "health" && v > 5000.) =>
+            {
+                format!("{:.1}k", v / 1000.)
+            }
             _ => layout::number(value),
         };
-        painter.rect_filled(track, 2., background);
+        if options.bars {
+            painter.rect_filled(track, 2., background);
+        }
         if let Some(ratio) = value
+            .filter(|_| options.bars)
             .zip(row.raw["hero"][maximum].as_f64())
             .filter(|(_, max)| *max > 0.)
             .map(|(v, max)| (v / max).clamp(0., 1.))
@@ -935,7 +1094,11 @@ fn draw_row(
             Align2::LEFT_CENTER,
             digits,
             FontId::monospace(10.),
-            if value.is_some() { Color32::from_gray(246) } else { MUTED },
+            if value.is_some() {
+                Color32::from_gray(246)
+            } else {
+                MUTED
+            },
         );
         if let Some(score) = kda.as_deref() {
             let (label, size, color) = if index == 0 {
@@ -944,7 +1107,8 @@ fn draw_row(
                 (score, 9., Color32::from_gray(246))
             };
             let available = (track.right() - value_rect.right() - 6.).max(1.);
-            let galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(size), color);
+            let galley =
+                painter.layout_no_wrap(label.to_owned(), FontId::proportional(size), color);
             let galley = if galley.size().x > available {
                 let fit = FontId::proportional(size * available / galley.size().x);
                 painter.layout_no_wrap(label.to_owned(), fit, color)
@@ -1091,7 +1255,10 @@ mod tests {
         let ctx = egui::Context::default();
         let dir = tempfile::tempdir().unwrap();
         let knowledge = ChatText::new(dir.path().into());
-        let mut icons = Icons::new(crate::config::Config { port: 0, ..Default::default() });
+        let mut icons = Icons::new(crate::config::Config {
+            port: 0,
+            ..Default::default()
+        });
         let raw = json!({"hero":{"name":"npc_dota_hero_silencer","alive":true,"mana":502},
             "abilities":{
             "ability0":{"name":"silencer_curse_of_the_silent","level":1,"can_cast":true},
@@ -1126,13 +1293,18 @@ mod tests {
         let ctx = egui::Context::default();
         let dir = tempfile::tempdir().unwrap();
         let knowledge = ChatText::new(dir.path().into());
-        let mut icons = Icons::new(crate::config::Config { port: 0, ..Default::default() });
+        let mut icons = Icons::new(crate::config::Config {
+            port: 0,
+            ..Default::default()
+        });
         let mut raw = json!({
             "hero":{"name":"npc_dota_hero_silencer","alive":true,"mana":73,"mana_regen":2},
             "abilities":{"ability0":{"name":"silencer_curse_of_the_silent","level":1,"cooldown":0,"can_cast":false}},
             "items":{"neutral0":{"name":"item_trusty_shovel"}}
         });
-        for i in 0..6 { raw["items"][format!("slot{i}")] = json!({"name":"item_branches"}); }
+        for i in 0..6 {
+            raw["items"][format!("slot{i}")] = json!({"name":"item_branches"});
+        }
         let snapshot = UiSnapshot::default();
         let roster = rows(&snapshot, &raw, &knowledge, None, Language::English, true);
         let row = &roster[0];
@@ -1144,13 +1316,26 @@ mod tests {
             });
         });
         let text = text_shapes(&output);
-        let status: Vec<_> = text.iter().filter(|(_, _, color)| *color == MANA_TIMER).collect();
+        let status: Vec<_> = text
+            .iter()
+            .filter(|(_, _, color)| *color == MANA_TIMER)
+            .collect();
         assert_eq!(status.len(), 1);
         assert_eq!(status[0].0, "−47 mana · 24 s");
-        assert!(text.iter().any(|(s, _, _)| s == &format!("{} 73 +2.0/s", glyph("drop"))));
-        let items: Vec<_> = text.iter().filter(|(s, _, _)| s == glyph("coins")).collect();
+        assert!(
+            text.iter()
+                .any(|(s, _, _)| s == &format!("{} 73 +2.0/s", glyph("drop")))
+        );
+        let items: Vec<_> = text
+            .iter()
+            .filter(|(s, _, _)| s == glyph("coins"))
+            .collect();
         assert_eq!(items.len(), 7);
-        assert!(items.windows(2).all(|p| p[0].1.center().y == p[1].1.center().y && p[0].1.right() < p[1].1.left()));
+        assert!(
+            items
+                .windows(2)
+                .all(|p| p[0].1.center().y == p[1].1.center().y && p[0].1.right() < p[1].1.left())
+        );
     }
 
     #[test]
@@ -1212,22 +1397,27 @@ mod tests {
         let stream = egui::Id::new("local");
         let mut previous = None;
         let mut tick = |wall: f64, game, packet, seconds, stream| {
-            let sample = ManaSample { received: packet, player_clock: Some(game), mana: None, regen: None };
+            let sample = ManaSample {
+                received: packet,
+                player_clock: Some(game),
+                mana: None,
+                regen: None,
+            };
             let next = ManaCountdown::observe(previous, stream, wall, game, sample, seconds);
             previous = Some(next);
             next.remaining(wall)
         };
-        assert_eq!(tick(0.,   15., 1, 11, stream), 11);
-        assert_eq!(tick(0.4,  15., 2, 10, stream), 11);
-        assert_eq!(tick(1.0,  16., 3, 10, stream), 10);
+        assert_eq!(tick(0., 15., 1, 11, stream), 11);
+        assert_eq!(tick(0.4, 15., 2, 10, stream), 11);
+        assert_eq!(tick(1.0, 16., 3, 10, stream), 10);
         assert_eq!(tick(1.25, 16., 4, 11, stream), 10);
-        assert_eq!(tick(2.0,  16., 4, 11, stream), 9);
-        assert_eq!(tick(3.0,  18., 5, 10, stream), 10); // two seconds above prediction
-        assert_eq!(tick(3.1,  18., 6, 28, stream), 28); // another spell spent mana
-        assert_eq!(tick(3.2,  18., 7,  6, stream), 6);  // mana restored
-        assert_eq!(tick(9.4,  18., 7,  6, stream), 1);  // no new packet
-        assert_eq!(tick(9.5,  -1., 8,  2, stream), 2);  // game clock rewound
-        assert_eq!(tick(9.6,  -1., 9,  3, egui::Id::new("next match")), 3);
+        assert_eq!(tick(2.0, 16., 4, 11, stream), 9);
+        assert_eq!(tick(3.0, 18., 5, 10, stream), 10); // two seconds above prediction
+        assert_eq!(tick(3.1, 18., 6, 28, stream), 28); // another spell spent mana
+        assert_eq!(tick(3.2, 18., 7, 6, stream), 6); // mana restored
+        assert_eq!(tick(9.4, 18., 7, 6, stream), 1); // no new packet
+        assert_eq!(tick(9.5, -1., 8, 2, stream), 2); // game clock rewound
+        assert_eq!(tick(9.6, -1., 9, 3, egui::Id::new("next match")), 3);
     }
 
     #[test]
@@ -1494,8 +1684,9 @@ mod tests {
                         })
                         .collect();
                     assert_eq!(sectors.len(), 2);
-                    for (index, (label, status)) in
-                        [("40", glyph("check")), ("20", "19")].into_iter().enumerate()
+                    for (index, (label, status)) in [("40", glyph("check")), ("20", "19")]
+                        .into_iter()
+                        .enumerate()
                     {
                         let mesh = sectors[index];
                         let center = mesh.vertices[0].pos;
@@ -1776,10 +1967,14 @@ mod tests {
                         ("600", 0.25, Color32::from_rgb(53, 100, 163)),
                     ] {
                         let number = text.iter().find(|(t, _, _)| t == label).unwrap().1;
-                        let bar = output.shapes.iter().find_map(|s| match &s.shape {
-                            egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
-                            _ => None,
-                        }).unwrap();
+                        let bar = output
+                            .shapes
+                            .iter()
+                            .find_map(|s| match &s.shape {
+                                egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
+                                _ => None,
+                            })
+                            .unwrap();
                         let track_width = art[0].left() - SECTION_GAP - bar.left();
                         assert!(track_width >= 64. && bar.height() >= 11.);
                         assert!((bar.width() - track_width * fraction).abs() < 0.01);
@@ -1787,7 +1982,10 @@ mod tests {
                         assert!((bar.center().y - number.center().y).abs() < 1.);
                         let kda = if label == "1595" { "KDA" } else { "12/0/27" };
                         let score = text.iter().find(|(t, _, _)| t == kda).unwrap().1;
-                        assert!(score.left() > number.right() && score.right() <= bar.left() + track_width);
+                        assert!(
+                            score.left() > number.right()
+                                && score.right() <= bar.left() + track_width
+                        );
                         assert!((score.center().y - number.center().y).abs() < 1.);
                     }
                     let neutral = art.pop().unwrap();
@@ -1986,7 +2184,10 @@ mod tests {
                     .expect("Ready local timer");
                 if stale {
                     assert!(!text.iter().any(|(s, _, _)| s == "30"));
-                    assert!(text.iter().any(|(s, rect, _)| s == "—" && rect.top() > local.bottom()));
+                    assert!(
+                        text.iter()
+                            .any(|(s, rect, _)| s == "—" && rect.top() > local.bottom())
+                    );
                     continue;
                 }
                 let (_, remote, color) = text

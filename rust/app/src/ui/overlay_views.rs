@@ -72,6 +72,9 @@ impl BuddyApp {
             None => &mut self.pause_review,
         };
         let fade = pause.transition(ui);
+        let window = self.prefs.layouts.active_window().clone();
+        let scene = super::overlay_view_rules::select(&window, snapshot.as_deref(), fade >= 0.5)
+            .map(str::to_owned);
         let view = resolve(snapshot.as_ref().and_then(|s| s.live.as_ref()), fade >= 0.5);
         ui.multiply_opacity(if matches!(view, View::Match | View::Pause) {
             (2. * fade - 1.).abs()
@@ -79,43 +82,95 @@ impl BuddyApp {
             1.
         });
         let interactive = playback || self.interactive;
-        match view {
-            View::Party => self.party_view(ui, snapshot.as_deref()),
-            View::Draft => self.draft_view(ui, snapshot.as_deref(), interactive && !playback),
-            View::Pause => pause.draw(ui, interactive, &mut self.icons),
-            View::Match if !playback && self.overlay_chat && !self.prefs.compact => {
-                self.chat_panel(ui, self.live_chat_match, None, None);
+        if scene.as_deref() == Some("match")
+            && !playback
+            && self.overlay_chat
+            && !self.prefs.compact
+        {
+            self.chat_panel(ui, self.live_chat_match, None, None);
+        } else {
+            let namespace = format!("{}/{}", self.prefs.layouts.active, window.id);
+            let mut state = std::mem::take(&mut self.prefs.block_state);
+            let mut paused = match archive.as_mut() {
+                Some(a) => std::mem::take(&mut a.pause),
+                None => std::mem::take(&mut self.pause_review),
+            };
+            // Archive interactions have their own state and never update the live profile.
+            let mut archive_state = archive.as_ref().map(|a| a.block_state.clone());
+            let target_state = archive_state.as_mut().unwrap_or(&mut state);
+            if namespace == "default/main" {
+                target_state
+                    .entry(format!("{namespace}/recommendations"))
+                    .or_insert_with(|| {
+                        archive
+                            .as_ref()
+                            .map_or(self.prefs.shop_expanded, |a| a.shop_expanded)
+                    });
             }
-            View::Match => {
-                let expanded = match archive {
-                    Some(a) => &mut a.shop_expanded,
-                    None => &mut self.prefs.shop_expanded,
-                };
-                let (command, corner) = crate::overlay_dashboard::show_widget(
-                    ui,
-                    snapshot.as_deref(),
-                    &mut self.icons,
-                    &self.chat_text,
-                    interactive,
-                    self.prefs.compact,
-                    expanded,
-                );
-                if playback {
-                    return None;
+            let expanded = super::overlay_composer::recommendations_visible(
+                &window,
+                "match",
+                target_state,
+                &namespace,
+            );
+            let compact = self.prefs.compact;
+            let data = super::overlay_contract::Evaluation::new(&window, snapshot.as_deref());
+            let mut cx = super::overlay_composer::RenderContext {
+                app: self,
+                snapshot: snapshot.clone(),
+                pause: &mut paused,
+                state: target_state,
+                namespace,
+                interactive,
+                playback,
+                preview: false,
+                editing: false,
+                compact,
+                expanded,
+                fraction: if expanded { 1. } else { 0. },
+                note_corner: None,
+                rects: vec![],
+                origins: Default::default(),
+                layout_rects: Default::default(),
+                data,
+            };
+            if let Some(scene) = scene.as_deref() {
+                super::overlay_composer::render(ui, &window, scene, &mut cx);
+            }
+            let expanded = super::overlay_composer::recommendations_visible(
+                &window,
+                "match",
+                cx.state,
+                &cx.namespace,
+            );
+            note_corner = cx.note_corner;
+            self.prefs.block_state = state;
+            match archive.as_mut() {
+                Some(a) => {
+                    a.pause = paused;
+                    a.shop_expanded = expanded;
+                    a.block_state = archive_state.unwrap();
                 }
-                note_corner = corner;
-                if let Some(command) = command {
-                    self.send(command);
+                None => {
+                    self.pause_review = paused;
+                    if self.prefs.shop_expanded != expanded {
+                        self.prefs.shop_expanded = expanded;
+                    }
                 }
-                let request_id = egui::Id::new("draft_picker_request");
-                if let Some(anchor) = ui.ctx().data(|d| d.get_temp::<Rect>(request_id)) {
-                    ui.ctx().data_mut(|d| d.remove::<Rect>(request_id));
-                    let roster = snapshot.as_ref().and_then(|s| s.live.as_ref());
-                    let slot = (0..10u8).find(|slot| {
+            }
+            if playback {
+                return None;
+            }
+            let request_id = egui::Id::new("draft_picker_request");
+            if let Some(anchor) = ui.ctx().data(|d| d.get_temp::<Rect>(request_id)) {
+                ui.ctx().data_mut(|d| d.remove::<Rect>(request_id));
+                let roster = snapshot.as_ref().and_then(|s| s.live.as_ref());
+                let slot = (0..10u8)
+                    .find(|slot| {
                         roster.is_none_or(|r| r["dk2b_draft"][slot.to_string()]["hero"].is_null())
-                    }).unwrap_or(0);
-                    self.open_picker(ui, slot, anchor);
-                }
+                    })
+                    .unwrap_or(0);
+                self.open_picker(ui, slot, anchor);
             }
         }
         if !playback {
@@ -141,7 +196,7 @@ impl BuddyApp {
         }
     }
 
-    fn party_view(&mut self, ui: &mut egui::Ui, snapshot: Option<&UiSnapshot>) {
+    pub(super) fn party_view(&mut self, ui: &mut egui::Ui, snapshot: Option<&UiSnapshot>) {
         let Some(snapshot) = snapshot else {
             ui.label(i18n::tr(ui, "Connecting…"));
             return;
@@ -149,7 +204,12 @@ impl BuddyApp {
         party::overlay_roster(ui, &mut self.icons, &snapshot.party);
     }
 
-    fn draft_view(&mut self, ui: &mut egui::Ui, snapshot: Option<&UiSnapshot>, editable: bool) {
+    pub(super) fn draft_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: Option<&UiSnapshot>,
+        editable: bool,
+    ) {
         ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
         ui.label(RichText::new(i18n::tr(ui, "Draft")).color(MINT).strong());
         let raw = snapshot.and_then(|s| s.live.as_ref());
@@ -583,7 +643,12 @@ mod tests {
         run(vec![]);
         run(vec![]);
         run(vec![egui::Event::Text("lion".into())]);
-        assert_eq!(ctx.data(|d| d.get_temp::<Picker>(picker_id())).unwrap().query, "lion");
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<Picker>(picker_id()))
+                .unwrap()
+                .query,
+            "lion"
+        );
         run(vec![egui::Event::Key {
             key: egui::Key::Enter,
             physical_key: None,

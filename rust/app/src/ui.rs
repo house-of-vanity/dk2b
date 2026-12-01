@@ -1,15 +1,15 @@
 //! Native desktop with external-window and Vulkan paint-bridge overlay backends.
 mod desktop;
-mod hotkeys;
-mod party;
-mod settings;
-mod vulkan;
 mod dev;
+mod hotkeys;
 mod kill_feed;
+mod party;
 mod review_draft;
+mod settings;
 mod timeline;
 mod toasts;
 mod tray;
+mod vulkan;
 use crate::i18n::{self, Language, diagnostic, lang, tr};
 use tray::{Tray, create_tray};
 macro_rules! localized_format {
@@ -20,7 +20,12 @@ macro_rules! localized_format {
 
 mod archive_overlay;
 pub(crate) use archive_overlay::viewport_id as archive_viewport_id;
+mod overlay_composer;
+pub(crate) mod overlay_contract;
+pub(crate) mod overlay_document;
+mod overlay_editor;
 mod overlay_views;
+mod overlay_view_rules;
 mod pause_review;
 mod reports;
 use crate::history_row::clock_label;
@@ -44,6 +49,8 @@ struct OverlayPrefs {
     position: [f32; 2],
     compact: bool,
     scale_percent: [i32; 2],
+    layouts: overlay_document::Workspace,
+    block_state: std::collections::BTreeMap<String, bool>,
 }
 impl Default for OverlayPrefs {
     fn default() -> Self {
@@ -56,6 +63,8 @@ impl Default for OverlayPrefs {
             position: [30.0, 70.0],
             compact: false,
             scale_percent: [150, 150],
+            layouts: Default::default(),
+            block_state: Default::default(),
         }
     }
 }
@@ -66,6 +75,9 @@ impl OverlayPrefs {
     }
 
     fn overlay_width(&self, spells: usize) -> f32 {
+        if let Some(width) = self.layouts.active_window().width {
+            return width;
+        }
         let row = crate::overlay_dashboard::row_width(self.compact, spells.max(4));
         (row + 2. * self.panel_margin() + 1.4).ceil()
     }
@@ -93,6 +105,7 @@ enum Tab {
     Live,
     History,
     Settings,
+    OverlayEditor,
 }
 struct BuddyApp {
     rx: crate::client::UiInbox,
@@ -140,6 +153,8 @@ struct BuddyApp {
     native_opacity: crate::native_overlay::Opacity,
     vulkan: vulkan::State,
     dev_note: dev::Editor,
+    overlay_editor: overlay_editor::State,
+    last_overlay_tasks: Option<Vec<crate::model::OverlayTask>>,
 }
 
 pub fn run(
@@ -219,6 +234,11 @@ impl BuddyApp {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        prefs.layouts.upgrade_legacy();
+        if let Err(error) = prefs.layouts.validate() {
+            toasts.error(format!("Overlay layout: {error}"));
+            prefs.layouts = Default::default();
+        }
         if cfg!(windows) && prefs.opacity < 0.15 {
             prefs.opacity = 0.7;
         }
@@ -304,7 +324,8 @@ impl BuddyApp {
             tray,
             menu_events,
             exit_requested,
-            vulkan: vulkan::State::new(config.clone()).restore(prefs.mode, !visual_proof && !test_preview),
+            vulkan: vulkan::State::new(config.clone())
+                .restore(prefs.mode, !visual_proof && !test_preview),
             icons: crate::icons::Icons::new(config),
             chat_text: crate::chat_text::ChatText::new(directory.join("knowledge")),
             saved_prefs: prefs.clone(),
@@ -320,6 +341,8 @@ impl BuddyApp {
             test_preview,
             native_opacity: Default::default(),
             dev_note: Default::default(),
+            overlay_editor: Default::default(),
+            last_overlay_tasks: None,
         }
     }
 
@@ -336,7 +359,8 @@ impl BuddyApp {
         if let Some(snapshot) = batch.snapshot {
             self.report_updates(&snapshot, ctx);
             self.settings_ui.observe_save(&snapshot);
-            self.party_ui.observe_presence(snapshot.party.invisible, snapshot.error.is_some());
+            self.party_ui
+                .observe_presence(snapshot.party.invisible, snapshot.error.is_some());
             if snapshot.ai_settings_saved {
                 self.toasts.success("AI settings saved");
             }
@@ -458,7 +482,9 @@ impl BuddyApp {
             &mut self.overlay,
             &mut self.interactive,
         );
-        if before_shortcut != (self.overlay, self.interactive) { self.vulkan.last_shortcut = Instant::now(); }
+        if before_shortcut != (self.overlay, self.interactive) {
+            self.vulkan.last_shortcut = Instant::now();
+        }
         while let Ok(event) = self.menu_events.try_recv() {
             if let Some(tray) = &self.tray {
                 if event.id == tray.show {
@@ -549,7 +575,11 @@ impl BuddyApp {
             );
             if let Some(expanded) = desktop_expanded {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (icon, label) = if expanded { ("arrows-in", "Collapse chat") } else { ("arrows-out", "Expand chat") };
+                    let (icon, label) = if expanded {
+                        ("arrows-in", "Collapse chat")
+                    } else {
+                        ("arrows-out", "Expand chat")
+                    };
                     toggle = desktop::icon_action(ui, icon, tr(ui, label), true).clicked();
                 });
             }
@@ -561,7 +591,14 @@ impl BuddyApp {
                     .max_rect(ui.available_rect_before_wrap())
                     .layout(egui::Layout::bottom_up(egui::Align::Min)),
             );
-            self.chat_composer(&mut footer, match_id, cursor, can_send, ai_enabled, Some(desktop_composer_id(match_id, review.is_some())));
+            self.chat_composer(
+                &mut footer,
+                match_id,
+                cursor,
+                can_send,
+                ai_enabled,
+                Some(desktop_composer_id(match_id, review.is_some())),
+            );
             Some(footer.min_rect())
         } else {
             None
@@ -644,7 +681,8 @@ impl BuddyApp {
                             request_id: job.id.clone(),
                         });
                     }
-                    if !compact && self.dev_mode()
+                    if !compact
+                        && self.dev_mode()
                         && let Some(trace) = job.tool_trace.as_array().filter(|t| !t.is_empty())
                     {
                         egui::CollapsingHeader::new(localized_format!(
@@ -970,7 +1008,7 @@ impl BuddyApp {
                 matches.len(),
                 |ui, range| {
                     for game in &matches[range] {
-                        let top=ui.next_widget_position();
+                        let top = ui.next_widget_position();
                         if crate::history_row::show(
                             ui,
                             game,
@@ -988,10 +1026,36 @@ impl BuddyApp {
                             self.browsing_matches = false;
                             self.send(target.command());
                         }
-                        if let Some(status)=snapshot.report_uploads.get(&game.id) {
-                            let rect=egui::Rect::from_min_size(top,egui::vec2(14.,14.));
-                            ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,if status=="sent" {"✓"} else if status=="failed" {"!"} else {"↑"},egui::FontId::proportional(10.),if status=="sent" {GREEN} else {MUTED});
-                            ui.interact(rect,ui.id().with(("upload",game.id)),egui::Sense::hover()).on_hover_text(tr(ui,if status=="sent" {"Report delivered"} else if status=="failed" {"Report delivery failed"} else {"Sending"}));
+                        if let Some(status) = snapshot.report_uploads.get(&game.id) {
+                            let rect = egui::Rect::from_min_size(top, egui::vec2(14., 14.));
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                if status == "sent" {
+                                    "✓"
+                                } else if status == "failed" {
+                                    "!"
+                                } else {
+                                    "↑"
+                                },
+                                egui::FontId::proportional(10.),
+                                if status == "sent" { GREEN } else { MUTED },
+                            );
+                            ui.interact(
+                                rect,
+                                ui.id().with(("upload", game.id)),
+                                egui::Sense::hover(),
+                            )
+                            .on_hover_text(tr(
+                                ui,
+                                if status == "sent" {
+                                    "Report delivered"
+                                } else if status == "failed" {
+                                    "Report delivery failed"
+                                } else {
+                                    "Sending"
+                                },
+                            ));
                         }
                     }
                 },
@@ -1114,7 +1178,9 @@ impl BuddyApp {
     }
 
     fn persist_prefs(&mut self, exiting: bool) {
-        if !self.visual_proof && !self.test_preview { self.prefs.enabled = self.overlay; }
+        if !self.visual_proof && !self.test_preview {
+            self.prefs.enabled = self.overlay;
+        }
         if let Some(task) = &self.prefs_write {
             if !exiting && !task.is_finished() {
                 return;
@@ -1185,24 +1251,38 @@ impl BuddyApp {
             }
         }
         let vulkan = crate::vulkan_overlay::is_context(ctx);
-        let opacity = if vulkan { self.prefs.opacity } else { crate::native_overlay::paint_opacity(self.prefs.opacity) };
+        let opacity = if vulkan {
+            self.prefs.opacity
+        } else {
+            crate::native_overlay::paint_opacity(self.prefs.opacity)
+        };
         let content_width = self.prefs.overlay_width(self.overlay_spell_slots)
             - 2.0 * self.prefs.panel_margin()
             - 1.4;
         let id = egui::Id::new("overlay_canvas");
-        let mut note_corner = None;
-        let panel = Self::hud_surface(ctx,id,egui::Pos2::ZERO,content_width,self.prefs.panel_margin(),opacity,self.interactive, |ui| {
-            note_corner = self.render_overlay_view(ui,None);
-        });
-        self.dev_note_button(ctx, note_corner.unwrap_or(panel.response.rect.right_top() + egui::vec2(-2., 2.)));
+        let panel = Self::hud_surface(
+            ctx,
+            id,
+            egui::Pos2::ZERO,
+            content_width,
+            self.prefs.panel_margin(),
+            opacity,
+            self.interactive,
+            |ui| {
+                self.render_overlay_view(ui, None);
+            },
+        );
+        self.finish_dev_note_view(ctx);
         // LWA_ALPHA composites the GL backing as well as the panel. Paint under
         // its antialiased corners; the native region supplies the outer silhouette.
         #[cfg(windows)]
-        if !vulkan { ctx.layer_painter(egui::LayerId::background()).rect_filled(
-            panel.response.rect,
-            0.,
-            Color32::from_rgb(12, 19, 28),
-        ); }
+        if !vulkan {
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                panel.response.rect,
+                0.,
+                Color32::from_rgb(12, 19, 28),
+            );
+        }
         if self.interactive
             && let Some(pos) = ctx.input(|i| {
                 (i.pointer.primary_pressed() && i.pointer.primary_down())
@@ -1221,8 +1301,11 @@ impl BuddyApp {
                     .is_some_and(|r| !r.enabled() && r.sense.interactive())
             });
             if !over_disabled_control {
-                if vulkan { ctx.data_mut(|d| d.insert_temp(egui::Id::new("vulkan_drag"), pos)); }
-                else { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
+                if vulkan {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("vulkan_drag"), pos));
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
             }
         }
         let bounds_key = egui::Id::new(("hud_bounds", ctx.viewport_id()));
@@ -1230,7 +1313,16 @@ impl BuddyApp {
         panel.inner
     }
 
-    fn hud_surface(ctx:&egui::Context,id:egui::Id,position:egui::Pos2,content_width:f32,margin:f32,opacity:f32,interactive:bool,draw:impl FnOnce(&mut egui::Ui))->egui::InnerResponse<egui::Vec2>{
+    fn hud_surface(
+        ctx: &egui::Context,
+        id: egui::Id,
+        position: egui::Pos2,
+        content_width: f32,
+        margin: f32,
+        opacity: f32,
+        interactive: bool,
+        draw: impl FnOnce(&mut egui::Ui),
+    ) -> egui::InnerResponse<egui::Vec2> {
         egui::Area::new(id)
             .fixed_pos(position)
             .movable(false)
@@ -1242,12 +1334,21 @@ impl BuddyApp {
                 let opacity = if crate::vulkan_overlay::is_context(ctx) {
                     ui.multiply_opacity(opacity);
                     1.
-                } else { opacity };
+                } else {
+                    opacity
+                };
                 egui::Frame::new()
                     .fill(crate::hud::tint([12, 19, 28], opacity))
                     .stroke(egui::Stroke::new(
                         0.7_f32,
-                        crate::hud::tint(if interactive { [151, 110, 125] } else { [82, 112, 137] }, opacity),
+                        crate::hud::tint(
+                            if interactive {
+                                [151, 110, 125]
+                            } else {
+                                [82, 112, 137]
+                            },
+                            opacity,
+                        ),
                     ))
                     .corner_radius(crate::native_overlay::CORNER_RADIUS)
                     .inner_margin(margin)
@@ -1261,7 +1362,6 @@ impl BuddyApp {
                     .size()
             })
     }
-
 }
 
 impl eframe::App for BuddyApp {
@@ -1274,6 +1374,11 @@ impl eframe::App for BuddyApp {
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
         }
         self.receive(ctx);
+        let tasks = self.prefs.layouts.ai_tasks();
+        if self.last_overlay_tasks.as_ref() != Some(&tasks) {
+            self.send(ClientCommand::SetOverlayTasks(tasks.clone()));
+            self.last_overlay_tasks = Some(tasks);
+        }
         self.native_events(ctx);
         self.poll_dota_setup();
         if self.last_refresh.elapsed() >= Duration::from_secs(2) {
@@ -1341,6 +1446,7 @@ impl eframe::App for BuddyApp {
             match self.tab {
                 Tab::Live => self.shared_live(ui),
                 Tab::History => self.history(ui),
+                Tab::OverlayEditor => self.overlay_editor_page(ui),
                 Tab::Settings => {
                     self.settings(ui);
                 }
@@ -1350,9 +1456,11 @@ impl eframe::App for BuddyApp {
         if self.archive_overlay.is_some() && !self.quitting {
             self.archive_viewport(ctx);
         }
-        let vulkan_mode=self.prefs.mode==crate::vulkan_overlay::Mode::Vulkan && !self.visual_proof && !self.test_preview;
-        let native_controls=vulkan_mode && cfg!(target_os="linux") && self.interactive;
-        let enabled=self.overlay && !self.quitting && (!vulkan_mode || native_controls);
+        let vulkan_mode = self.prefs.mode == crate::vulkan_overlay::Mode::Vulkan
+            && !self.visual_proof
+            && !self.test_preview;
+        let native_controls = vulkan_mode && cfg!(target_os = "linux") && self.interactive;
+        let enabled = self.overlay && !self.quitting && (!vulkan_mode || native_controls);
         let show_overlay = if self.visual_proof || self.test_preview {
             enabled
         } else {
@@ -1457,10 +1565,12 @@ impl eframe::App for BuddyApp {
                 }
                 self.chat_text.show_active_card(ctx, &mut self.icons);
                 self.toasts.show(ctx);
-                self.vulkan.native_mapped = native_controls && ctx.input(|i| {
-                    let view = i.viewport();
-                    view.minimized != Some(true) && view.outer_rect.is_some_and(|r| r.is_positive())
-                });
+                self.vulkan.native_mapped = native_controls
+                    && ctx.input(|i| {
+                        let view = i.viewport();
+                        view.minimized != Some(true)
+                            && view.outer_rect.is_some_and(|r| r.is_positive())
+                    });
                 if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
                     if native_controls {
                         if self.vulkan.native_mapped
@@ -1469,7 +1579,9 @@ impl eframe::App for BuddyApp {
                         {
                             self.prefs.vulkan_position = surface.pixels(rect.min);
                         }
-                    } else {self.prefs.position=[rect.min.x,rect.min.y];}
+                    } else {
+                        self.prefs.position = [rect.min.x, rect.min.y];
+                    }
                 }
             });
         } else {
@@ -1479,7 +1591,9 @@ impl eframe::App for BuddyApp {
             }
             self.overlay_viewport = None;
             self.native_opacity = Default::default();
-            if !vulkan_mode {self.close_dev_note();}
+            if !vulkan_mode {
+                self.close_dev_note();
+            }
         }
         if self.prefs_checked.elapsed() > Duration::from_millis(600)
             && !ctx.input(|i| i.pointer.any_down())
@@ -1504,7 +1618,8 @@ impl eframe::App for BuddyApp {
 }
 
 fn saved_matches_button(ui: &mut egui::Ui) -> bool {
-    ui.small_button(format!("‹  {}", tr(ui, "Saved matches"))).clicked()
+    ui.small_button(format!("‹  {}", tr(ui, "Saved matches")))
+        .clicked()
 }
 
 fn timeline(
@@ -1524,15 +1639,23 @@ fn timeline(
             let title_id = title.id;
             let count = detail.summary.packets;
             let badge = match detail.snapshot_bytes {
-                Some(bytes) => localized_format!(ui, "{0} · {1} MB", count, format!("{:.1}", bytes as f64 / 1_000_000.)),
+                Some(bytes) => localized_format!(
+                    ui,
+                    "{0} · {1} MB",
+                    count,
+                    format!("{:.1}", bytes as f64 / 1_000_000.)
+                ),
                 None => count.to_string(),
             };
             egui::Frame::new()
                 .fill(ui.visuals().faint_bg_color)
                 .corner_radius(3)
                 .inner_margin(egui::Margin::symmetric(4, 1))
-                .show(ui, |ui| ui.label(egui::RichText::new(badge).small().monospace().color(MUTED)))
-                .response.on_hover_text(tr(ui, "Recorded snapshots and their total size"));
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(badge).small().monospace().color(MUTED))
+                })
+                .response
+                .on_hover_text(tr(ui, "Recorded snapshots and their total size"));
             if !detail.summary.dota_match_id.starts_with("local:") {
                 title.on_hover_text(localized_format!(
                     ui,
@@ -1580,7 +1703,14 @@ fn timeline(
     {
         return false;
     }
-    let (seek, dragging) = timeline::rail(ui, [first, last], position, &detail.timeline, &detail.combat.heroes, label);
+    let (seek, dragging) = timeline::rail(
+        ui,
+        [first, last],
+        position,
+        &detail.timeline,
+        &detail.combat.heroes,
+        label,
+    );
     if let Some(time) = seek {
         *target = Some(time);
     }

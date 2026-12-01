@@ -590,6 +590,16 @@ impl BuddyApp {
                         if busy {
                             ui.add(egui::Spinner::new().size(12.));
                         }
+                        if desktop::icon_action(
+                            ui,
+                            "arrows-out",
+                            l.text("Overlay editor"),
+                            snapshot.dev_mode,
+                        )
+                        .clicked()
+                        {
+                            self.open_overlay_editor();
+                        }
                     });
                 })
                 .response;
@@ -792,12 +802,15 @@ mod size_tests {
     #[test]
     fn typed_megabytes_round_trip_in_both_display_languages() {
         for mb in [1000, 1024, 2000, 10500, 128000] {
-            assert_eq!(parse_history_size(&mb.to_string()),Some(mb as f64));
-            for unit in ["GB","ГБ"] {
-                assert_eq!(parse_history_size(&format_history_size(mb as f64,unit)),Some(mb as f64));
+            assert_eq!(parse_history_size(&mb.to_string()), Some(mb as f64));
+            for unit in ["GB", "ГБ"] {
+                assert_eq!(
+                    parse_history_size(&format_history_size(mb as f64, unit)),
+                    Some(mb as f64)
+                );
             }
         }
-        assert_eq!(parse_history_size("1,5 ГБ"),Some(1500.));
-        assert_eq!(parse_history_size("1 TB"),None);
+        assert_eq!(parse_history_size("1,5 ГБ"), Some(1500.));
+        assert_eq!(parse_history_size("1 TB"), None);
     }
 }

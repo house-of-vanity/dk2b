@@ -4,6 +4,7 @@
 mod ai;
 mod ai_cli;
 mod ai_db;
+mod ai_dialogue;
 mod ai_tools;
 mod answer_guard;
 mod app_icon;
@@ -13,6 +14,7 @@ mod chat_text;
 mod client;
 mod config;
 mod daemon;
+mod dev_notes;
 mod draft;
 mod entities;
 mod entity_tooltip;
@@ -28,8 +30,6 @@ mod matchup;
 mod model;
 #[allow(unsafe_code)] // Audited Win32 calls operate only on our own overlay HWND.
 mod native_overlay;
-mod vulkan_overlay;
-mod dev_notes;
 mod observed_enemies;
 mod overlay_coach;
 mod overlay_dashboard;
@@ -54,6 +54,7 @@ mod tavern;
 mod team_state;
 mod threat_reference;
 mod ui;
+mod vulkan_overlay;
 
 use anyhow::Result;
 

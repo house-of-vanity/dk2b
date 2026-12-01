@@ -4420,3 +4420,204 @@ Kill feed	キル履歴
 Unknown player	不明なプレイヤー
 Killed {0}	{0} を撃破
 Killed by {0}	{0} に倒された
+Overlay editor	オーバーレイエディター
+Overlay profile	オーバーレイプロファイル
+Overlay profile switched	オーバーレイプロファイルを切り替えました
+Overlay layout applied	オーバーレイの設定を適用しました
+Duplicate profile	プロファイルを複製
+Delete profile	プロファイルを削除
+Restore default layout	初期レイアウトに戻す
+Undo	元に戻す
+Redo	やり直す
+Apply	適用
+Applied	適用済み
+Unapplied changes	未適用の変更
+Copy	コピー
+Structure	構造
+Add block	ブロックを追加
+Main overlay	メインオーバーレイ
+Preview	プレビュー
+Fit	全体表示
+Interact	操作
+Sample	サンプル
+Properties	プロパティ
+Visible	表示
+Move up	上へ移動
+Move down	下へ移動
+Duplicate block	ブロックを複製
+Delete block	ブロックを削除
+Move into…	移動先…
+Profile name	プロファイル名
+Window width	ウィンドウの幅
+Automatic	自動
+One active window. Each profile stores its own windows and blocks.	現在は1つのウィンドウが有効です。各プロファイルにウィンドウとブロックを保存します。
+Cannot apply this block operation.	このブロック操作は適用できません。
+Players	プレイヤー
+Collapsible block	折りたたみブロック
+Item suggestions	アイテム候補
+Overlay footer	オーバーレイフッター
+Column	列
+Row	行
+Text	テキスト
+Spacer	スペーサー
+Pause review	一時停止中の分析
+Section	セクション
+Resource bars	HP・マナバー
+Compact numbers	数値を省略
+Player source	プレイヤーの対象
+All players	全プレイヤー
+Heading	見出し
+Initially expanded	初期状態で展開
+Height	高さ
+This block uses the current game data.	現在のゲームデータを表示します。
+Right-click to switch overlay profile	右クリックでプロファイルを切り替え
+Default	デフォルト
+GPM / XPM	GPM / XPM
+Draft button	ドラフトボタン
+Refresh button	更新ボタン
+Connection status	接続状態
+Roshan status	ロシャンの状態
+Data value	データ値
+Conditional block	条件ブロック
+Status bar	ステータスバー
+Recommendation goal	推奨の目的
+Item count	アイテム数
+Current direction	現在の方針
+Spacing	間隔
+Divider	区切り線
+Combo readiness	コンボの準備状況
+Data status	データの状態
+Paused	一時停止
+Hero alive	ヒーロー生存
+Game time	ゲーム時間
+HP fraction	HP割合
+Mana fraction	マナ割合
+Hero level	ヒーローレベル
+Game phase	ゲーム段階
+Player count	プレイヤー数
+First item	最初のアイテム
+Roshan location	ロシャンの位置
+Value	値
+Game state	ゲーム状態
+Missing source	データ元がありません
+Group…	グループ…
+All conditions	すべての条件
+Any condition	いずれかの条件
+Negate	反転
+Any	いずれか
+Add condition	条件を追加
+Negated condition	反転した条件
+Equals	等しい
+Does not equal	等しくない
+Greater than	より大きい
+At least	以上
+Less than	より小さい
+At most	以下
+Is known	既知
+Is unknown	不明
+Block name	ブロック名
+Fill remaining width	残りの幅を埋める
+Fixed width	固定幅
+Display when…	表示条件…
+Keep space while hidden	非表示でもスペースを保持
+Unknown values hide the block. Use Is unknown to handle missing data.	値が不明な場合は非表示になります。「不明」で欠損データを扱えます。
+ready	準備完了
+updating	更新中
+unavailable	データなし
+stale	古いデータ
+error	エラー
+upper_pit	上側のピット
+lower_pit	下側のピット
+moving_upper	上側へ移動中
+moving_lower	下側へ移動中
+dead	死亡
+Combat sequence	戦闘コンボ
+Spell count	スキル数
+First spell	最初のスキル
+Open DK2B	DK2Bを開く
+Overlay controls	オーバーレイ操作
+Exit DK2B	DK2Bを終了
+Block width	幅
+Fill width	空き幅に合わせる
+Keep space	スペースを保持
+Layout blocks	レイアウト
+Game blocks	ゲーム情報
+AI suggestions	AIの提案
+Match screens	試合画面
+Search blocks	ブロックを検索
+No matching blocks	該当するブロックなし
+Drop blocks here	ここにブロックを配置
+Append to window	ウィンドウに追加
+Drop inside	内部に配置
+Create row	横に配置
+Create column	縦に配置
+Insert after	後に挿入
+Insert before	前に挿入
+Place blocks side by side.	ブロックを横に並べます。
+Stack blocks vertically.	ブロックを縦に並べます。
+A titled section you can fold.	折りたためる見出し付きの領域。
+Show its contents when a rule is true.	条件を満たすと内容を表示します。
+Hero, resources, abilities and readiness in one aligned row.	ヒーロー、体力、マナ、スキルと使用可否。
+Item suggestions for a chosen goal. Uses AI.	目的に合うアイテムをAIが提案します。
+Recommended spell order. Uses AI.	AIによるスキル使用順の提案。
+Gold and experience per minute.	毎分のゴールドと経験値。
+Open the hero picker from a small button.	小さなボタンからドラフトを開きます。
+Refresh all active recommendation tasks.	有効な提案をすべて更新します。
+Live game connection indicator.	ゲームとの接続状態。
+Observed Roshan location, available to conditions.	観測したロシャンの位置。条件にも使えます。
+Display a game field or another block's output.	ゲーム情報や他のブロックの値を表示します。
+Your own caption or note.	自由な見出しやメモ。
+Leave space between blocks.	ブロック間の余白。
+Your party and online contacts.	パーティーとオンラインの連絡先。
+Hero picks for both teams.	両チームのヒーロー選択。
+Match summary while the game is paused.	一時停止中の試合概要。
+Report button	レポートボタン
+Vertical alignment	垂直方向
+Horizontal alignment	水平方向
+Align in row	行内の位置
+Inherit	行の設定
+Top	上
+Center	中央
+Bottom	下
+Left	左
+Right	右
+View settings	画面設定
+Name	名前
+View priority	優先度
+When several views match, the highest priority wins.	複数の画面が該当すると、優先度が最も高い画面を表示します。
+Show when any state matches	いずれかの状態で表示
+No states selected: editor preview only.	状態未選択：エディターのプレビューのみ。
+New view	新しい画面
+Duplicate view	画面を複製
+Delete view	画面を削除
+Fallback view	該当なしの場合
+No game data	ゲーム情報なし
+Main menu	メインメニュー
+Loading match	試合の読み込み
+Waiting for players	プレイヤーを待機中
+Strategy time	作戦時間
+Team showcase	チーム紹介
+Before horn	開始の合図前
+Match in progress	試合中
+Game paused	一時停止
+Match finished	試合終了
+Match disconnecting	試合から切断
+Custom game setup	カスタムゲーム設定
+Hero dead	ヒーロー死亡
+Health below 25%	体力25%未満
+Daytime	昼
+Nighttime	夜
+Loading map	マップの読み込み
+Free layout	自由配置
+Block library	ブロックライブラリ
+All blocks	すべてのブロック
+Select a block to try its settings and preview.	ブロックを選択して設定と表示を確認できます。
+Drag this preview onto the overlay	このプレビューをオーバーレイにドラッグ
+Published values	公開される値
+Position	位置
+New profile	新しいプロファイル
+Create from demo	デモから作成
+Main view	メイン画面
+Actual size	実際のサイズ
+Drag preview to add	ドラッグして追加
+AI block temporarily paused. Refresh to retry.	AIブロックは一時停止中です。再試行するには更新してください。

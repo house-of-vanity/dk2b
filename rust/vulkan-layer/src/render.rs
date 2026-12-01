@@ -21,6 +21,7 @@ struct Gpu {
     fences: Vec<vk::Fence>,
     signals: Vec<vk::Semaphore>,
     texture_ids: Vec<egui::TextureId>,
+    textures: std::sync::Arc<Vec<dk2b_overlay_wire::Texture>>,
     texture_version: u64,
     slot: usize,
     family: u32,
@@ -78,23 +79,32 @@ impl Swapchain {
         let slot = gpu.slot;
         // The renderer rotates its vertex buffers with this slot. A regular
         // frame on a busy GPU can take well over 2 ms before reuse is safe.
-        match gpu
-            .api
-            .wait_for_fences(&[gpu.fences[slot]], true, 1_000_000_000)
-        {
+        match gpu.api.wait_for_fences(&[gpu.fences[slot]], true, 0) {
             Ok(()) => {}
             Err(vk::Result::TIMEOUT) => return Ok(None),
             Err(e) => return Err(err(e)),
         }
         if frame.texture_version != gpu.texture_version {
-            gpu.api
-                .wait_for_fences(&gpu.fences, true, 1_000_000_000)
-                .map_err(err)?;
+            match gpu.api.wait_for_fences(&gpu.fences, true, 0) {
+                Ok(()) => {}
+                Err(vk::Result::TIMEOUT) => return Ok(None),
+                Err(e) => return Err(err(e)),
+            }
             let renderer = gpu.renderer.as_mut().unwrap();
-            renderer.free_textures(&gpu.texture_ids).map_err(err)?;
-            gpu.texture_ids.clear();
+            let removed: Vec<_> = gpu
+                .texture_ids
+                .iter()
+                .copied()
+                .filter(|id| !frame.textures.iter().any(|t| t.id == *id))
+                .collect();
+            renderer.free_textures(&removed).map_err(err)?;
+            gpu.texture_ids = frame.textures.iter().map(|t| t.id).collect();
             let mut textures = Vec::new();
             for texture in frame.textures.iter() {
+                let previous = gpu.textures.iter().find(|t| t.id == texture.id);
+                if previous.is_some_and(|p| same_texture(p, texture)) {
+                    continue;
+                }
                 if texture.size[0]
                     .checked_mul(texture.size[1])
                     .and_then(|n| n.checked_mul(4))
@@ -110,13 +120,21 @@ impl Swapchain {
                 let image = egui::ColorImage::new(texture.size, colors);
                 textures.push((
                     texture.id,
-                    egui::epaint::ImageDelta::full(image, texture.options),
+                    if previous
+                        .is_some_and(|p| p.size == texture.size && p.options == texture.options)
+                    {
+                        egui::epaint::ImageDelta::partial([0, 0], image, texture.options)
+                    } else {
+                        egui::epaint::ImageDelta::full(image, texture.options)
+                    },
                 ));
-                gpu.texture_ids.push(texture.id);
             }
-            renderer
-                .set_textures(queue, gpu.pool, &textures)
-                .map_err(err)?;
+            if !textures.is_empty() {
+                renderer
+                    .set_textures(queue, gpu.pool, &textures)
+                    .map_err(err)?;
+            }
+            gpu.textures = frame.textures.clone();
             gpu.texture_version = frame.texture_version;
         }
         let framebuffer = *gpu
@@ -216,6 +234,7 @@ impl Gpu {
             fences: vec![],
             signals: vec![],
             texture_ids: vec![],
+            textures: Default::default(),
             texture_version: u64::MAX,
             slot: 0,
             family,
@@ -384,5 +403,30 @@ impl Drop for Gpu {
                 self.api.destroy_render_pass(self.pass, None);
             }
         }
+    }
+}
+
+fn same_texture(a: &dk2b_overlay_wire::Texture, b: &dk2b_overlay_wire::Texture) -> bool {
+    a.id == b.id && a.size == b.size && a.options == b.options && a.rgba == b.rgba
+}
+
+#[cfg(test)]
+mod texture_tests {
+    use super::*;
+    #[test]
+    fn unchanged_artwork_is_reused_while_font_updates_remain_detectable() {
+        let old = dk2b_overlay_wire::Texture {
+            id: egui::TextureId::Managed(0),
+            size: [1, 1],
+            rgba: vec![255; 4],
+            options: Default::default(),
+        };
+        assert!(same_texture(&old, &old.clone()));
+        let mut changed = old.clone();
+        changed.rgba[0] = 0;
+        assert!(!same_texture(&old, &changed));
+        changed = old.clone();
+        changed.options = egui::TextureOptions::NEAREST;
+        assert!(!same_texture(&old, &changed));
     }
 }

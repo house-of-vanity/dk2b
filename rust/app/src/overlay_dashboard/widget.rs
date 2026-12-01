@@ -3,38 +3,42 @@ use crate::model::BuildPurpose;
 use crate::overlay_tooltip::Hover as _;
 
 const PICK_ROW: f32 = 22.;
+#[cfg(test)]
 const SHOP_HEIGHT: f32 = PICK_ROW * 2.;
 
 /// A bounded purchase area and footer shared by both external overlay sizes.
-pub(crate) fn show(
+#[cfg(test)]
+#[path = "widget_legacy_tests.rs"]
+mod legacy;
+#[cfg(test)]
+pub(crate) use legacy::show;
+
+pub(crate) fn collapse_header(
     ui: &mut Ui,
-    snapshot: Option<&UiSnapshot>,
-    icons: &mut Icons,
-    knowledge: &ChatText,
+    title: &str,
     interactive: bool,
-    compact: bool,
     expanded: &mut bool,
-) -> (Option<ClientCommand>, Option<egui::Pos2>) {
-    ui.spacing_mut().item_spacing = egui::vec2(1., 1.);
-    let Some(snapshot) = snapshot else {
-        ui.allocate_ui(egui::vec2(ui.available_width(), 90.), |ui| {
-            ui.label(tr(ui, "Connecting…"));
-        });
-        return (None, None);
-    };
-    let raw = snapshot
-        .live
-        .as_ref()
-        .filter(|_| snapshot.live_match_id.is_some());
-    if let Some(raw) = raw {
-        group::show_live(ui, snapshot, raw, icons, knowledge, compact);
-    }
+) -> bool {
     // Reserve the entire divider, including its heading, below the last player.
-    let (divider, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 12.), Sense::hover());
+    let (divider, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 12.), Sense::hover());
     let y = divider.center().y;
     let toggle = Rect::from_center_size(egui::pos2(divider.left() + 9., y), egui::vec2(16., 8.));
+    let heading_width = if *expanded {
+        ui.painter()
+            .layout_no_wrap(title.to_owned(), FontId::proportional(8.), MINT)
+            .size()
+            .x
+    } else {
+        0.
+    };
+    let line_start = if *expanded {
+        toggle.right() + heading_width + 7.
+    } else {
+        toggle.right() + 1.
+    };
     ui.painter().hline(
-        (toggle.right() + 1.)..=ui.max_rect().right(),
+        line_start.min(ui.max_rect().right())..=ui.max_rect().right(),
         y,
         egui::Stroke::new(0.5_f32, Color32::from_white_alpha(28)),
     );
@@ -47,10 +51,8 @@ pub(crate) fn show(
             Sense::hover()
         },
     );
-    let mut visibility_command = None;
     if response.clicked() {
         *expanded = !*expanded;
-        visibility_command = Some(ClientCommand::SetRecommendationsVisible(*expanded));
     }
     let center = toggle.center();
     let points = if *expanded {
@@ -75,17 +77,16 @@ pub(crate) fn show(
             egui::pos2(toggle.right() + 3., toggle.top() - 1.),
             egui::pos2(ui.max_rect().right() - 2., toggle.bottom() + 1.),
         );
-        ui.painter()
-            .rect_filled(header, 0., Color32::from_rgb(12, 19, 28));
         layout::text(
             ui,
             header,
             ui.id().with("recommendations_heading"),
-            tr(ui, "Recommendations"),
+            title,
             8.,
             MINT,
         );
     }
+    let clicked = response.clicked();
     response.hud_hover(tr(
         ui,
         if *expanded {
@@ -94,6 +95,23 @@ pub(crate) fn show(
             "Show item suggestions"
         },
     ));
+    clicked
+}
+
+pub(crate) fn recommendations(
+    ui: &mut Ui,
+    snapshot: &UiSnapshot,
+    icons: &mut Icons,
+    knowledge: &ChatText,
+    interactive: bool,
+    fraction: f32,
+    expanded: bool,
+    data: &crate::ui::overlay_contract::Recommendation,
+) -> Option<ClientCommand> {
+    let raw = snapshot
+        .live
+        .as_ref()
+        .filter(|_| snapshot.live_match_id.is_some());
     let hero = raw
         .and_then(|r| r["hero"]["name"].as_str())
         .unwrap_or("")
@@ -102,33 +120,27 @@ pub(crate) fn show(
         .overlay_plan
         .as_ref()
         .filter(|p| p.hero.trim_start_matches("npc_dota_hero_") == hero);
-    let picks: Vec<_> = plan
-        .into_iter()
-        .flat_map(|p| &p.purchases)
-        .filter(|p| {
-            raw.is_none_or(|raw| !crate::purchase_progress::owns_recommendation(raw, &p.item))
-        })
-        .take(4)
-        .collect();
+    let picks = &data.items;
+    let rows = data.limit.div_ceil(if data.limit == 1 { 1 } else { 2 });
+    let height = PICK_ROW * rows as f32;
+    let fixed_goal = data.goal != "current";
     let busy = plan.is_some_and(|p| p.generating);
-    let fraction = ui
-        .ctx()
-        .animate_bool_with_time(ui.id().with("shop_open"), *expanded, 0.14);
     let (area, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), SHOP_HEIGHT * fraction),
+        egui::vec2(ui.available_width(), height * fraction),
         Sense::hover(),
     );
     let mut shop_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
         area.min,
-        egui::vec2(area.width(), SHOP_HEIGHT),
+        egui::vec2(area.width(), height),
     )));
     shop_ui.set_clip_rect(ui.clip_rect().intersect(area));
-    if !*expanded {
+    if !expanded {
         shop_ui.disable();
     }
     if fraction > 0.001 {
-        let direction_width = 36.;
-        let cell_width = (area.width() - direction_width - 4.) / 2.;
+        let direction_width = if fixed_goal { 0. } else { 36. };
+        let columns = if data.limit == 1 { 1 } else { 2 };
+        let cell_width = (area.width() - direction_width - 4.) / columns as f32;
         if picks.is_empty() && raw.is_some() {
             let message = tr(
                 ui,
@@ -143,16 +155,16 @@ pub(crate) fn show(
             let mut child =
                 shop_ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
                     area.min + egui::vec2(2., 2.),
-                    egui::vec2(area.width() - direction_width - 4., SHOP_HEIGHT - 4.),
+                    egui::vec2(area.width() - direction_width - 4., height - 4.),
                 )));
             child.add(egui::Label::new(RichText::new(message).size(9.).color(MUTED)).wrap());
         }
-        for index in 0..4 {
+        for index in 0..data.limit {
             let rect = Rect::from_min_size(
                 area.min
                     + egui::vec2(
-                        (index % 2) as f32 * (cell_width + 2.),
-                        (index / 2) as f32 * PICK_ROW,
+                        (index % columns) as f32 * (cell_width + 2.),
+                        (index / columns) as f32 * PICK_ROW,
                     ),
                 egui::vec2(cell_width, PICK_ROW - 1.),
             );
@@ -172,7 +184,7 @@ pub(crate) fn show(
     }
     let editable = interactive && ui.ctx().viewport_id() != crate::ui::archive_viewport_id();
     let mut direction_command = None;
-    if *expanded && fraction > 0.99 {
+    if !fixed_goal && expanded && fraction > 0.99 {
         let direction_area =
             Rect::from_min_max(egui::pos2(area.right() - 34., area.top()), area.max);
         for (index, &purpose) in BuildPurpose::SHOP_FOCUSES.iter().enumerate() {
@@ -220,60 +232,21 @@ pub(crate) fn show(
             }
         }
     }
+    direction_command
+}
+
+pub(crate) fn farm_summary(ui: &mut Ui, snapshot: &UiSnapshot) {
+    let raw = snapshot
+        .live
+        .as_ref()
+        .filter(|_| snapshot.live_match_id.is_some());
     let (controls, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.), Sense::hover());
-    let stack_stats = controls.width() < 80. + BuildPurpose::SHOP_FOCUSES.len() as f32 * 15. + 30.;
-    let stats_width = if stack_stats { 41. } else { 80. };
-    let mut command = if *expanded {
-        refresh_icon(
-            ui,
-            Rect::from_min_max(controls.min, controls.max - egui::vec2(11., 0.)),
-            snapshot,
-            editable && *expanded,
-            busy,
-        )
-    } else {
-        None
-    };
-    if !*expanded {
-        command = None;
-    }
-    command = direction_command.or(command);
-    let draft_rect = Rect::from_min_size(
-        controls.right_top() + egui::vec2(-47., 2.),
-        egui::vec2(14., 16.),
-    );
-    let draft = ui.interact(
-        draft_rect,
-        ui.id().with("draft_editor"),
-        if editable {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    ui.painter().text(
-        draft_rect.center(),
-        Align2::CENTER_CENTER,
-        glyph("users"),
-        FontId::proportional(11.),
-        if draft.hovered() { MINT } else { MUTED },
-    );
-    if draft.hud_hover(tr(ui, "Draft")).clicked() {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("draft_picker_request"), draft_rect));
-    }
-    let footer = controls;
-    if fraction > 0.01 {
-        ui.painter().hline(
-            footer.x_range(),
-            footer.top(),
-            egui::Stroke::new(0.5_f32, Color32::from_white_alpha(30)),
-        );
-    }
+    let stats_width = controls.width();
+    let stack_stats = stats_width < 79.;
     let gpm = raw.and(snapshot.metrics.gpm.or(snapshot.farm.gpm));
     let xpm = raw.and(snapshot.metrics.xpm);
-    let stats_rect = Rect::from_min_size(footer.min, egui::vec2(stats_width, footer.height()));
+    let stats_rect = controls;
     let ru = lang(ui) == Language::Russian;
     for (index, (unit, value, tint)) in [("GPM", gpm, GOLD), ("XPM", xpm, BLUE)]
         .into_iter()
@@ -359,7 +332,9 @@ pub(crate) fn show(
             }
             for opponent in &snapshot.party.opponent_stats {
                 row(
-                    &crate::entities::hero_title(opponent.hero.trim_start_matches("npc_dota_hero_")),
+                    &crate::entities::hero_title(
+                        opponent.hero.trim_start_matches("npc_dota_hero_"),
+                    ),
                     layout::number(opponent.gpm.map(|v| v as f64)),
                     layout::number(opponent.xpm.map(|v| v as f64)),
                     false,
@@ -393,6 +368,76 @@ pub(crate) fn show(
                 ));
             }
         });
+}
+
+pub(crate) fn draft_button(ui: &mut Ui, interactive: bool) -> egui::Pos2 {
+    let editable = interactive && ui.ctx().viewport_id() != crate::ui::archive_viewport_id();
+    let (controls, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.), Sense::hover());
+    let draft_rect = Rect::from_min_size(
+        controls.left_top() + egui::vec2(0., 2.),
+        egui::vec2(14., 16.),
+    );
+    let draft = ui.interact(
+        draft_rect,
+        ui.id().with("draft_editor"),
+        if editable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    ui.painter().text(
+        draft_rect.center(),
+        Align2::CENTER_CENTER,
+        glyph("users"),
+        FontId::proportional(11.),
+        if draft.hovered() { MINT } else { MUTED },
+    );
+    if draft.hud_hover(tr(ui, "Draft")).clicked() {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("draft_picker_request"), draft_rect));
+    }
+    draft_rect.left_top() - egui::vec2(2., 0.)
+}
+
+pub(crate) fn refresh(
+    ui: &mut Ui,
+    snapshot: &UiSnapshot,
+    interactive: bool,
+    expanded: bool,
+) -> Option<ClientCommand> {
+    let busy = snapshot.overlay_plan.as_ref().is_some_and(|p| p.generating);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.), Sense::hover());
+    if expanded {
+        refresh_icon(
+            ui,
+            rect,
+            snapshot,
+            interactive && ui.ctx().viewport_id() != crate::ui::archive_viewport_id(),
+            busy,
+        )
+    } else {
+        None
+    }
+}
+
+pub(crate) fn connection(ui: &mut Ui, snapshot: &UiSnapshot) {
+    let raw = snapshot
+        .live
+        .as_ref()
+        .filter(|_| snapshot.live_match_id.is_some());
+    let hero = raw
+        .and_then(|r| r["hero"]["name"].as_str())
+        .unwrap_or("")
+        .trim_start_matches("npc_dota_hero_");
+    let plan = snapshot
+        .overlay_plan
+        .as_ref()
+        .filter(|p| p.hero.trim_start_matches("npc_dota_hero_") == hero);
+    let busy = plan.is_some_and(|p| p.generating);
+    let (controls, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.), Sense::hover());
     let connected = raw.is_some()
         && snapshot
             .health
@@ -411,7 +456,7 @@ pub(crate) fn show(
         hint.push_str(&format!("\n{}", diagnostic(lang(ui), error)));
     }
     let indicator = Rect::from_center_size(
-        egui::pos2(footer.right() - 5.5, footer.center().y),
+        egui::pos2(controls.right() - 5.5, controls.center().y),
         egui::vec2(11., 18.),
     );
     let phase = ui.input(|i| i.time) * std::f64::consts::TAU / 4.;
@@ -423,8 +468,6 @@ pub(crate) fn show(
         .hud_hover(hint);
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(50));
-    let note_corner = draft_rect.left_top() - egui::vec2(2., 0.);
-    (visibility_command.or(command), Some(note_corner))
 }
 
 fn item(
@@ -467,7 +510,8 @@ fn item(
         + ui.painter()
             .layout_no_wrap(cost.clone(), FontId::proportional(8.), GOLD)
             .size()
-            .x)
+            .x
+        + 1.5)
         .min(rect.right());
     layout::text(
         ui,

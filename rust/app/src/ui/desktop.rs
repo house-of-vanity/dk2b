@@ -169,8 +169,10 @@ impl BuddyApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button("⋯", |ui| {
+                    self.overlay_profile_menu(ui);
+                    ui.separator();
                     if ui
-                        .button(l.format("{0} Quit agent", &[glyph("sign-out").into()]))
+                        .button(format!("{}  {}", glyph("sign-out"), l.text("Exit DK2B")))
                         .clicked()
                     {
                         self.quit(ui.ctx());

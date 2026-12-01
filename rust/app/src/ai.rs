@@ -14,6 +14,9 @@ use std::{
 use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+#[cfg(test)]
+#[path = "ai_overlay_queue_tests.rs"]
+mod overlay_queue_tests;
 
 fn http_client(config: &AiConfig) -> Result<(reqwest::Client, reqwest::Url)> {
     let base = config.base_url.trim_end_matches('/');
@@ -52,6 +55,7 @@ pub struct AiService {
     jobs: Mutex<HashMap<String, CancellationToken>>,
     runtime: Mutex<HashMap<String, AiRequest>>,
     slots: Semaphore,
+    overlay_dialogue: tokio::sync::Mutex<crate::ai_dialogue::Dialogue>,
     knowledge: std::path::PathBuf,
 }
 pub async fn database<T: Send + 'static>(
@@ -68,7 +72,8 @@ impl AiService {
             changed,
             jobs: Mutex::new(HashMap::new()),
             runtime: Mutex::new(HashMap::new()),
-            slots: Semaphore::new(2),
+            slots: Semaphore::new(1),
+            overlay_dialogue: Default::default(),
             knowledge: directory.join("knowledge"),
         })
     }
@@ -80,9 +85,31 @@ impl AiService {
     pub(crate) async fn overlay_turn(
         &self,
         config: &AiConfig,
+        key: &str,
         messages: &[Value],
     ) -> Result<Value> {
         let _slot = self.slots.acquire().await?;
+        let mut dialogue = self.overlay_dialogue.lock().await;
+        let combined = dialogue.compose(key, config, messages);
+        let result = match self.overlay_raw_turn(config, &combined).await {
+            Err(error) if crate::ai_dialogue::recoverable(&error) => {
+                dialogue.reset();
+                self.overlay_raw_turn(config, messages).await
+            }
+            result => result,
+        };
+        match result {
+            Ok(answer) => {
+                dialogue.commit(messages, &answer);
+                Ok(answer)
+            }
+            Err(error) => {
+                dialogue.reset();
+                Err(error)
+            }
+        }
+    }
+    async fn overlay_raw_turn(&self, config: &AiConfig, messages: &[Value]) -> Result<Value> {
         anyhow::ensure!(config.enabled, "AI is disabled");
         let reply = if config.provider == crate::model::AiProvider::Openai {
             anyhow::ensure!(!config.model.trim().is_empty(), "No model configured");

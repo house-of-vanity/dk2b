@@ -9,6 +9,7 @@ pub(super) struct ArchiveOverlay {
     pub(super) view: Arc<UiSnapshot>,
     pub(super) pause: pause_review::PauseReview,
     pub(super) shop_expanded: bool,
+    pub(super) block_state: std::collections::BTreeMap<String, bool>,
     source: Weak<UiSnapshot>,
     packet: i64,
     slots: usize,
@@ -21,6 +22,7 @@ impl ArchiveOverlay {
             view: Default::default(),
             pause: Default::default(),
             shop_expanded: expanded,
+            block_state: Default::default(),
             source: Weak::new(),
             packet: 0,
             slots: 4,
@@ -182,7 +184,9 @@ impl BuddyApp {
             margin,
             1.,
             false,
-            |ui| { self.render_overlay_view(ui, Some(&mut window)); },
+            |ui| {
+                self.render_overlay_view(ui, Some(&mut window));
+            },
         );
         let bounds_key = egui::Id::new(("hud_bounds", ctx.viewport_id()));
         ctx.data_mut(|d| d.insert_temp(bounds_key, panel.response.rect));

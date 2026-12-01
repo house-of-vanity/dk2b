@@ -43,6 +43,7 @@ pub fn start(
     thread::spawn(move || {
         let mut selected: Option<MatchSelection> = None;
         let mut replay: Option<ClientCommand> = None;
+        let mut overlay_tasks: Option<ClientCommand> = None;
         let mut pending = std::collections::VecDeque::new();
         loop {
             let mut socket = match connect(&config) {
@@ -72,6 +73,11 @@ pub fn start(
             if send(&mut socket, &ClientCommand::SubscribeTeamUpdates).is_err() {
                 continue;
             }
+            if let Some(tasks) = &overlay_tasks {
+                if send(&mut socket, tasks).is_err() {
+                    continue;
+                }
+            }
             if let Some(selection) = selected {
                 let _ = send(&mut socket, &selection.command());
             }
@@ -87,6 +93,9 @@ pub fn start(
                         .unwrap_or_else(|| commands.try_recv());
                     match next {
                         Ok(command) => {
+                            if matches!(command, ClientCommand::SetOverlayTasks(_)) {
+                                overlay_tasks = Some(command.clone());
+                            }
                             if matches!(command, ClientCommand::SimulateOverlay { .. }) {
                                 replay = Some(command.clone());
                             }

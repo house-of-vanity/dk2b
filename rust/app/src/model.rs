@@ -181,7 +181,10 @@ pub struct CombatHistory {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ArchivedParticipant {
     Local,
-    Peer { endpoint_id: String, nickname: String },
+    Peer {
+        endpoint_id: String,
+        nickname: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -336,6 +339,8 @@ pub struct ReplayRun {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverlayPlan {
     #[serde(default)]
+    pub task_errors: std::collections::BTreeMap<String,String>,
+    #[serde(default)]
     pub recommendations_started: bool,
     #[serde(default)]
     pub reference: Option<Value>,
@@ -444,9 +449,47 @@ impl AiRequest {
 
 pub use dk2b_ai_provider::{AiConfig, AiProvider};
 
+/// Declarative AI demand, independent of presentation and native windows.
+/// Identical purposes coalesce; None subscribes to every group exposed by the switcher.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OverlayTask {
+    Items {
+        goal: Option<BuildPurpose>,
+        limit: u8,
+    },
+    CombatCombo,
+}
+impl OverlayTask {
+    pub fn normalize(tasks: Vec<Self>) -> Vec<Self> {
+        let mut items = std::collections::BTreeMap::<Option<BuildPurpose>, u8>::new();
+        let mut combo = false;
+        for task in tasks {
+            match task {
+                Self::Items { goal, limit } => {
+                    items
+                        .entry(goal)
+                        .and_modify(|n| *n = (*n).max(limit))
+                        .or_insert(limit);
+                }
+                Self::CombatCombo => combo = true,
+            }
+        }
+        let mut result: Vec<_> = items
+            .into_iter()
+            .map(|(goal, limit)| Self::Items { goal, limit })
+            .collect();
+        if combo {
+            result.push(Self::CombatCombo);
+        }
+        result
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "command", content = "data", rename_all = "snake_case")]
 pub enum ClientCommand {
+    SetOverlayTasks(Vec<OverlayTask>),
     SetRecommendationsVisible(bool),
     SetDraftHero {
         match_id: i64,

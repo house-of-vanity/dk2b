@@ -3,7 +3,12 @@ mod group;
 mod layout;
 mod widget;
 pub(crate) use group::row_width;
-pub(crate) use widget::show as show_widget;
+pub(crate) use group::{PlayerOptions, show_configured_players};
+#[cfg(test)]
+pub(crate) use widget::show as legacy_widget;
+pub(crate) use widget::{
+    collapse_header, connection, draft_button, farm_summary, recommendations, refresh,
+};
 
 use crate::{
     chat_text::ChatText,
@@ -424,7 +429,12 @@ mod tests {
             (action, text)
         };
         let (_, first) = frame(vec![], &snapshot, true);
-        for text in ["Farm pace", "Black King Bar", glyph("check"), "Blink Dagger"] {
+        for text in [
+            "Farm pace",
+            "Black King Bar",
+            glyph("check"),
+            "Blink Dagger",
+        ] {
             assert!(first.iter().any(|(s, _)| s == text), "Missing {text}");
         }
         assert!(

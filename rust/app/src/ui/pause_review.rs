@@ -26,6 +26,27 @@ struct Report {
 }
 
 impl PauseReview {
+    /// Editor fixture only: never opens a database or starts a worker.
+    pub(super) fn sample() -> Self {
+        Self {
+            report: Some(Report {
+                hero: "enigma".into(),
+                clock: 1000.,
+                deaths: Some(vec![(350., 370.), (710., 730.)]),
+                died: false,
+                baseline: [Some(190.), Some(320.)],
+                rates: [Some(228.), Some(377.)],
+                buy: Some(Purchase {
+                    id: "magic_wand".into(),
+                    name: "Magic Wand".into(),
+                    cost: 460,
+                    missing: Some(120),
+                }),
+            }),
+            appeared: Some(Instant::now() - Duration::from_secs(1)),
+            ..Default::default()
+        }
+    }
     pub(super) fn observe(
         &mut self,
         snapshot: &Arc<UiSnapshot>,
@@ -218,8 +239,12 @@ impl PauseReview {
                 );
             }
             let w = split - 7.;
-            bar(1., 50., w, 3., track);
-            for &(a, b) in report.deaths.iter().flatten() {
+            for &(a, b) in report
+                .deaths
+                .iter()
+                .flatten()
+                .filter(|(a, b)| b > a && report.clock > 0.)
+            {
                 let scale = w / report.clock.max(1.) as f32;
                 bar(
                     1. + a as f32 * scale,
@@ -263,7 +288,6 @@ impl PauseReview {
             text(50., 38., left, caption, 8., MUTED);
             purchase_bar(1., 51., split - 7., buy);
         }
-        bar(split, 1., 1., 55., track);
         for (i, (unit, color)) in [
             (
                 if ru {
@@ -315,7 +339,6 @@ impl PauseReview {
                 MUTED,
             );
         }
-        bar(0., 67., width, 1., track);
         if let Some(buy) = report.buy.as_ref().filter(|_| death_focus) {
             let caption = match buy.missing {
                 Some(n) if n > 0 => format!("{n} {}", if ru { "золота" } else { "gold" }),

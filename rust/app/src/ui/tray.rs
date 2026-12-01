@@ -20,17 +20,17 @@ struct NativeTray {
     items: [MenuItem; 4],
 }
 
-fn labels(language: Language) -> [&'static str; 4] {
+fn labels(language: Language) -> [String; 4] {
     [
-        language.text("Open dk2b"),
-        language.text("Toggle in-game overlay (Alt+D)"),
-        language.text("Switch mouse between game and overlay (Alt+I)"),
-        language.text("Quit agent"),
+        language.text("Open DK2B").into(),
+        format!("{}\tAlt+D", language.text("Overlay")),
+        format!("{}\tAlt+I", language.text("Overlay controls")),
+        language.text("Exit DK2B").into(),
     ]
 }
 
-fn tooltip(language: Language) -> &'static str {
-    language.text("dk2b — recording agent")
+fn tooltip(_language: Language) -> &'static str {
+    "DK2B"
 }
 
 impl NativeTray {

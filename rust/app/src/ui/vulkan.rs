@@ -16,6 +16,7 @@ pub(super) struct State {
     focused: bool,
     restoring: bool,
     hud_pixels: egui::Vec2,
+    raster_scale: RasterScale,
     pub(super) native_mapped: bool,
 }
 impl State {
@@ -35,6 +36,7 @@ impl State {
             last_shortcut: Instant::now() - Duration::from_secs(1),
             restoring: false,
             hud_pixels: egui::Vec2::ZERO,
+            raster_scale: Default::default(),
             native_mapped: false,
         }
     }
@@ -95,7 +97,10 @@ impl SurfaceMapping {
             return None;
         }
         let pixels = egui::vec2(extent[0] as f32, extent[1] as f32);
-        Some(Self { game, points_per_pixel: game.size() / pixels })
+        Some(Self {
+            game,
+            points_per_pixel: game.size() / pixels,
+        })
     }
 
     pub(super) fn desktop(self, pixels: [f32; 2]) -> egui::Pos2 {
@@ -244,13 +249,18 @@ impl BuddyApp {
         let ctx = self.vulkan.context.as_ref().unwrap().clone();
         i18n::install(&ctx, i18n::current(root));
         let scale = self.prefs.scale() * root.pixels_per_point();
+        let raster_scale = self
+            .vulkan
+            .raster_scale
+            .update(scale, self.vulkan.started.elapsed());
         let extent = egui::vec2(incoming.extent[0] as f32, incoming.extent[1] as f32);
         let width = (self.prefs.overlay_width(self.overlay_spell_slots) * scale).min(extent.x);
         let mut origin = egui::vec2(self.prefs.vulkan_position[0], self.prefs.vulkan_position[1]);
         origin.x = origin.x.clamp(0., (extent.x - width).max(0.));
-        origin.y = origin
-            .y
-            .clamp(0., (extent.y - self.vulkan.hud_pixels.y.min(extent.y)).max(0.));
+        origin.y = origin.y.clamp(
+            0.,
+            (extent.y - self.vulkan.hud_pixels.y.min(extent.y)).max(0.),
+        );
         let mut events = incoming.events;
         let pointer = events.iter().rev().find_map(|e| match e {
             egui::Event::PointerMoved(p) | egui::Event::PointerButton { pos: p, .. } => Some(*p),
@@ -266,7 +276,8 @@ impl BuddyApp {
                     None
                 }
             })
-            .unwrap_or(self.vulkan.focused) && self.interactive;
+            .unwrap_or(self.vulkan.focused)
+            && self.interactive;
         self.vulkan.focused = focused;
         let drag_id = egui::Id::new("vulkan_drag");
         if !self.interactive || !focused {
@@ -274,8 +285,10 @@ impl BuddyApp {
         }
         let anchor = ctx.data(|d| d.get_temp::<egui::Pos2>(drag_id));
         if let (Some(anchor), Some(pointer)) = (anchor, pointer) {
-            origin = (pointer.to_vec2() - anchor.to_vec2() * scale)
-                .clamp(egui::Vec2::ZERO, (extent - self.vulkan.hud_pixels).max(egui::Vec2::ZERO));
+            origin = (pointer.to_vec2() - anchor.to_vec2() * scale).clamp(
+                egui::Vec2::ZERO,
+                (extent - self.vulkan.hud_pixels).max(egui::Vec2::ZERO),
+            );
         }
         let mut modifiers = egui::Modifiers::default();
         if !self.interactive {
@@ -310,11 +323,11 @@ impl BuddyApp {
             .viewports
             .get_mut(&egui::ViewportId::ROOT)
             .unwrap()
-            .native_pixels_per_point = Some(scale);
+            .native_pixels_per_point = Some(raster_scale);
         // Texture handles are context-specific. Desktop and Vulkan use separate caches.
         std::mem::swap(&mut self.icons, self.vulkan.icons.as_mut().unwrap());
         let mut panel_size = egui::Vec2::ZERO;
-        let output = ctx.run(input, |ctx| {
+        let mut output = ctx.run(input, |ctx| {
             panel_size = self.overlay_panel(ctx);
             self.chat_text.show_active_card(ctx, &mut self.icons);
             self.toasts.show(ctx);
@@ -323,10 +336,15 @@ impl BuddyApp {
             }
         });
         std::mem::swap(&mut self.icons, self.vulkan.icons.as_mut().unwrap());
+        // Layout and hit-testing follow the requested scale immediately. During
+        // a continuous resize reuse the atlas, then rasterize sharply once settled.
+        output.pixels_per_point = scale;
         self.vulkan.hud_pixels = (panel_size * scale).min(extent);
         self.prefs.vulkan_position = [
             origin.x.clamp(0., (extent.x - width).max(0.)),
-            origin.y.clamp(0., (extent.y - self.vulkan.hud_pixels.y).max(0.)),
+            origin
+                .y
+                .clamp(0., (extent.y - self.vulkan.hud_pixels.y).max(0.)),
         ];
         if let Some(bridge) = &mut self.vulkan.bridge {
             bridge.publish(
@@ -338,5 +356,48 @@ impl BuddyApp {
             );
         }
         root.request_repaint_after(Duration::from_millis(16));
+    }
+}
+
+#[derive(Default)]
+struct RasterScale {
+    current: f32,
+    requested: f32,
+    changed: Duration,
+}
+impl RasterScale {
+    fn update(&mut self, requested: f32, now: Duration) -> f32 {
+        if self.current == 0. {
+            self.current = requested;
+            self.requested = requested;
+        }
+        if (self.requested - requested).abs() > 0.0001 {
+            self.requested = requested;
+            self.changed = now;
+        }
+        if now.saturating_sub(self.changed) >= Duration::from_millis(150) {
+            self.current = self.requested;
+        }
+        self.current
+    }
+}
+
+#[cfg(test)]
+mod raster_scale_tests {
+    use super::*;
+    #[test]
+    fn continuous_resize_reuses_atlas_and_settled_scale_becomes_exact() {
+        let mut raster = RasterScale::default();
+        assert_eq!(raster.update(1., Duration::ZERO), 1.);
+        for n in 1..=60 {
+            assert_eq!(
+                raster.update(1. + n as f32 / 60., Duration::from_millis(n * 16)),
+                1.
+            );
+        }
+        assert_eq!(raster.update(2., Duration::from_millis(1100)), 1.);
+        assert_eq!(raster.update(2., Duration::from_millis(1110)), 2.);
+        assert_eq!(raster.update(1.75, Duration::from_millis(1120)), 2.);
+        assert_eq!(raster.update(1.75, Duration::from_millis(1270)), 1.75);
     }
 }

@@ -4420,3 +4420,204 @@ Kill feed	Убийства
 Unknown player	Игрок неизвестен
 Killed {0}	Убил героя {0}
 Killed by {0}	Погиб от героя {0}
+Overlay editor	Редактор оверлея
+Overlay profile	Профиль оверлея
+Overlay profile switched	Профиль оверлея переключён
+Overlay layout applied	Оформление оверлея применено
+Duplicate profile	Копировать профиль
+Delete profile	Удалить профиль
+Restore default layout	Восстановить исходный вид
+Undo	Отменить
+Redo	Повторить
+Apply	Применить
+Applied	Применено
+Unapplied changes	Есть изменения
+Copy	Копия
+Structure	Структура
+Add block	Добавить блок
+Main overlay	Основное окно
+Preview	Предпросмотр
+Fit	Вписать
+Interact	Проверка
+Sample	Пример
+Properties	Свойства
+Visible	Показывать
+Move up	Переместить выше
+Move down	Переместить ниже
+Duplicate block	Копировать блок
+Delete block	Удалить блок
+Move into…	Переместить в…
+Profile name	Имя профиля
+Window width	Ширина окна
+Automatic	Автоматически
+One active window. Each profile stores its own windows and blocks.	Сейчас активно одно окно. В каждом профиле — свои окна и блоки.
+Cannot apply this block operation.	Невозможно выполнить операцию с блоком.
+Players	Игроки
+Collapsible block	Сворачиваемый блок
+Item suggestions	Предложка предметов
+Overlay footer	Футер оверлея
+Column	Колонка
+Row	Строка
+Text	Текст
+Spacer	Отступ
+Pause review	Разбор на паузе
+Section	Раздел
+Resource bars	Полоски HP и маны
+Compact numbers	Компактные числа
+Player source	Источник игроков
+All players	Все игроки
+Heading	Заголовок
+Initially expanded	Раскрыт по умолчанию
+Height	Высота
+This block uses the current game data.	Блок использует данные игры.
+Right-click to switch overlay profile	ПКМ: переключить профиль оверлея
+Default	По умолчанию
+GPM / XPM	GPM / XPM
+Draft button	Кнопка драфта
+Refresh button	Кнопка обновления
+Connection status	Статус связи
+Roshan status	Состояние Рошана
+Data value	Значение данных
+Conditional block	Условный блок
+Status bar	Статус-бар
+Recommendation goal	Цель рекомендации
+Item count	Число предметов
+Current direction	Текущее направление
+Spacing	Промежуток
+Divider	Разделитель
+Combo readiness	Готовность комбинации
+Data status	Состояние данных
+Paused	Пауза
+Hero alive	Герой жив
+Game time	Время игры
+HP fraction	Доля HP
+Mana fraction	Доля маны
+Hero level	Уровень героя
+Game phase	Стадия игры
+Player count	Число игроков
+First item	Первый предмет
+Roshan location	Местоположение Рошана
+Value	Значение
+Game state	Состояние игры
+Missing source	Источник отсутствует
+Group…	Группа…
+All conditions	Все условия
+Any condition	Любое условие
+Negate	Инвертировать
+Any	Любое
+Add condition	Добавить условие
+Negated condition	Инвертированное условие
+Equals	Равно
+Does not equal	Не равно
+Greater than	Больше
+At least	Не меньше
+Less than	Меньше
+At most	Не больше
+Is known	Известно
+Is unknown	Неизвестно
+Block name	Имя блока
+Fill remaining width	Занять свободную ширину
+Fixed width	Фиксированная ширина
+Display when…	Показывать, когда…
+Keep space while hidden	Сохранять место при скрытии
+Unknown values hide the block. Use Is unknown to handle missing data.	При неизвестном значении блок скрыт. Проверка «Неизвестно» обрабатывает отсутствие данных.
+ready	Готово
+updating	Обновляется
+unavailable	Нет данных
+stale	Устарело
+error	Ошибка
+upper_pit	Верхний пит
+lower_pit	Нижний пит
+moving_upper	По пути в верхний пит
+moving_lower	По пути в нижний пит
+dead	Мёртв
+Combat sequence	Боевая комбинация
+Spell count	Число способностей
+First spell	Первая способность
+Open DK2B	Открыть DK2B
+Overlay controls	Управление оверлеем
+Exit DK2B	Выйти из DK2B
+Block width	Ширина
+Fill width	Всё свободное место
+Keep space	Сохранять место
+Layout blocks	Компоновка
+Game blocks	Данные игры
+AI suggestions	Советы ИИ
+Match screens	Экраны матча
+Search blocks	Найти блок
+No matching blocks	Блоки не найдены
+Drop blocks here	Перетащите блоки сюда
+Append to window	Добавить в окно
+Drop inside	Поместить внутрь
+Create row	Разместить рядом
+Create column	Разместить друг под другом
+Insert after	Вставить после
+Insert before	Вставить перед
+Place blocks side by side.	Расположить блоки в ряд.
+Stack blocks vertically.	Расположить блоки по вертикали.
+A titled section you can fold.	Сворачиваемый раздел с заголовком.
+Show its contents when a rule is true.	Показывать содержимое при выполнении условия.
+Hero, resources, abilities and readiness in one aligned row.	Герой, здоровье, мана, способности и их готовность.
+Item suggestions for a chosen goal. Uses AI.	Рекомендации предметов под выбранную цель. Использует ИИ.
+Recommended spell order. Uses AI.	Порядок применения способностей. Использует ИИ.
+Gold and experience per minute.	Золото и опыт в минуту.
+Open the hero picker from a small button.	Компактная кнопка открытия окна драфта.
+Refresh all active recommendation tasks.	Обновить все активные рекомендации.
+Live game connection indicator.	Индикатор подключения к игре.
+Observed Roshan location, available to conditions.	Наблюдаемое положение Рошана. Можно использовать в условиях.
+Display a game field or another block's output.	Значение из игры или другого блока.
+Your own caption or note.	Свой заголовок или заметка.
+Leave space between blocks.	Отступ между блоками.
+Your party and online contacts.	Группа и контакты в сети.
+Hero picks for both teams.	Выбранные герои обеих команд.
+Match summary while the game is paused.	Сводка матча во время паузы.
+Report button	Кнопка отчёта
+Vertical alignment	По вертикали
+Horizontal alignment	По горизонтали
+Align in row	В строке
+Inherit	Как в строке
+Top	Сверху
+Center	По центру
+Bottom	Снизу
+Left	Слева
+Right	Справа
+View settings	Настройки экрана
+Name	Название
+View priority	Приоритет
+When several views match, the highest priority wins.	Если подходят несколько экранов, выбирается экран с наибольшим приоритетом.
+Show when any state matches	Показывать в любом из состояний
+No states selected: editor preview only.	Без состояний: только предпросмотр в редакторе.
+New view	Новый экран
+Duplicate view	Дублировать экран
+Delete view	Удалить экран
+Fallback view	По умолчанию
+No game data	Нет данных игры
+Main menu	Главное меню
+Loading match	Загрузка матча
+Waiting for players	Ожидание игроков
+Strategy time	Стратегия
+Team showcase	Показ команд
+Before horn	До сигнала горна
+Match in progress	Матч идёт
+Game paused	Пауза
+Match finished	Матч завершён
+Match disconnecting	Выход из матча
+Custom game setup	Настройка своей игры
+Hero dead	Герой мёртв
+Health below 25%	Здоровье ниже 25%
+Daytime	День
+Nighttime	Ночь
+Loading map	Загрузка карты
+Free layout	Свободный макет
+Block library	Библиотека блоков
+All blocks	Все блоки
+Select a block to try its settings and preview.	Выберите блок для настройки и предпросмотра.
+Drag this preview onto the overlay	Перетащите демо на макет
+Published values	Публикуемые значения
+Position	Положение
+New profile	Новый профиль
+Create from demo	Создать из демо
+Main view	Основной экран
+Actual size	Реальный размер
+Drag preview to add	Перетащите для добавления
+AI block temporarily paused. Refresh to retry.	ИИ-блок временно приостановлен. Обновите для повторной попытки.
