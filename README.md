@@ -1,5 +1,7 @@
 # dk2b
 
+For the combined Dota 2 and Ravenswatch desktop see [Buddy](buddy/README.md).
+
 Overlay renderer selection and developer playtesting: [Vulkan overlay setup](docs/vulkan-overlay.md).
 
 Native Rust Dota 2 recorder, desktop manager and external overlay. No Electron,
@@ -311,7 +313,7 @@ its own identity, temporary database and ephemeral port. Dota and Steam can stay
 | Layer | Where to add a regression | What it exercises |
 | --- | --- | --- |
 | Party rules | `rust/app/src/party/state/tests.rs` | Deliver, delay or repeat frames between in-memory peers. Advance explicit timestamps to test the three-hour deadline instantly. |
-| QUIC transport | `rust/app/src/party_transport/tests.rs` | Connect authenticated iroh endpoints on loopback. The shared test fixture supplies address lookup and uses real QUIC streams. |
+| QUIC transport | `rust/buddy-net/src/tests.rs` | Connect authenticated iroh endpoints on loopback. The shared test fixture supplies address lookup and uses real QUIC streams. |
 | Persistence and replies | `rust/app/src/party/service_tests.rs` | Force a SQLite write failure and replay the invitation. Supply stale ping replies to check that only the matching response confirms a probe. |
 | Party service | `rust/app/src/party/network_tests.rs` | Send commands to running actors, observe snapshots, reopen SQLite and verify that peers still converge and respond. |
 

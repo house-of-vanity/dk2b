@@ -1,16 +1,19 @@
-//! A pause owns one background result. Dropping its receiver discards late replies.
+//! The daemon sends a bounded summary on pause. Archive-only queries stay off the UI thread.
 use super::*;
-use egui::{Align2, FontId, Sense};
+use crate::overlay_metrics::round::{Event, Summary};
+use egui::{Align2, FontId, Rect, Sense, pos2, vec2};
 use rusqlite::{Connection, OpenFlags};
 use std::sync::{Arc, mpsc};
+
+const CORAL: Color32 = Color32::from_rgb(255, 139, 145);
+const SKY: Color32 = Color32::from_rgb(145, 201, 255);
+const GOLD: Color32 = Color32::from_rgb(243, 195, 119);
 
 #[derive(Default)]
 pub(super) struct PauseReview {
     match_id: Option<i64>,
     paused: bool,
-    appeared: Option<Instant>,
     dismissed: bool,
-    resumed: Option<Instant>,
     pending: Option<mpsc::Receiver<Report>>,
     report: Option<Report>,
 }
@@ -18,48 +21,228 @@ pub(super) struct PauseReview {
 struct Report {
     hero: String,
     clock: f64,
-    deaths: Option<Vec<(f64, f64)>>,
-    died: bool,
-    baseline: [Option<f64>; 2],
-    rates: [Option<f64>; 2],
-    buy: Option<Purchase>,
+    kda: [String; 3],
+    stats: Summary,
+    income: Option<[f64; 3]>,
+    cells: Vec<Cell>,
+}
+struct Cell {
+    en: &'static str,
+    ru: &'static str,
+    value: String,
+    color: Color32,
+}
+
+fn number(value: Option<f64>) -> String {
+    value.map_or_else(|| "—".into(), |v| format!("{v:.0}"))
+}
+
+impl Report {
+    fn collect(snapshot: &UiSnapshot, db: Option<&Connection>) -> Self {
+        let raw = snapshot.live.as_ref().unwrap();
+        let clock = raw["map"]["clock_time"].as_f64().unwrap_or_default();
+        let player = &raw["player"];
+        let hero = &raw["hero"];
+        let mut stats = snapshot.pause_stats.clone().unwrap_or_default();
+        let mut history = [None; 2];
+        if let (Some(db), Some(id)) = (db, snapshot.live_match_id) {
+            history = baseline(db, id, clock);
+            if let Ok(spans) = crate::tavern::intervals(db, id) {
+                let mut end = 0_f64;
+                let mut total = 0.;
+                for span in spans {
+                    let start = end.max(span.start);
+                    end = end.max(span.end.min(clock));
+                    total += (end - start).max(0.);
+                }
+                stats.dead = Some(total);
+            }
+        }
+        let count = |k: &str| player[k].as_f64().filter(|v| *v >= 0.);
+        let kda = ["kills", "deaths", "assists"].map(|k| number(count(k)));
+        let income = (|| {
+            let sources = [
+                count("gold_from_hero_kills")?,
+                count("gold_from_creep_kills")? + count("gold_from_summon_kills")?,
+                count("gold_from_income")? + count("gold_from_shared")?,
+            ];
+            (clock >= 0. && sources.iter().sum::<f64>() > 0.).then_some(sources)
+        })();
+        let mut cells = Vec::with_capacity(12);
+        let mut cell = |en, ru, value, color| {
+            cells.push(Cell {
+                en,
+                ru,
+                value,
+                color,
+            })
+        };
+        if clock < 0. {
+            cell("Level", "Уровень", number(hero["level"].as_f64()), GREEN);
+            cell("Health", "Здоровье", number(hero["health"].as_f64()), CORAL);
+            cell("Mana", "Мана", number(hero["mana"].as_f64()), SKY);
+            cell("Gold", "Золото", number(count("gold")), GOLD);
+            cell("Last hits", "Добито", number(count("last_hits")), GOLD);
+            cell("Denies", "Денаи", number(count("denies")), MUTED);
+        } else {
+            let team = match player["team_name"].as_str() {
+                Some("radiant") => raw["map"]["radiant_score"].as_f64(),
+                Some("dire") => raw["map"]["dire_score"].as_f64(),
+                _ => None,
+            };
+            let kp = count("kills")
+                .zip(count("assists"))
+                .zip(team)
+                .filter(|((k, a), n)| *n > 0. && k + a <= *n)
+                .map(|((k, a), n)| 100. * (k + a) / n);
+            let per_min = |k| count(k).filter(|_| clock >= 30.).map(|v| 60. * v / clock);
+            let duration = |v: Option<f64>| v.map_or_else(|| "—".into(), |v| format!("≈{v:.1}"));
+            let rate = |value: Option<f64>, i: usize| match value.zip(history[i]) {
+                Some((v, b)) => format!("{v:.0} {:+.0}", v - b),
+                None => number(value),
+            };
+            cell(
+                "Kill share",
+                "Участие",
+                kp.map_or_else(|| "—".into(), |v| format!("{v:.0}%")),
+                GREEN,
+            );
+            cell(
+                "Best streak",
+                "Макс. серия",
+                stats
+                    .best_streak
+                    .map_or_else(|| "—".into(), |v| v.to_string()),
+                GREEN,
+            );
+            cell("Dead · s", "Таверна · с", duration(stats.dead), CORAL);
+            cell("Stun · s", "Стан · с", duration(stats.stunned), CORAL);
+            cell(
+                "Silence · s",
+                "Безмолв. · с",
+                duration(stats.silenced),
+                CORAL,
+            );
+            cell(
+                "HP <25% · s",
+                "HP <25% · с",
+                duration(stats.critical),
+                CORAL,
+            );
+            cell(
+                "GPM",
+                "GPM",
+                rate(
+                    snapshot
+                        .metrics
+                        .gpm
+                        .or(snapshot.farm.gpm)
+                        .or_else(|| count("gpm")),
+                    0,
+                ),
+                GOLD,
+            );
+            cell(
+                "XPM",
+                "XPM",
+                rate(snapshot.metrics.xpm.or_else(|| count("xpm")), 1),
+                SKY,
+            );
+            cell("Gold", "Золото", number(count("gold")), GOLD);
+            cell(
+                "LH / denies",
+                "Крипы / ден.",
+                format!(
+                    "{} / {}",
+                    number(count("last_hits")),
+                    number(count("denies"))
+                ),
+                GOLD,
+            );
+            cell(
+                "LH / min",
+                "Крипов/мин",
+                per_min("last_hits").map_or_else(|| "—".into(), |v| format!("{v:.1}")),
+                GREEN,
+            );
+            cell(
+                "Cmd / min",
+                "Команд/мин",
+                number(per_min("commands_issued")),
+                SKY,
+            );
+        }
+        Self {
+            hero: hero["name"]
+                .as_str()
+                .unwrap_or("")
+                .trim_start_matches("npc_dota_hero_")
+                .into(),
+            clock,
+            kda,
+            stats,
+            income,
+            cells,
+        }
+    }
 }
 
 impl PauseReview {
-    /// Editor fixture only: never opens a database or starts a worker.
     pub(super) fn sample() -> Self {
+        let stats = Summary {
+            dead: Some(40.),
+            stunned: Some(8.5),
+            silenced: Some(6.),
+            critical: Some(17.),
+            best_streak: Some(3),
+            observed: 1000.,
+            events: [
+                (140., 1, 0, 0),
+                (237., 0, 0, 1),
+                (350., 0, 1, 0),
+                (515., 2, 0, 0),
+                (710., 0, 1, 0),
+                (940., 1, 0, 1),
+            ]
+            .into_iter()
+            .map(|(clock, kills, deaths, assists)| Event {
+                clock,
+                kills,
+                deaths,
+                assists,
+            })
+            .collect(),
+        };
+        let snapshot = UiSnapshot {
+            pause_stats: Some(stats),
+            live: Some(serde_json::json!({
+                "hero":{"name":"enigma"},"map":{"clock_time":1000,"radiant_score":12},
+                "player":{"kills":4,"deaths":2,"assists":2,"team_name":"radiant","gold":548,"gpm":390,
+                          "xpm":466,"last_hits":87,"denies":12,"commands_issued":1762,
+                          "gold_from_hero_kills":900,"gold_from_creep_kills":2000,"gold_from_summon_kills":100,
+                          "gold_from_income":1400,"gold_from_shared":100}
+            })),
+            ..Default::default()
+        };
         Self {
-            report: Some(Report {
-                hero: "enigma".into(),
-                clock: 1000.,
-                deaths: Some(vec![(350., 370.), (710., 730.)]),
-                died: false,
-                baseline: [Some(190.), Some(320.)],
-                rates: [Some(228.), Some(377.)],
-                buy: Some(Purchase {
-                    id: "magic_wand".into(),
-                    name: "Magic Wand".into(),
-                    cost: 460,
-                    missing: Some(120),
-                }),
-            }),
-            appeared: Some(Instant::now() - Duration::from_secs(1)),
+            report: Some(Report::collect(&snapshot, None)),
+            paused: true,
             ..Default::default()
         }
     }
+
     pub(super) fn observe(
         &mut self,
         snapshot: &Arc<UiSnapshot>,
         ctx: &egui::Context,
-        knowledge: &crate::chat_text::ChatText,
+        _knowledge: &crate::chat_text::ChatText,
     ) {
-        if self.match_id != snapshot.live_match_id {
+        if self.match_id != snapshot.live_match_id || snapshot.live.is_none() {
             *self = Self {
                 match_id: snapshot.live_match_id,
-                ..Self::default()
+                ..Default::default()
             };
         }
-        let Some(id) = self.match_id else { return };
         let Some(paused) = snapshot
             .live
             .as_ref()
@@ -67,26 +250,31 @@ impl PauseReview {
         else {
             return;
         };
-        if paused == self.paused {
+        if self.paused == paused {
             return;
         }
         self.paused = paused;
+        self.pending = None;
+        self.dismissed = false;
         if !paused {
-            self.pending = None;
-            self.resumed = Some(Instant::now());
             return;
         }
-        self.appeared = None;
-        self.dismissed = false;
-        self.resumed = None;
+        if snapshot.pause_stats.is_some() {
+            self.report = Some(Report::collect(snapshot, None));
+            return;
+        }
         self.report = None;
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         let snapshot = Arc::clone(snapshot);
         let ctx = ctx.clone();
-        let catalog = knowledge.shared_catalog();
         std::thread::spawn(move || {
-            let _ = tx.send(Report::collect(&snapshot, id, &catalog));
+            let db = Connection::open_with_flags(
+                &snapshot.health.db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .ok();
+            let _ = tx.send(Report::collect(&snapshot, db.as_ref()));
             ctx.request_repaint();
         });
     }
@@ -96,19 +284,14 @@ impl PauseReview {
             self.report = Some(report);
             self.pending = None;
         }
-        let visible = self.report.is_some()
-            && !self.dismissed
-            && (self.paused
-                || self
-                    .resumed
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2)));
-        let id = ui.id().with("pause_review_fade");
-        let fade = ui.ctx().animate_bool_with_time(id, visible, 0.24);
-        if self.dismissed || self.report.is_none() {
-            0.
-        } else {
-            fade
+        if self.dismissed || self.report.is_none() || !self.paused {
+            return 0.;
         }
+        ui.ctx().animate_bool_with_time(
+            ui.id().with(("pause_review_fade", self.match_id)),
+            true,
+            0.12,
+        )
     }
 
     pub(super) fn draw(
@@ -119,28 +302,21 @@ impl PauseReview {
     ) {
         let Some(report) = &self.report else { return };
         let ru = lang(ui) == Language::Russian;
-        let (header, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 17.), Sense::hover());
-        ui.painter().text(
-            header.left_center(),
-            Align2::LEFT_CENTER,
-            format!(
-                "Ⅱ  {}   {}",
-                if ru { "ПАУЗА" } else { "PAUSE" },
-                clock_label(report.clock)
-            ),
-            FontId::proportional(12.),
-            GREEN,
-        );
-        let close =
-            egui::Rect::from_min_max(egui::pos2(header.right() - 20., header.top()), header.max);
-        ui.painter().text(
-            close.center(),
-            Align2::CENTER_CENTER,
-            "×",
-            FontId::proportional(15.),
-            MUTED,
-        );
+        let w = ui.available_width();
+        let cols = if w < 205. {
+            2
+        } else if w >= 260. && report.clock >= 0. {
+            4
+        } else {
+            3
+        };
+        let rail = if report.clock >= 0. { 19. } else { 1. };
+        let grid_bottom = 18. + rail + 26. * report.cells.len().div_ceil(cols) as f32;
+        let height = grid_bottom + if report.income.is_some() { 16. } else { 0. };
+        let (bounds, _) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
+        let p = ui.painter_at(bounds);
+        let at = |x, y| bounds.min + vec2(x, y);
+        let close = Rect::from_min_size(at(w - 17., 0.), vec2(17., 17.));
         if ui
             .interact(
                 close,
@@ -156,217 +332,182 @@ impl PauseReview {
             self.dismissed = true;
             ui.ctx().request_discard("Dismiss pause review");
         }
-        let coral = Color32::from_rgb(255, 140, 144);
-        let gold = Color32::from_rgb(243, 194, 118);
-        let blue = Color32::from_rgb(141, 197, 255);
-        let track = Color32::from_rgb(54, 68, 81);
-        let (canvas, _) = ui.allocate_exact_size(
-            egui::vec2(
-                ui.available_width(),
-                if report.died && report.buy.is_some() {
-                    106.
-                } else {
-                    96.
-                },
-            ),
-            Sense::hover(),
+        p.text(
+            close.center(),
+            Align2::CENTER_CENTER,
+            "×",
+            FontId::proportional(14.),
+            MUTED,
         );
-        let p = ui.painter_at(canvas);
-        let width = canvas.width();
-        let split = (width * 0.60).floor();
-        let at = |x, y| canvas.min + egui::vec2(x, y);
-        let text = |x, y, align, label: String, size, color| {
-            p.text(at(x, y), align, label, FontId::proportional(size), color)
-        };
-        let left = Align2::LEFT_TOP;
-        let right = Align2::RIGHT_TOP;
-        let bar = |x, y, w, h, color| {
-            p.rect_filled(
-                egui::Rect::from_min_size(at(x, y), egui::vec2(w, h)),
-                1.,
-                color,
-            );
-        };
-        let dead = report
-            .deaths
-            .as_ref()
-            .map(|v| v.iter().fold(0.0, |sum, (a, b)| sum + (b - a)));
-        let death_focus = report.died || dead.is_some_and(|d| d > 0.) || report.buy.is_none();
-        let dead_label = if ru { "В ТАВЕРНЕ" } else { "TIME DEAD" };
-        let seconds = dead.map_or_else(
-            || "—".into(),
-            |d| format!("{d:.0} {}", if ru { "с" } else { "s" }),
-        );
-        let fill = (self
-            .appeared
-            .get_or_insert_with(Instant::now)
-            .elapsed()
-            .as_secs_f32()
-            / 0.35)
-            .min(1.);
-        if fill < 1. {
-            ui.ctx().request_repaint();
-        }
-        let purchase_bar = |x, y, w, buy: &Purchase| {
-            bar(x, y, w, 3., track);
-            if let Some(n) = buy.missing {
-                let fraction = 1. - n as f32 / buy.cost as f32;
-                bar(x, y, w * fraction * fill, 3., GREEN);
-            }
-        };
-        if death_focus {
+        let mut x = 1.;
+        if w >= 215. {
             draw_art(
                 ui,
                 icons,
                 "heroes",
                 &report.hero,
-                egui::Rect::from_min_max(at(split - 39., 2.), at(split - 4., 32.)),
+                Rect::from_min_size(at(0., 1.), vec2(25., 16.)),
             );
-            text(1., 0., left, dead_label.into(), 8., coral);
-            text(0., 8., left, seconds.clone(), 24., coral);
-            if let Some(d) = dead.filter(|_| report.clock > 0.) {
-                text(
-                    1.,
-                    35.,
-                    left,
-                    format!(
-                        "{:.0}% {}",
-                        100. * d / report.clock,
-                        if ru { "матча" } else { "of match" }
-                    ),
-                    9.,
+            x = 28.;
+        }
+        let title = if ru { "ПАУЗА" } else { "PAUSE" };
+        let header = Rect::from_min_max(at(x, 0.), at(w - 88., 18.));
+        p.with_clip_rect(header).text(
+            header.left_center(),
+            Align2::LEFT_CENTER,
+            format!("{title}  {}", clock_label(report.clock)),
+            FontId::proportional(10.),
+            GREEN,
+        );
+        for (i, color) in [GREEN, CORAL, SKY].into_iter().enumerate() {
+            let middle = w - 75. + i as f32 * 22.;
+            p.text(
+                at(middle, 9.),
+                Align2::CENTER_CENTER,
+                &report.kda[i],
+                FontId::monospace(10.),
+                color,
+            );
+            if i < 2 {
+                p.text(
+                    at(middle + 11., 9.),
+                    Align2::CENTER_CENTER,
+                    "/",
+                    FontId::proportional(9.),
                     MUTED,
                 );
             }
-            let w = split - 7.;
-            for &(a, b) in report
-                .deaths
-                .iter()
-                .flatten()
-                .filter(|(a, b)| b > a && report.clock > 0.)
-            {
-                let scale = w / report.clock.max(1.) as f32;
-                bar(
-                    1. + a as f32 * scale,
-                    50.,
-                    ((b - a) as f32 * scale).max(1.),
-                    3.,
-                    coral,
-                );
-            }
-        } else if let Some(buy) = &report.buy {
-            let art = egui::Rect::from_min_max(at(1., 12.), at(47., 47.));
-            draw_art(ui, icons, "items", &buy.id, art);
-            let name = egui::Rect::from_min_max(at(1., 0.), at(split - 4., 12.));
-            p.with_clip_rect(name).text(
-                name.min,
-                left,
-                &buy.name,
-                FontId::proportional(11.),
-                Color32::WHITE,
-            );
-            let value = egui::Rect::from_min_max(at(50., 14.), at(split - 2., 38.));
-            let caption = if buy.missing == Some(0) {
-                "✓".into()
-            } else {
-                buy.amount(ru)
-            };
-            p.with_clip_rect(value).text(
-                value.left_center(),
-                Align2::LEFT_CENTER,
-                caption,
-                FontId::proportional(19.),
-                GREEN,
-            );
-            let caption = if buy.missing == Some(0) {
-                buy.amount(ru)
-            } else if ru {
-                "до покупки".into()
-            } else {
-                "gold to buy".into()
-            };
-            text(50., 38., left, caption, 8., MUTED);
-            purchase_bar(1., 51., split - 7., buy);
         }
-        for (i, (unit, color)) in [
-            (
-                if ru {
-                    "ЗОЛОТО / МИН"
-                } else {
-                    "GOLD / MIN"
-                },
-                gold,
-            ),
-            (if ru { "ОПЫТ / МИН" } else { "XP / MIN" }, blue),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let y = i as f32 * 27.;
-            text(split + 5., y, left, unit.into(), 8., color);
-            let value = report.rates[i];
-            text(
-                split + 5.,
-                y + 8.,
-                left,
-                value.map_or_else(|| "—".into(), |n| format!("{n:.0}")),
-                15.,
-                color,
+        if report.clock >= 0. {
+            report.timeline(
+                ui,
+                &p,
+                Rect::from_min_size(at(2., 18.), vec2(w - 4., rail - 1.)),
+                ru,
             );
-            if let Some((v, b)) = value.zip(report.baseline[i]) {
-                text(
-                    width - 1.,
-                    y + 12.,
-                    right,
-                    format!("{:+.0}", v - b),
-                    9.,
-                    color,
-                );
-            }
         }
-        if report.baseline.iter().any(Option::is_some) {
-            text(
-                width - 1.,
-                54.,
-                right,
-                if ru {
-                    "Δ за 3 мин"
-                } else {
-                    "Δ over 3 min"
-                }
-                .into(),
-                8.,
+        let stride = w / cols as f32;
+        for (i, cell) in report.cells.iter().enumerate() {
+            let rect = Rect::from_min_size(
+                at(
+                    (i % cols) as f32 * stride,
+                    18. + rail + (i / cols) as f32 * 26.,
+                ),
+                vec2(stride - 1., 25.),
+            );
+            p.rect_filled(rect, 2., Color32::from_rgba_unmultiplied(12, 21, 32, 175));
+            let ink = p.with_clip_rect(rect);
+            ink.text(
+                rect.min + vec2(4., 1.),
+                Align2::LEFT_TOP,
+                if ru { cell.ru } else { cell.en },
+                FontId::proportional(8.5),
                 MUTED,
             );
+            ink.text(
+                rect.left_bottom() + vec2(4., -1.),
+                Align2::LEFT_BOTTOM,
+                &cell.value,
+                FontId::proportional(11.5),
+                cell.color,
+            );
+            if cell.value.starts_with('≈') && ui.rect_contains_pointer(rect) {
+                let observed = clock_label(report.stats.observed);
+                ui.interact(rect, ui.id().with(("observed", i)), Sense::hover())
+                    .hud_hover(if ru {
+                        format!(
+                            "Оценка по игровому времени. Наблюдали {observed}, без пропусков связи."
+                        )
+                    } else {
+                        format!("Estimated over {observed} of game time. Gaps excluded.")
+                    });
+            }
         }
-        if let Some(buy) = report.buy.as_ref().filter(|_| death_focus) {
-            let caption = match buy.missing {
-                Some(n) if n > 0 => format!("{n} {}", if ru { "золота" } else { "gold" }),
-                _ => buy.amount(ru),
+        if let Some(income) = report.income {
+            let sum = income.iter().sum::<f64>();
+            let names = if ru {
+                ["Герои", "Крипы", "Прочее"]
+            } else {
+                ["Heroes", "Creeps", "Other"]
             };
-            draw_art(
-                ui,
-                icons,
-                "items",
-                &buy.id,
-                egui::Rect::from_min_max(at(1., 69.), at(31., 91.)),
-            );
-            let amount = text(width - 1., 72., right, caption, 12., GREEN);
-            let bounds = egui::Rect::from_min_max(
-                at(34., 73.),
-                egui::pos2(amount.left() - 3., canvas.bottom()),
-            );
-            p.with_clip_rect(bounds).text(
-                bounds.min,
-                left,
-                &buy.name,
-                FontId::proportional(10.),
-                Color32::WHITE,
-            );
-            purchase_bar(1., 93., width - 2., buy);
-        } else if !death_focus {
-            text(1., 70., left, dead_label.into(), 9., MUTED);
-            text(width - 1., 69., right, seconds, 12., coral);
+            let mut offset = 0.;
+            for (i, color) in [CORAL, GOLD, SKY].into_iter().enumerate() {
+                let part = (income[i] / sum) as f32;
+                let rect =
+                    Rect::from_min_size(at(i as f32 * w / 3., grid_bottom), vec2(w / 3., 13.));
+                p.with_clip_rect(rect).text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{} {:.0}%", names[i], part * 100.),
+                    FontId::proportional(8.5),
+                    color,
+                );
+                p.rect_filled(
+                    Rect::from_min_size(at(offset, grid_bottom + 13.), vec2(w * part, 2.)),
+                    0.,
+                    color,
+                );
+                offset += w * part;
+                if ui.rect_contains_pointer(rect) {
+                    let label = if ru { "Золото" } else { "Gold" };
+                    ui.interact(rect, ui.id().with(("income", i)), Sense::hover())
+                        .hud_hover(format!("{label} · {}  {:.0}", names[i], income[i]));
+                }
+            }
+        }
+    }
+}
+
+impl Report {
+    fn timeline(&self, ui: &egui::Ui, p: &egui::Painter, rect: Rect, ru: bool) {
+        let y = rect.center().y;
+        let x = |t: f64| rect.left() + rect.width() * (t / self.clock.max(1.)).clamp(0., 1.) as f32;
+        p.hline(
+            rect.x_range(),
+            y,
+            egui::Stroke::new(1_f32, MUTED.gamma_multiply(0.7)),
+        );
+        let step = (self.clock / 60. / 8.).ceil().max(1.) * 60.;
+        for i in 0..=8 {
+            let t = i as f64 * step;
+            if t > self.clock {
+                break;
+            }
+            p.vline(x(t), y - 2. ..=y + 2., egui::Stroke::new(1_f32, MUTED));
+        }
+        for e in &self.stats.events {
+            let at = x(e.clock).clamp(rect.left() + 1., rect.right() - 1.);
+            if e.kills > 0 {
+                p.vline(at, y - 7. ..=y - 1., egui::Stroke::new(2_f32, GREEN));
+            }
+            if e.deaths > 0 {
+                p.vline(at, y + 1. ..=y + 7., egui::Stroke::new(2_f32, CORAL));
+            }
+            if e.assists > 0 {
+                p.circle_filled(pos2(at, y), 1.7, SKY);
+            }
+        }
+        let response = ui.interact(rect, ui.id().with("combat_clock"), Sense::hover());
+        if let Some(pointer) = response.hover_pos() {
+            let nearest = self.stats.events.iter().min_by(|a, b| {
+                (x(a.clock) - pointer.x)
+                    .abs()
+                    .total_cmp(&(x(b.clock) - pointer.x).abs())
+            });
+            let label = if let Some(e) = nearest.filter(|e| (x(e.clock) - pointer.x).abs() <= 6.) {
+                format!(
+                    "{}   K / D / A    +{} / +{} / +{}",
+                    clock_label(e.clock),
+                    e.kills,
+                    e.deaths,
+                    e.assists
+                )
+            } else if ru {
+                "Сверху — убийства, снизу — смерти, точки — помощь".into()
+            } else {
+                "Kills above, deaths below, assists marked by dots".into()
+            };
+            response.hud_hover(label);
         }
     }
 }
@@ -398,126 +539,12 @@ fn draw_art(
     }
 }
 
-struct Purchase {
-    id: String,
-    name: String,
-    cost: u64,
-    missing: Option<u64>,
-}
-impl Purchase {
-    fn amount(&self, ru: bool) -> String {
-        match self.missing {
-            Some(0) => if ru {
-                "Можно купить"
-            } else {
-                "Ready to buy"
-            }
-            .into(),
-            Some(n) => n.to_string(),
-            None => "—".into(),
-        }
-    }
-}
-
 fn baseline(db: &Connection, id: i64, clock: f64) -> [Option<f64>; 2] {
     if clock < 180. {
         return [None; 2];
     }
     // Use one actual packet within a heartbeat of the comparison instant.
     db.query_row("SELECT json_extract(raw_json,'$.player.gpm'),json_extract(raw_json,'$.player.xpm') FROM gsi_packets WHERE match_id=?1 AND game_clock BETWEEN ?2-12 AND ?2 ORDER BY game_clock DESC,id DESC LIMIT 1",rusqlite::params![id,clock-180.],|row|Ok([row.get(0)?,row.get(1)?])).unwrap_or([None;2])
-}
-
-impl Report {
-    fn collect(
-        snapshot: &UiSnapshot,
-        id: i64,
-        catalog: &std::sync::RwLock<crate::entities::Catalog>,
-    ) -> Self {
-        let raw = snapshot.live.as_ref().unwrap();
-        let clock = raw["map"]["clock_time"].as_f64().unwrap_or_default();
-        let db =
-            Connection::open_with_flags(&snapshot.health.db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .ok();
-        let history = db.as_ref().map_or([None; 2], |db| baseline(db, id, clock));
-        let hero = raw["hero"]["name"]
-            .as_str()
-            .unwrap_or("")
-            .trim_start_matches("npc_dota_hero_");
-        let buy = snapshot
-            .overlay_plan
-            .as_ref()
-            .filter(|p| p.hero.trim_start_matches("npc_dota_hero_") == hero)
-            .and_then(|p| {
-                p.purchases.iter().find(|p| {
-                    p.cost > 0 && !crate::purchase_progress::owned_items(raw).any(|s| s == p.item)
-                })
-            })
-            .map(|pick| {
-                let catalog = catalog.read().ok();
-                let def = catalog.as_ref().and_then(|c| c.item(&pick.item));
-                let name = def
-                    .and_then(|v| v["dname"].as_str())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        pick.item
-                            .split('_')
-                            .map(|word| {
-                                let mut c = word.chars();
-                                c.next()
-                                    .map(|first| first.to_uppercase().to_string() + c.as_str())
-                                    .unwrap_or_default()
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    });
-                let owned = catalog
-                    .as_ref()
-                    .and_then(|c| crate::purchase_progress::calculate(raw, &pick.item, c).assembly)
-                    .map_or(0, |a| a.owned);
-                Purchase {
-                    id: pick.item.clone(),
-                    name,
-                    cost: pick.cost,
-                    missing: raw["player"]["gold"]
-                        .as_u64()
-                        .map(|gold| pick.cost.saturating_sub(owned).saturating_sub(gold)),
-                }
-            });
-        let deaths = db
-            .as_ref()
-            .and_then(|db| crate::tavern::intervals(db, id).ok())
-            .map(|spans| {
-                let mut previous = 0_f64;
-                spans
-                    .into_iter()
-                    .filter_map(|span| {
-                        let a = previous.max(span.start);
-                        let b = clock.min(span.end);
-                        previous = previous.max(b);
-                        (b > a).then_some((a, b))
-                    })
-                    .collect()
-            });
-        Self {
-            hero: hero.to_owned(),
-            clock,
-            deaths,
-            rates: [
-                snapshot
-                    .metrics
-                    .gpm
-                    .or(snapshot.farm.gpm)
-                    .or_else(|| raw["player"]["gpm"].as_f64()),
-                snapshot
-                    .metrics
-                    .xpm
-                    .or_else(|| raw["player"]["xpm"].as_f64()),
-            ],
-            died: raw["player"]["deaths"].as_u64().is_some_and(|n| n > 0),
-            baseline: history,
-            buy,
-        }
-    }
 }
 
 #[cfg(test)]

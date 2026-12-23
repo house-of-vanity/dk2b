@@ -37,7 +37,7 @@ def run(binary):
             def record(clock, alive, events):
                 value = packet(clock=clock)
                 value["map"]["game_time"] = clock + 110
-                value["player"]["player_slot"] = 0
+                value["player"].update(team_slot=0, player_slot=8)
                 value["hero"].update(alive=alive, respawn_seconds=max(0, 15-clock) if not alive else 0)
                 value["events"] = events
                 return agent.ingest(value)["match_id"]
@@ -46,7 +46,7 @@ def run(binary):
             record(9, False, buffer)
             record(11, False, buffer)
             record(15, True, buffer)
-            expected = {"events": [
+            expected = {"notes": [], "events": [
                 {"clock": 4.25, "kind": "kill", "other_slot": 5},
                 {"clock": 4.25, "kind": "kill", "other_slot": 6},
                 {"clock": 8.5, "kind": "death", "other_slot": 7},
@@ -58,7 +58,7 @@ def run(binary):
             agent.stop()
             # Recreate an existing unindexed archive in the isolated fixture.
             with closing(sqlite3.connect(agent.db_path)) as db:
-                for table in ("match_kill_events", "match_local_slots", "tavern_intervals", "timeline_index_progress"):
+                for table in ("match_kill_events", "match_scoreboard_slots", "tavern_intervals", "scoreboard_index_progress"):
                     db.execute("DROP TABLE " + table)
                 db.commit()
             agent.start()

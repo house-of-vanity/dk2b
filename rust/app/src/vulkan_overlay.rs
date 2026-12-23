@@ -26,6 +26,20 @@ impl Mode {
             Self::Vulkan => "Vulkan integration",
         }
     }
+    pub fn picker(&mut self, ui: &mut egui::Ui, width: f32) {
+        let l = crate::i18n::lang(ui);
+        egui::ComboBox::from_id_salt("overlay_renderer")
+            .width(width)
+            .truncate()
+            .selected_text(l.text(self.label()))
+            .show_ui(ui, |ui| {
+                for mode in [Self::Window, Self::Vulkan] {
+                    ui.add_enabled_ui(mode == Self::Window || Self::supported(), |ui| {
+                        ui.selectable_value(self, mode, l.text(mode.label()));
+                    });
+                }
+            });
+    }
     pub fn supported() -> bool {
         cfg!(any(windows, target_os = "linux"))
     }
@@ -41,15 +55,17 @@ pub struct Incoming {
     pub events: Vec<egui::Event>,
     pub last_seen: Option<Instant>,
     pub error: Option<String>,
+    repaint_at: Option<Instant>,
 }
 pub struct Bridge {
     incoming: Arc<Mutex<Incoming>>,
     frame: Arc<Mutex<Arc<wire::Frame>>>,
     stop: Arc<AtomicBool>,
-    textures: HashMap<egui::TextureId, (egui::ColorImage, egui::TextureOptions)>,
+    textures: HashMap<egui::TextureId, Arc<wire::Texture>>,
     texture_version: u64,
     sequence: u64,
-    cached_textures: Arc<Vec<wire::Texture>>,
+    cached_textures: Arc<wire::Textures>,
+    freed: bool,
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
@@ -61,7 +77,13 @@ impl Bridge {
         let path = wire::endpoint_path().context("Cannot find Vulkan bridge directory")?;
         Self::start_at(ctx, path)
     }
-    fn start_at(ctx: egui::Context, path: std::path::PathBuf) -> Result<Self> {
+    pub fn start_raven(ctx: egui::Context) -> Result<Self> {
+        Self::start_at(
+            ctx,
+            wire::raven_endpoint().context("No Ravenswatch bridge directory")?,
+        )
+    }
+    pub fn start_at(ctx: egui::Context, path: std::path::PathBuf) -> Result<Self> {
         std::fs::create_dir_all(path.parent().unwrap())?;
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
@@ -106,14 +128,17 @@ impl Bridge {
                 let _ = socket.set_read_timeout(Some(Duration::from_secs(5)));
                 let _ = socket.set_write_timeout(Some(Duration::from_millis(700)));
                 let _ = socket.set_nodelay(true);
-                let mut texture_version = u64::MAX;
+                let mut previous: Option<Arc<wire::Frame>> = None;
+                let mut last_wake = Instant::now();
                 let trace = std::env::var_os("DK2B_VULKAN_TRACE").is_some();
                 let mut last_status = None;
                 while !stopped.load(Ordering::Acquire) {
                     let request: wire::Input = match wire::read(&mut socket) {
                         Ok(r) => r,
                         Err(error) => {
-                            if trace { eprintln!("Vulkan bridge input: {error}"); }
+                            if trace {
+                                eprintln!("Vulkan bridge input: {error}");
+                            }
                             break;
                         }
                     };
@@ -123,9 +148,20 @@ impl Bridge {
                     {
                         break;
                     }
-                    {
-                        if let Some(error) = &request.error { eprintln!("Vulkan layer: {error}"); }
+                    let wake = {
+                        if let Some(error) = &request.error {
+                            eprintln!("Vulkan layer: {error}");
+                        }
                         let mut input = input_worker.lock().unwrap_or_else(|e| e.into_inner());
+                        let wake = previous.is_none()
+                            || input.extent != request.extent
+                            || !request.events.is_empty()
+                            || request.error.is_some()
+                            || input.repaint_at.is_some_and(|at| Instant::now() >= at)
+                            || last_wake.elapsed() >= Duration::from_millis(100);
+                        if wake {
+                            input.repaint_at = None;
+                        }
                         input.extent = request.extent;
                         if input.events.len() + request.events.len() <= 1024 {
                             input.events.extend(request.events);
@@ -134,35 +170,50 @@ impl Bridge {
                         if request.error.is_some() {
                             input.error = request.error;
                         }
+                        wake
+                    };
+                    if wake {
+                        last_wake = Instant::now();
+                        ctx.request_repaint();
+                        #[cfg(windows)]
+                        crate::native_overlay::root_wake::wake();
                     }
-                    ctx.request_repaint();
-                    #[cfg(windows)]
-                    crate::native_overlay::root_wake::wake();
                     let frame = frame_worker
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
                     if trace {
-                        let status = (request.extent, frame.visible, frame.interactive, frame.meshes.is_empty(), frame.texture_version);
+                        let status = (
+                            request.extent,
+                            frame.visible,
+                            frame.interactive,
+                            frame.meshes.is_empty(),
+                            frame.texture_version,
+                        );
                         if last_status != Some(status) {
-                            eprintln!("Vulkan HUD: extent={:?} visible={} mouse={} meshes={} textures={} atlas_bytes={} origin={:?} size={:?}",
-                                request.extent, frame.visible, frame.interactive, frame.meshes.len(), frame.textures.len(),
-                                frame.textures.iter().map(|t| t.rgba.len()).sum::<usize>(), frame.origin, frame.size);
+                            eprintln!(
+                                "Vulkan HUD: extent={:?} visible={} mouse={} meshes={} textures={} atlas_bytes={} origin={:?} size={:?}",
+                                request.extent,
+                                frame.visible,
+                                frame.interactive,
+                                frame.meshes.len(),
+                                frame.textures.len(),
+                                frame.textures.iter().map(|t| t.rgba.len()).sum::<usize>(),
+                                frame.origin,
+                                frame.size
+                            );
                             last_status = Some(status);
                         }
                     }
-                    let result = if frame.texture_version == texture_version {
-                        let mut next = (*frame).clone();
-                        next.textures = Arc::default();
-                        wire::write(&mut socket, &next)
-                    } else {
-                        wire::write(&mut socket, frame.as_ref())
-                    };
+                    let next = frame.delta(previous.as_deref());
+                    let result = wire::write(&mut socket, &next);
                     if let Err(error) = result {
-                        if trace { eprintln!("Vulkan bridge output: {error}"); }
+                        if trace {
+                            eprintln!("Vulkan bridge output: {error}");
+                        }
                         break;
                     }
-                    texture_version = frame.texture_version;
+                    previous = Some(frame);
                 }
             }
             // Do not remove an endpoint published by a newer desktop session.
@@ -182,6 +233,7 @@ impl Bridge {
             texture_version: 0,
             sequence: 0,
             cached_textures: Arc::default(),
+            freed: false,
         })
     }
     pub fn take_input(&mut self) -> Incoming {
@@ -191,6 +243,7 @@ impl Bridge {
             events: std::mem::take(&mut i.events),
             last_seen: i.last_seen,
             error: i.error.take(),
+            repaint_at: None,
         }
     }
     pub fn connected(&self) -> bool {
@@ -219,50 +272,40 @@ impl Bridge {
         origin: [f32; 2],
         size: [f32; 2],
         interactive: bool,
+        repaint_at: Instant,
     ) {
-        let changed = !output.textures_delta.is_empty();
+        self.incoming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .repaint_at = Some(repaint_at);
+        let changed = self.freed || !output.textures_delta.set.is_empty();
         for (id, delta) in output.textures_delta.set {
             let egui::ImageData::Color(image) = delta.image;
-            if let Some([x, y]) = delta.pos {
-                if let Some((current, options)) = self.textures.get_mut(&id) {
-                    if x + image.width() <= current.width()
-                        && y + image.height() <= current.height()
-                    {
-                        for row in 0..image.height() {
-                            let start = (y + row) * current.width() + x;
-                            current.pixels[start..start + image.width()].copy_from_slice(
-                                &image.pixels[row * image.width()..(row + 1) * image.width()],
-                            );
-                        }
-                    }
-                    *options = delta.options;
-                }
-            } else {
-                self.textures.insert(id, ((*image).clone(), delta.options));
+            let update = Arc::new(wire::Texture {
+                id,
+                size: image.size,
+                rgba: image.pixels.iter().flat_map(|p| p.to_array()).collect(),
+                options: delta.options,
+                pos: delta.pos,
+                change: None,
+            });
+            if let Ok(texture) = update.apply(self.textures.get(&id)) {
+                self.textures.insert(id, texture);
             }
         }
-        // Frees are retained until the next frame, since this output can still reference them.
-        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        // Keep antialiasing and font geometry at the settled DPI while the
+        // shader applies the current wheel zoom on every input event.
+        let primitives = ctx.tessellate(output.shapes, ctx.pixels_per_point());
         let meshes = primitives
             .into_iter()
             .filter_map(|p| match p.primitive {
-                egui::epaint::Primitive::Mesh(m) => Some((p.clip_rect, m)),
+                egui::epaint::Primitive::Mesh(m) => Some((p.clip_rect, Arc::new(m))),
                 _ => None,
             })
             .collect();
         if changed {
             self.texture_version += 1;
-            self.cached_textures = Arc::new(
-                self.textures
-                    .iter()
-                    .map(|(&id, (image, options))| wire::Texture {
-                        id,
-                        size: image.size,
-                        rgba: image.pixels.iter().flat_map(|p| p.to_array()).collect(),
-                        options: *options,
-                    })
-                    .collect(),
-            );
+            self.cached_textures = Arc::new(self.textures.values().cloned().collect());
         }
         let textures = self.cached_textures.clone();
         let mut popup_rects = Vec::new();
@@ -277,7 +320,10 @@ impl Bridge {
                     let rect = area.rect();
                     let scale = output.pixels_per_point;
                     let offset = egui::vec2(origin[0], origin[1]);
-                    popup_rects.push(egui::Rect::from_min_max(rect.min * scale + offset, rect.max * scale + offset));
+                    popup_rects.push(egui::Rect::from_min_max(
+                        rect.min * scale + offset,
+                        rect.max * scale + offset,
+                    ));
                 }
             }
         }
@@ -292,11 +338,14 @@ impl Bridge {
             origin,
             size,
             opacity: 1.,
-            meshes,
+            meshes: Arc::new(meshes),
             texture_version: self.texture_version,
             textures,
+            ..Default::default()
         };
         *self.frame.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(frame);
+        // This frame may still use the freed textures. Retire them on the next publish.
+        self.freed = !output.textures_delta.free.is_empty();
         for id in output.textures_delta.free {
             self.textures.remove(&id);
         }
@@ -308,6 +357,28 @@ mod tests {
     use super::*;
     use std::{io::Write, net::TcpStream, thread};
 
+    #[cfg(windows)]
+    #[test]
+    fn installed_versioned_layer_wins_over_the_locked_legacy_name() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let executable = directory.path().join("dk2b.exe");
+        let legacy = directory.path().join("dk2b_vulkan_layer.dll");
+        std::fs::write(&legacy, b"legacy")?;
+        use std::os::windows::fs::OpenOptionsExt;
+        let _locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&legacy)?;
+        assert_eq!(adjacent_library(&executable), legacy);
+        let versioned = directory.path().join(format!(
+            "dk2b_vulkan_layer-{}.dll",
+            env!("CARGO_PKG_VERSION")
+        ));
+        std::fs::write(&versioned, b"new")?;
+        assert_eq!(adjacent_library(&executable), versioned);
+        Ok(())
+    }
+
     #[test]
     fn same_connection_accepts_frame_gaps_and_fragmented_requests() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -317,9 +388,15 @@ mod tests {
         let mut socket = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, endpoint.port))?;
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut packet = vec![];
-        wire::write(&mut packet, &wire::Input {
-            token: endpoint.token, version: wire::VERSION, extent: [2560, 1440], ..Default::default()
-        })?;
+        wire::write(
+            &mut packet,
+            &wire::Input {
+                token: endpoint.token,
+                version: wire::VERSION,
+                extent: [2560, 1440],
+                ..Default::default()
+            },
+        )?;
         for _ in 0..3 {
             socket.write_all(&packet[..2])?;
             thread::sleep(Duration::from_millis(40));
@@ -336,14 +413,70 @@ mod tests {
 fn publish_file(target: &std::path::Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     if std::fs::read(target).ok().as_deref() != Some(bytes) {
-        let mut file = tempfile::NamedTempFile::new_in(target.parent().context("No layer directory")?)?;
+        let mut file =
+            tempfile::NamedTempFile::new_in(target.parent().context("No layer directory")?)?;
         file.write_all(bytes)?;
         file.persist(target)?;
     }
     Ok(())
 }
 
+fn adjacent_library(executable: &std::path::Path) -> std::path::PathBuf {
+    let directory = executable.parent().unwrap();
+    #[cfg(windows)]
+    {
+        let versioned = directory.join(format!(
+            "dk2b_vulkan_layer-{}.dll",
+            env!("CARGO_PKG_VERSION")
+        ));
+        if versioned.is_file() {
+            return versioned;
+        }
+        directory.join("dk2b_vulkan_layer.dll")
+    }
+    #[cfg(not(windows))]
+    {
+        directory.join("libdk2b_vulkan_layer.so")
+    }
+}
+
 pub fn register(enabled: bool) -> Result<()> {
+    register_game(enabled, false)
+}
+pub fn register_raven(enabled: bool) -> Result<()> {
+    register_game(enabled, true)
+}
+
+// One loader entry, two opt-ins. Changing the renderer of one game must not
+// unregister a layer still in use by another.
+fn register_game(enabled: bool, raven: bool) -> Result<()> {
+    static REGISTRATION: Mutex<()> = Mutex::new(());
+    let _guard = REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
+    if !Mode::supported() {
+        return register_layer(enabled);
+    }
+    let dota = wire::endpoint_path()
+        .context("No layer directory")?
+        .with_extension("enabled");
+    let rw = wire::raven_endpoint()
+        .context("No layer directory")?
+        .with_extension("enabled");
+    let (own, other) = if raven { (&rw, &dota) } else { (&dota, &rw) };
+    if enabled {
+        register_layer(true)?;
+        std::fs::write(own, b"1")?;
+    } else if own.exists() || !raven {
+        if !other.exists() {
+            register_layer(false)?;
+        }
+        if own.exists() {
+            std::fs::remove_file(own)?;
+        }
+    }
+    Ok(())
+}
+
+fn register_layer(enabled: bool) -> Result<()> {
     if !Mode::supported() {
         return if enabled {
             Err(anyhow::anyhow!(
@@ -360,13 +493,11 @@ pub fn register(enabled: bool) -> Result<()> {
         .join("vulkan");
     std::fs::create_dir_all(&directory)?;
     let manifest = directory.join("dk2b-overlay.json");
-    #[cfg(windows)]
-    let library_name = "dk2b_vulkan_layer.dll";
     #[cfg(not(windows))]
     let library_name = "libdk2b_vulkan_layer.so";
     if enabled {
         let executable = std::env::current_exe()?;
-        let adjacent = executable.parent().unwrap().join(library_name);
+        let adjacent = adjacent_library(&executable);
         #[cfg(target_os = "linux")]
         let adjacent = if adjacent.is_file() {
             adjacent
@@ -390,7 +521,7 @@ pub fn register(enabled: bool) -> Result<()> {
         };
         let json = serde_json::json!({ "file_format_version": "1.2.0", "layer": {
             "name": wire::LAYER_NAME, "type": "GLOBAL", "library_path": adjacent.canonicalize()?.to_string_lossy(),
-            "api_version": "1.3.0", "implementation_version": "1", "description": "dk2b Dota 2 HUD",
+            "api_version": "1.3.0", "implementation_version": "1", "description": "Buddy game HUD",
             "disable_environment": { "DK2B_DISABLE_VULKAN": "1" }
         }});
         #[cfg(not(target_os = "linux"))]
@@ -447,11 +578,9 @@ pub fn check_library() -> Result<()> {
     if !Mode::supported() {
         bail!("Vulkan integration is unavailable on macOS");
     }
-    #[cfg(windows)]
-    let name = "dk2b_vulkan_layer.dll";
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let name = "libdk2b_vulkan_layer.so";
-    let adjacent = std::env::current_exe()?.parent().unwrap().join(name);
+    let adjacent = adjacent_library(&std::env::current_exe()?);
     if adjacent.is_file() {
         return Ok(());
     }

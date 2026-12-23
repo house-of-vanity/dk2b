@@ -31,6 +31,7 @@ impl Full {
             snapshot.live_match_id = update.match_id;
             snapshot.health.last_received = update.last_received;
             snapshot.live.clone_from(&update.live);
+            snapshot.pause_stats.clone_from(&update.pause_stats);
             snapshot.metrics.clone_from(&update.metrics);
             snapshot.farm = update.farm;
             snapshot.overlay_plan.clone_from(&update.plan);
@@ -138,6 +139,7 @@ mod tests {
         }
         let update = |id: i64, cd: i64| {
             Arc::new(LiveUpdate {
+                pause_stats: None,
                 match_id: Some(id),
                 last_received: Some(1_000 + cd),
                 live: Some(json!({"cd":cd})),

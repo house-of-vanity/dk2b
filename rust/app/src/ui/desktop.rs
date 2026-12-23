@@ -140,21 +140,47 @@ impl ChatReveal {
 
 impl BuddyApp {
     pub(super) fn top_bar(&mut self, ui: &mut Ui) {
+        self.hosted_top_bar(ui, None);
+    }
+
+    pub(super) fn hosted_top_bar(
+        &mut self,
+        ui: &mut Ui,
+        switcher: Option<&mut dyn FnMut(&mut Ui)>,
+    ) {
         let l = lang(ui);
+        let hosted = switcher.is_some();
+        let narrow = hosted && ui.available_width() < 850.;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("DK2B").strong().size(16.).color(MINT));
-            ui.label(
-                RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                    .small()
-                    .color(MUTED),
-            );
-            ui.separator();
+            if hosted {
+                ui.set_min_height(38.);
+                if !narrow {
+                    ui.label(
+                        RichText::new("BUDDY")
+                            .strong()
+                            .size(17.)
+                            .color(Color32::from_rgb(232, 191, 131)),
+                    );
+                    ui.separator();
+                }
+            } else {
+                ui.label(RichText::new("DK2B").strong().size(16.).color(MINT));
+                ui.label(
+                    RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                        .small()
+                        .color(MUTED),
+                );
+                ui.separator();
+            }
             for (tab, icon, key) in [
                 (Tab::Live, "lightning", "Game"),
                 (Tab::History, "clock-counter-clockwise", "History"),
-                (Tab::Settings, "gear", "Settings"),
             ] {
-                let label = format!("{}  {}", glyph(icon), l.text(key));
+                let label = if narrow {
+                    l.text(key).to_owned()
+                } else {
+                    format!("{}  {}", glyph(icon), l.text(key))
+                };
                 let resp = ui.selectable_value(&mut self.tab, tab, label);
                 if resp.clicked() && tab == Tab::History {
                     self.browsing_matches = true;
@@ -168,6 +194,13 @@ impl BuddyApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(switcher) = switcher {
+                    switcher(ui);
+                    ui.separator();
+                }
+                if !hosted && icon_action(ui, "gear", l.text("Settings"), true).clicked() {
+                    self.tab = Tab::Settings;
+                }
                 ui.menu_button("⋯", |ui| {
                     self.overlay_profile_menu(ui);
                     ui.separator();
@@ -179,7 +212,10 @@ impl BuddyApp {
                     }
                 });
                 Self::opacity_control(ui, &mut self.prefs.opacity);
-                switch(ui, &mut self.overlay, l.text("Overlay")).on_hover_text("Alt+D");
+                switch(ui, &mut self.overlay, l.text("Overlay")).on_hover_text(
+                    crate::plugin::controls(ui.ctx())
+                        .map_or_else(|| "Alt+D".to_owned(), |(n, _)| n[0].clone()),
+                );
             });
         });
     }

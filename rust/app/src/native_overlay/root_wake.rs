@@ -49,6 +49,10 @@ pub(crate) fn register(cc: &eframe::CreationContext<'_>) {
     }
 }
 
+pub(super) fn is_root(hwnd: *mut c_void) -> bool {
+    !hwnd.is_null() && ROOT.hwnd.load(Ordering::Acquire) == hwnd
+}
+
 pub(crate) fn unregister() {
     ROOT.hwnd.store(null_mut(), Ordering::Release);
     ROOT.queued.store(false, Ordering::Release);

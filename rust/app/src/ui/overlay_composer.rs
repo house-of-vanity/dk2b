@@ -9,6 +9,24 @@ use crate::phosphor::glyph;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// egui supports only one level of sublayers. Keep transformed blocks flat;
+/// their transforms already include every logical ancestor.
+pub(super) fn paint_root(ui: &egui::Ui) -> egui::LayerId {
+    ui.ctx().memory(|m| {
+        let mut layer = ui.layer_id();
+        for _ in 0..32 {
+            let Some(parent) = m.areas().parent_layer(layer) else {
+                break;
+            };
+            if parent == layer {
+                break;
+            }
+            layer = parent;
+        }
+        layer
+    })
+}
+
 pub(super) trait BlockPlugin: Sync {
     fn key(&self) -> &'static str;
     fn title(&self) -> &'static str;
@@ -40,6 +58,9 @@ pub(super) trait BlockPlugin: Sync {
     }
     fn preferred_width(&self, _available: f32) -> Option<f32> {
         None
+    }
+    fn preferred_width_for(&self, _settings: &Value, available: f32) -> Option<f32> {
+        self.preferred_width(available)
     }
     /// Opt in only when the block actually adapts to a user-assigned row width.
     fn supports_width(&self) -> bool {
@@ -74,6 +95,9 @@ pub(super) struct RenderContext<'a> {
     pub fraction: f32,
     pub note_corner: Option<egui::Pos2>,
     pub rects: Vec<(String, egui::Rect)>,
+    pub layers: Vec<egui::LayerId>,
+    pub root_layer: Option<egui::LayerId>,
+    pub intrinsic: BTreeMap<String, egui::Vec2>,
     pub origins: BTreeMap<String, egui::Pos2>,
     pub layout_rects: BTreeMap<String, egui::Rect>,
     pub data: Evaluation,
@@ -112,18 +136,89 @@ impl RenderContext<'_> {
                     origin + egui::vec2(placement.position[0], placement.position[1]),
                     egui::vec2(placement.size[0], placement.size[1]),
                 );
+                let natural_key = egui::Id::new((&self.namespace, &node.id, "natural_size"));
+                let base = placement
+                    .content_size
+                    .or_else(|| ui.data(|d| d.get_temp::<[f32; 2]>(natural_key)))
+                    .unwrap_or(placement.size);
+                let base = if node.plugin == "roshan" {
+                    let size = super::overlay_roshan::size(&node.settings);
+                    [size.x, size.y]
+                } else {
+                    base
+                };
+                let scale = (rect.width() / base[0])
+                    .min(rect.height() / base[1])
+                    .max(0.01);
+                let mut local = egui::emath::TSTransform::new(rect.min.to_vec2(), scale);
+                let root = self.root_layer.unwrap_or(ui.layer_id());
+                let layer = egui::LayerId::new(
+                    ui.layer_id().order,
+                    root.id
+                        .with((&self.namespace, "block_slot", self.layers.len())),
+                );
+                ui.ctx().set_sublayer(root, layer);
+                ui.ctx().set_transform_layer(
+                    layer,
+                    ui.ctx()
+                        .layer_transform_to_global(ui.layer_id())
+                        .unwrap_or_default()
+                        * local,
+                );
+                self.layers.push(layer);
+                let start = self.rects.len();
                 let mut child = ui.new_child(
                     egui::UiBuilder::new()
+                        .layer_id(layer)
                         .id_salt((&node.id, "positioned"))
-                        .max_rect(rect),
+                        .max_rect(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(base[0], base[1]),
+                        )),
                 );
-                child.set_clip_rect(ui.clip_rect().intersect(rect));
-                child.set_width(rect.width());
+                child.set_clip_rect(local.inverse() * ui.clip_rect());
+                child.set_width(base[0]);
                 let mut placed = node.clone();
                 placed.placement = None;
                 placed.width = None;
                 placed.grow = false;
-                self.nodes(&mut child, std::slice::from_ref(&placed));
+                {
+                    let _density = crate::overlay_scale::LayerDensity::scaled(child.ctx(), scale);
+                    self.nodes(&mut child, std::slice::from_ref(&placed));
+                }
+                let natural = if node.plugin == "roshan" {
+                    super::overlay_roshan::size(&node.settings)
+                } else {
+                    placement
+                        .content_size
+                        .map(|size| egui::vec2(size[0], size[1]))
+                        .unwrap_or(egui::vec2(
+                            base[0].max(child.min_rect().width()),
+                            child.min_rect().height().max(1.),
+                        ))
+                };
+                self.intrinsic.insert(node.id.clone(), natural);
+                ui.data_mut(|d| d.insert_temp(natural_key, [natural.x, natural.y]));
+                local.scaling = (rect.width() / natural.x)
+                    .min(rect.height() / natural.y)
+                    .max(0.01);
+                ui.ctx().set_transform_layer(
+                    layer,
+                    ui.ctx()
+                        .layer_transform_to_global(ui.layer_id())
+                        .unwrap_or_default()
+                        * local,
+                );
+                let rect = egui::Rect::from_min_size(rect.min, natural * local.scaling);
+                for (id, bounds) in &mut self.rects[start..] {
+                    *bounds = local * *bounds;
+                    if let Some(origin) = self.origins.get_mut(id) {
+                        *origin = local * *origin;
+                    }
+                    if let Some(layout) = self.layout_rects.get_mut(id) {
+                        *layout = local * *layout;
+                    }
+                }
                 self.origins.insert(node.id.clone(), origin);
                 self.layout_rects.insert(node.id.clone(), rect);
                 if let Some((_, bounds)) =
@@ -142,6 +237,8 @@ impl RenderContext<'_> {
             let width = node
                 .width
                 .filter(|_| plugin.supports_width())
+                .or_else(|| (node.grow && plugin.supports_width()).then_some(available_width))
+                .or_else(|| plugin.preferred_width_for(&node.settings, available_width))
                 .unwrap_or(available_width)
                 .clamp(8., available_width.max(8.));
             top.x += (available_width - width).max(0.)
@@ -215,6 +312,7 @@ impl RenderContext<'_> {
 }
 
 pub(super) fn render(ui: &mut egui::Ui, window: &Window, scene: &str, cx: &mut RenderContext<'_>) {
+    cx.root_layer = Some(paint_root(ui));
     if scene == "match" {
         ui.spacing_mut().item_spacing = egui::vec2(1., 1.);
     }
@@ -390,16 +488,24 @@ impl BlockPlugin for Builtin {
             "refresh" => Some(18.),
             "report_button" => Some(18.),
             "connection" => Some(11.),
+            "roshan" => Some(96_f32.min(available)),
             _ => None,
+        }
+    }
+    fn preferred_width_for(&self, settings: &Value, available: f32) -> Option<f32> {
+        if self.0 == "roshan" {
+            Some(super::overlay_roshan::size(settings).x.min(available))
+        } else {
+            self.preferred_width(available)
         }
     }
     fn supports_width(&self) -> bool {
         matches!(
             self.0,
             "text"
+                | "farm"
                 | "spacer"
                 | "signal"
-                | "roshan"
                 | "canvas"
                 | "column"
                 | "row"
@@ -411,6 +517,7 @@ impl BlockPlugin for Builtin {
     fn defaults(&self) -> Value {
         match self.0 {
             "players" => json!({"bars":true,"compact_numbers":false,"source":"all"}),
+            "roshan" => json!({"appearance":"wide"}),
             "collapse" => json!({"title":"Section","expanded":true}),
             "text" => json!({"text":"Text"}),
             "spacer" => json!({"height":8.}),
@@ -426,6 +533,7 @@ impl BlockPlugin for Builtin {
         for key in [
             "bars",
             "compact_numbers",
+            "dense",
             "expanded",
             "recommendations",
             "divider",
@@ -476,6 +584,9 @@ impl BlockPlugin for Builtin {
     }
     fn inspect(&self, ui: &mut egui::Ui, settings: &mut Value) {
         let l = lang(ui);
+        if matches!(self.0, "players" | "recommendations") {
+            checkbox(ui, settings, "dense", "Compact display", false);
+        }
         match self.0 {
             "players" => {
                 ui.horizontal(|ui| {
@@ -570,6 +681,34 @@ impl BlockPlugin for Builtin {
                 settings["gap"] = gap.into();
                 alignment_picker(ui, settings, "layout_align_y", "Vertical alignment", false);
             }
+            "roshan" => {
+                let mut appearance = label(settings, "appearance", "wide").to_owned();
+                let previous_appearance = appearance.clone();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(l.text("Appearance"));
+                    for (key, title) in [("icon", "Icon"), ("square", "Square"), ("wide", "Wide")] {
+                        ui.selectable_value(&mut appearance, key.into(), l.text(title));
+                    }
+                });
+                if appearance != previous_appearance {
+                    settings["appearance"] = appearance.into();
+                }
+                let mut rules = label(settings, "pit_rules", "7.41+").to_owned();
+                let previous = rules.clone();
+                ui.horizontal(|ui| {
+                    ui.label(l.text("Pit rules"));
+                    egui::ComboBox::from_id_salt("roshan_rules")
+                        .selected_text(&rules)
+                        .show_ui(ui, |ui| {
+                            for value in ["7.41+", "7.38-7.40"] {
+                                ui.selectable_value(&mut rules, value.into(), value);
+                            }
+                        });
+                });
+                if rules != previous {
+                    settings["pit_rules"] = rules.into();
+                }
+            }
             "text" => {
                 let mut text = label(settings, "text", "Text").to_owned();
                 ui.add(
@@ -592,11 +731,7 @@ impl BlockPlugin for Builtin {
         match self.0 {
             "players" => {
                 if let Some(snapshot) = &cx.snapshot {
-                    if let Some(raw) = snapshot
-                        .live
-                        .as_ref()
-                        .filter(|_| snapshot.live_match_id.is_some())
-                    {
+                    if let Some(raw) = snapshot.live.as_ref() {
                         dashboard::show_configured_players(
                             ui,
                             snapshot,
@@ -607,6 +742,7 @@ impl BlockPlugin for Builtin {
                             dashboard::PlayerOptions {
                                 bars: flag(&node.settings, "bars", true),
                                 compact_numbers: flag(&node.settings, "compact_numbers", false),
+                                fit_spells: flag(&node.settings, "dense", false),
                                 source: label(&node.settings, "source", "all"),
                             },
                         );
@@ -631,8 +767,7 @@ impl BlockPlugin for Builtin {
                             &mut cx.app.icons,
                             &cx.app.chat_text,
                             cx.interactive && !cx.preview,
-                            1.,
-                            true,
+                            flag(&node.settings, "dense", false),
                             data,
                         );
                         cx.command(command);
@@ -689,6 +824,9 @@ impl BlockPlugin for Builtin {
                     cx.expanded = expanded;
                     cx.fraction = fraction;
                 }
+                if !expanded && fraction <= 0.001 && !cx.editing {
+                    return;
+                }
                 let height_key = ui.id().with("body_height");
                 let height = ui.data(|d| d.get_temp::<f32>(height_key)).unwrap_or(44.);
                 let origin = ui.next_widget_position();
@@ -702,7 +840,7 @@ impl BlockPlugin for Builtin {
                 if !expanded {
                     child.disable();
                 }
-                // Render hidden children to measure once, but never execute their actions.
+                // Closing animation still measures the body but cannot trigger actions.
                 let interactive = cx.interactive;
                 cx.interactive &= expanded;
                 cx.nodes(&mut child, &node.children);
@@ -748,7 +886,8 @@ impl BlockPlugin for Builtin {
                             None
                         } else {
                             n.width.filter(|_| resizable).or_else(|| {
-                                plugin(&n.plugin).and_then(|p| p.preferred_width(available))
+                                plugin(&n.plugin)
+                                    .and_then(|p| p.preferred_width_for(&n.settings, available))
                             })
                         }
                     })
@@ -848,12 +987,14 @@ impl BlockPlugin for Builtin {
                     });
                 }
             }
-            "signal" | "roshan" => {
-                let port = if self.0 == "roshan" {
-                    "location"
-                } else {
-                    "value"
-                };
+            "roshan" => super::overlay_roshan::draw(
+                ui,
+                cx.data.blocks.get(&node.id).map(AsRef::as_ref),
+                &node.settings,
+                cx.snapshot.as_deref(),
+            ),
+            "signal" => {
+                let port = "value";
                 let value = cx
                     .data
                     .blocks
@@ -975,8 +1116,5 @@ pub(super) fn alignment_picker(
 }
 
 fn node_height(settings: &Value) -> f32 {
-    settings["height"]
-        .as_f64()
-        .unwrap_or(220.)
-        .clamp(40., 2400.) as f32
+    settings["height"].as_f64().unwrap_or(220.).clamp(1., 2400.) as f32
 }

@@ -88,6 +88,16 @@ a standalone EXE, portable ZIP, Arch `.pkg.tar.zst`, and SHA256SUMS.
 The ZIP and installer include README and both embedded fonts' license notices.
 There is no root application license yet; WinGet says `License not specified`.
 
+The Windows installer stores its Vulkan layer as
+`dk2b_vulkan_layer-VERSION.dll`. The app prefers that release's versioned file;
+portable ZIPs still use `dk2b_vulkan_layer.dll`. Release DLLs are immutable, so
+reinstalling does not overwrite a file held open by Dota. An already running game
+keeps its loaded layer until exit; its next launch uses the manifest registered
+by the updated app. The installer does not terminate Dota. Older installers that
+replace the unversioned DLL require closing Dota before choosing Try again.
+CI verifies both an upgrade alongside a locked legacy DLL and a same-release
+reinstall with the versioned DLL locked.
+
 The Windows installer installs per user without elevation, registers dk2b in
 Start menu search and Installed apps, and provides a proper uninstaller.
 The optional desktop shortcut, Start menu entry, EXE, application window and tray

@@ -539,7 +539,7 @@ fn developer_badge_and_note_popup_preserve_overlay_geometry_and_cancel_the_mark(
         }
         let beta = visible(&marked.labels, "β", size).rect.center();
         let beta_target = Rect::from_center_size(beta, egui::vec2(18., 16.));
-        let tp = visible(&marked.labels, crate::phosphor::glyph("sign-out"), size).rect;
+        let tp = visible(&marked.labels, crate::phosphor::glyph("minus"), size).rect;
         let draft = visible(&marked.labels, crate::phosphor::glyph("users"), size).rect;
         assert!(beta_target.top() > tp.bottom());
         assert!(
@@ -767,6 +767,7 @@ fn vulkan_recommendation_icons_show_each_category_on_hover() {
     use crate::model::{BuildPurpose, OverlayPlan};
     let (mut app, _commands, _dir) = archived_app();
     app.interactive = true;
+    app.prefs.shop_expanded = true;
     let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
     snapshot.live_match_id = Some(MATCH);
     snapshot.live = Some(snapshot.selected.as_ref().unwrap().latest.clone());

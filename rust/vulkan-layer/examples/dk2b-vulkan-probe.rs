@@ -121,9 +121,11 @@ mod probe {
                         pixels_per_point: 1.,
                         origin: if green { [90., 0.] } else { [0., 0.] },
                         opacity: 0.5,
-                        meshes: vec![(egui::Rect::EVERYTHING, mesh)],
+                        meshes: Arc::new(vec![(egui::Rect::EVERYTHING, Arc::new(mesh))]),
                         texture_version: if green { 2 } else { 1 },
-                        textures: Arc::new(vec![wire::Texture {
+                        textures: Arc::new(vec![Arc::new(wire::Texture {
+                            pos: None,
+                            change: None,
                             id: egui::TextureId::Managed(0),
                             size: [1, 1],
                             rgba: if green {
@@ -132,7 +134,7 @@ mod probe {
                                 vec![255, 0, 0, 255]
                             },
                             options: egui::TextureOptions::LINEAR,
-                        }]),
+                        })]),
                         ..Default::default()
                     };
                     if wire::write(&mut stream, &frame).is_err() {

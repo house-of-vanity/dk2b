@@ -4621,3 +4621,46 @@ Main view	Main view
 Actual size	Actual size
 Drag preview to add	Drag preview to add
 AI block temporarily paused. Refresh to retry.	AI block temporarily paused. Refresh to retry.
+No TP scroll	No TP scroll
+Item effect	Item effect
+Item enhancement	Item enhancement
+stat.item_spellslinger/mana_pct	Mana refunded
+stat.item_spellslinger/duration	Mana recovery duration
+20% of the mana used to cast abilities is recovered over 8 seconds.	20% of the mana used to cast abilities is recovered over 8 seconds.
+Last known items	Last known items
+Upper pit	Upper pit
+Lower pit	Lower pit
+Moving to upper pit	Moving to upper pit
+Moving to lower pit	Moving to lower pit
+Roshan defeated	Roshan defeated
+Location unknown	Location unknown
+Live example	Live example
+Updating recommendations	Updating recommendations
+Roshan	Roshan
+No data	No data
+Compact display	Compact display
+Layers	Layers
+Bring to front	Bring to front
+Send to back	Send to back
+Alt-click to select a block underneath.	Alt-click to select a block underneath.
+To upper pit	To upper pit
+To lower pit	To lower pit
+Expected Roshan pit	Expected Roshan pit
+Roshan alive	Roshan alive
+Roshan phase	Roshan phase
+Roshan phase countdown	Roshan phase countdown
+Roshan data source	Roshan data source
+Pit rules	Pit rules
+May have respawned	May have respawned
+Expected pit from the game clock. Roshan may be dead or moving.	Expected pit from the game clock. Roshan may be dead or moving.
+observation	Observation
+game_state	Game data
+schedule	Game clock estimate
+respawn_possible	May have respawned
+respawning	Respawning
+Game clock estimate	Game clock estimate
+Appearance	Appearance
+Wide	Wide
+Square	Square
+Icon	Icon
+Next pit change	Next pit change

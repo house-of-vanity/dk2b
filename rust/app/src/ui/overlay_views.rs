@@ -3,7 +3,7 @@
 use super::*;
 use crate::icons::Icons;
 use crate::overlay_dashboard::MINT;
-use egui::{Align2, FontId, Rect, RichText, Sense};
+use egui::{Align2, FontId, Rect, Sense};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum View {
@@ -130,6 +130,9 @@ impl BuddyApp {
                 fraction: if expanded { 1. } else { 0. },
                 note_corner: None,
                 rects: vec![],
+                layers: vec![],
+                root_layer: None,
+                intrinsic: Default::default(),
                 origins: Default::default(),
                 layout_rects: Default::default(),
                 data,
@@ -201,7 +204,7 @@ impl BuddyApp {
             ui.label(i18n::tr(ui, "Connecting…"));
             return;
         };
-        party::overlay_roster(ui, &mut self.icons, &snapshot.party);
+        party::overlay_roster(ui, &mut self.icons, snapshot);
     }
 
     pub(super) fn draft_view(
@@ -211,16 +214,12 @@ impl BuddyApp {
         editable: bool,
     ) {
         ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
-        ui.label(RichText::new(i18n::tr(ui, "Draft")).color(MINT).strong());
         let raw = snapshot.and_then(|s| s.live.as_ref());
         if let Some((slot, rect)) = self.draft_strip(ui, raw, None, editable) {
             self.open_picker(ui, slot, rect);
         }
         if let Some(raw) = raw {
             self.show_unslotted_picks(ui, raw);
-        }
-        if editable {
-            ui.small(i18n::tr(ui, "Click a slot to choose a hero"));
         }
     }
 
@@ -298,6 +297,8 @@ impl BuddyApp {
                         &self.chat_text,
                         lang(ui),
                     ));
+                } else if editable {
+                    response.hud_hover(i18n::tr(ui, "Click a slot to choose a hero"));
                 }
             }
         }

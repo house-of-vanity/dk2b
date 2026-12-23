@@ -5,6 +5,15 @@ the existing egui HUD's meshes and textures from dk2b to a named Vulkan layer in
 The game-side library does no database, AI, GSI or game-memory work. Local transport is
 authenticated with a per-session token and has bounded messages and timeouts.
 
+The desktop and layer must be built together (wire version 3). The bridge sends
+changed meshes, clipping rectangles and texture patches. Each side retains a
+complete snapshot so a missed update can fall back to a full texture. The layer
+records transfers and drawing on the same graphics queue. It reuses mapped
+buffers and recorded draw commands per swapchain image, and skips HUD work
+when the image's previous submission is still busy. The shader applies the
+latest position and zoom while font rasterization settles after wheel input.
+Cargo compiles the WGSL shader to SPIR-V at build time.
+
 ## Setup
 
 Use the full Windows installer/portable ZIP, rather than the standalone EXE: the

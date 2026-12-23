@@ -59,7 +59,9 @@ Name: "desktopicon"; Description: "{cm:DesktopShortcut}"; GroupDescription: "{cm
 
 [Files]
 Source: "{#BinaryDir}\dk2b.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#BinaryDir}\dk2b_vulkan_layer.dll"; DestDir: "{app}"; Flags: ignoreversion
+; Dota keeps the loaded image locked. Each release gets an immutable filename;
+; a reinstall reuses it instead of attempting to overwrite a running game's DLL.
+Source: "{#BinaryDir}\dk2b_vulkan_layer.dll"; DestDir: "{app}"; DestName: "dk2b_vulkan_layer-{#AppVersion}.dll"; Flags: ignoreversion onlyifdoesntexist
 Source: "{#BinaryDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinaryDir}\phosphor-LICENSE"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#BinaryDir}\NotoSansJP-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion

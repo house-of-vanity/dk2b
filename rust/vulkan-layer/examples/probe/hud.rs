@@ -111,12 +111,14 @@ fn card(interactive: bool) -> wire::Frame {
         .into_iter()
         .map(|(id, delta)| {
             let egui::ImageData::Color(image) = delta.image;
-            wire::Texture {
+            Arc::new(wire::Texture {
+                pos: None,
+                change: None,
                 id,
                 size: image.size,
                 rgba: image.pixels.iter().flat_map(|p| p.to_array()).collect(),
                 options: delta.options,
-            }
+            })
         })
         .collect();
     let meshes = ctx
@@ -124,7 +126,7 @@ fn card(interactive: bool) -> wire::Frame {
         .into_iter()
         .filter_map(|p| {
             if let egui::epaint::Primitive::Mesh(mesh) = p.primitive {
-                Some((p.clip_rect, mesh))
+                Some((p.clip_rect, Arc::new(mesh)))
             } else {
                 None
             }
@@ -135,7 +137,7 @@ fn card(interactive: bool) -> wire::Frame {
         opacity: 1.,
         pixels_per_point: 1.,
         texture_version: 1 + u64::from(interactive),
-        meshes,
+        meshes: Arc::new(meshes),
         textures: Arc::new(textures),
         ..Default::default()
     }

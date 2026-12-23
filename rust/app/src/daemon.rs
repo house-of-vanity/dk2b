@@ -37,6 +37,7 @@ struct Inner {
     live_updates: tokio::sync::watch::Sender<Option<Arc<LiveUpdate>>>,
     metrics: crate::overlay_metrics::PlayerMetrics,
     tracker: crate::overlay_metrics::PlayerTracker,
+    round: crate::overlay_metrics::round::Tracker,
     last_recorded_plan: Option<(i64, Option<OverlayPlan>)>,
     store: Store,
     coach: crate::overlay_coach::Coach,
@@ -49,6 +50,13 @@ struct Inner {
 }
 
 impl Inner {
+    fn pause_stats(&self) -> Option<crate::overlay_metrics::round::Summary> {
+        self.live
+            .as_ref()
+            .filter(|raw| raw["map"]["paused"] == true)
+            .map(|_| self.round.summary.clone())
+    }
+
     fn record_plan(&mut self) {
         let Some(id) = self.live_match_id else {
             self.last_recorded_plan = None;
@@ -113,6 +121,7 @@ impl Inner {
         party.set_local_game(frame, std::time::Duration::from_millis(age_ms as u64), game);
         if self.live_updates.receiver_count() > 0 {
             self.live_updates.send_replace(Some(Arc::new(LiveUpdate {
+                pause_stats: self.pause_stats(),
                 match_id: self.live_match_id,
                 last_received: self.health.last_received,
                 live: self
@@ -395,6 +404,7 @@ impl AppState {
                         report_delivery: delivery,
                         ai_settings_saved: false,
                         metrics: s.metrics.clone(),
+                        pause_stats: s.pause_stats(),
                         replay_run: None,
                         teammates: s.team.members(s.live_match_id),
                         party,
@@ -482,6 +492,7 @@ async fn ingest(State(state): State<AppState>, bytes: Bytes) -> Response {
             s.live = None;
             s.live_match_id=None;
             s.tracker.reset();
+            s.round=Default::default();
             s.metrics=Default::default();
             s.last_recorded_plan=None;
             s.coach.reset();
@@ -510,6 +521,10 @@ async fn ingest(State(state): State<AppState>, bytes: Bytes) -> Response {
         version.gsi_api = clean["provider"]["version"].as_u64();
         clean["dk2b_game_version"] = serde_json::to_value(version)?;
         if !s.health.recording {
+            if s.live.as_ref().is_some_and(|old| old["map"]["matchid"] != clean["map"]["matchid"]) {
+                s.round=Default::default();
+            }
+            s.round.observe(0,&clean,received);
             s.live = Some(clean);
             s.live_match_id=None;
             s.coach.reset();
@@ -525,6 +540,7 @@ async fn ingest(State(state): State<AppState>, bytes: Bytes) -> Response {
         match s.store.append(&clean, received) {
             Ok(id) => {
                 s.farm.observe(id,&clean);
+                s.round.observe(id,&clean,received);
                 s.metrics=s.tracker.observe(id,&clean);
                 s.live_match_id=Some(id);
                 s.health.saved += 1;
@@ -901,15 +917,18 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
     let db_path = dir.join("matches.sqlite3");
     let store = Store::open(&db_path)?;
     let ai = crate::ai::AiService::new(crate::ai_db::AiDb::new(db_path.clone())?, dir.clone());
-    eprintln!("SQLite ready; discovering Dota installation");
-    let message = match platform::install_gsi(config.port, &config.token) {
-        Ok(p) => format!(
-            "GSI config: {}. Enable -gamestateintegration in Steam and restart Dota yourself. Waiting for packets.",
-            p.display()
-        ),
-        Err(e) => format!(
-            "Waiting for GSI. Config not installed: {e}. Use Install GSI after setting DOKA_DOTA_DIR if needed."
-        ),
+    let message = if std::env::args().any(|a| a == "--defer-dota") {
+        "Buddy services ready".into()
+    } else {
+        match platform::install_gsi(config.port, &config.token) {
+            Ok(p) => format!(
+                "GSI config: {}. Enable -gamestateintegration in Steam and restart Dota yourself. Waiting for packets.",
+                p.display()
+            ),
+            Err(e) => format!(
+                "Waiting for GSI. Config not installed: {e}. Use Install GSI after setting DOKA_DOTA_DIR if needed."
+            ),
+        }
     };
     let item_prices = match std::fs::read(dir.join("item-prices.json")) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
@@ -957,6 +976,7 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
             team: team.clone(),
             live_updates: live_updates.clone(),
             tracker: Default::default(),
+            round: Default::default(),
             metrics: Default::default(),
             last_recorded_plan: None,
             store,

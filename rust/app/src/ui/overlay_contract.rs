@@ -5,20 +5,14 @@ use super::{
     overlay_document::{Node, Window},
 };
 use crate::model::{PurchaseOption, UiSnapshot};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Scalar {
-    Bool(bool),
-    Number(f64),
-    Text(String),
-}
+pub use buddy_widgets::{Scalar, Condition, Operator, SignalRef};
 #[derive(Clone, Copy)]
 pub enum PortType {
     Bool,
@@ -176,6 +170,31 @@ pub fn contract(key: &str) -> Contract {
         "roshan" => &[
             STATUS,
             Port {
+                key: "expected_location",
+                title: "Expected Roshan pit",
+                kind: PortType::Enum(&["upper_pit", "lower_pit"]),
+            },
+            Port {
+                key: "alive",
+                title: "Roshan alive",
+                kind: PortType::Bool,
+            },
+            Port {
+                key: "phase",
+                title: "Roshan phase",
+                kind: PortType::Enum(&["alive", "respawning", "respawn_possible"]),
+            },
+            Port {
+                key: "seconds",
+                title: "Roshan phase countdown",
+                kind: PortType::Number,
+            },
+            Port {
+                key: "source",
+                title: "Roshan data source",
+                kind: PortType::Enum(&["observation", "game_state", "schedule"]),
+            },
+            Port {
                 key: "location",
                 title: "Roshan location",
                 kind: PortType::Enum(&[
@@ -221,60 +240,6 @@ pub fn contract(key: &str) -> Contract {
             EMPTY
         },
         outputs,
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SignalRef {
-    Game { port: String },
-    Block { node: String, port: String },
-}
-impl Default for SignalRef {
-    fn default() -> Self {
-        Self::Game {
-            port: "connected".into(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Operator {
-    Equal,
-    NotEqual,
-    Greater,
-    AtLeast,
-    Less,
-    AtMost,
-    Known,
-    Unknown,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Condition {
-    All {
-        rules: Vec<Condition>,
-    },
-    Any {
-        rules: Vec<Condition>,
-    },
-    Not {
-        rule: Box<Condition>,
-    },
-    Compare {
-        source: SignalRef,
-        op: Operator,
-        value: Scalar,
-    },
-}
-impl Default for Condition {
-    fn default() -> Self {
-        Self::Compare {
-            source: Default::default(),
-            op: Operator::Equal,
-            value: Scalar::Bool(true),
-        }
     }
 }
 
@@ -634,6 +599,88 @@ pub fn evaluate_builtin(
                 output
                     .fields
                     .insert("location".into(), Scalar::Text(location.into()));
+                output
+                    .fields
+                    .insert("source".into(), Scalar::Text("observation".into()));
+            }
+            if let Some(raw) = snapshot.live.as_ref() {
+                // Public GSI does not guarantee Roshan coordinates. Keep the
+                // schedule separate from an observed location, including in conditions.
+                if raw["map"]["game_state"].as_str()
+                    == Some("DOTA_GAMERULES_STATE_GAME_IN_PROGRESS")
+                    && raw["map"]["customgamename"]
+                        .as_str()
+                        .is_none_or(str::is_empty)
+                    && let Some(clock) = raw["map"]["clock_time"]
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v >= 0.)
+                {
+                    // Valve 7.41: starts top, changes pits with the natural cycle
+                    // after 15:00. Never derive this from provider.version (GSI API).
+                    let upper_day = settings["pit_rules"].as_str() != Some("7.38-7.40");
+                    let upper = if clock < 900. {
+                        upper_day
+                    } else {
+                        (clock.rem_euclid(600.) < 300.) == upper_day
+                    };
+                    output.fields.insert(
+                        "expected_location".into(),
+                        Scalar::Text(if upper { "upper_pit" } else { "lower_pit" }.into()),
+                    );
+                    if !output.fields.contains_key("source") {
+                        output
+                            .fields
+                            .insert("source".into(), Scalar::Text("schedule".into()));
+                        if output.fields["status"] != Scalar::Text("stale".into()) {
+                            output
+                                .fields
+                                .insert("status".into(), Scalar::Text("ready".into()));
+                        }
+                    }
+                }
+                let state = raw["map"]["roshan_state"]
+                    .as_str()
+                    .map(str::to_ascii_lowercase);
+                let phase = match state.as_deref() {
+                    Some("alive") => Some("alive"),
+                    Some("respawn_base") => Some("respawning"),
+                    Some("respawn_variable") => Some("respawn_possible"),
+                    _ => match raw["roshan"]["alive"].as_bool() {
+                        Some(true) => Some("alive"),
+                        Some(false) => Some("respawning"),
+                        _ => None,
+                    },
+                };
+                if let Some(phase) = phase {
+                    output
+                        .fields
+                        .insert("phase".into(), Scalar::Text(phase.into()));
+                    if phase != "respawn_possible" {
+                        output
+                            .fields
+                            .insert("alive".into(), Scalar::Bool(phase == "alive"));
+                    }
+                    if phase == "respawning" {
+                        output
+                            .fields
+                            .insert("location".into(), Scalar::Text("dead".into()));
+                    }
+                    output
+                        .fields
+                        .insert("source".into(), Scalar::Text("game_state".into()));
+                    output
+                        .fields
+                        .insert("status".into(), Scalar::Text("ready".into()));
+                    if let Some(seconds) = raw["map"]["roshan_state_end_seconds"]
+                        .as_f64()
+                        .or_else(|| raw["roshan"]["phase_time_remaining"].as_f64())
+                        .filter(|v| v.is_finite() && *v >= 0.)
+                    {
+                        output
+                            .fields
+                            .insert("seconds".into(), Scalar::Number(seconds));
+                    }
+                }
             }
         }
         "signal" => {
@@ -795,6 +842,50 @@ pub fn validate(window: &Window) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn roshan_live_gsi_without_demo_extension_has_a_separate_expected_pit() {
+        use super::*;
+        use serde_json::json;
+        let mut snapshot = UiSnapshot {
+            live: Some(
+                json!({"map":{"clock_time":157,"daytime":true,"nightstalker_night":false,"paused":true,"customgamename":"","game_state":"DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"}}),
+            ),
+            ..Default::default()
+        };
+        for (clock, pit) in [
+            (157, "upper_pit"),
+            (899, "upper_pit"),
+            (900, "lower_pit"),
+            (1199, "lower_pit"),
+            (1200, "upper_pit"),
+        ] {
+            snapshot.live.as_mut().unwrap()["map"]["clock_time"] = clock.into();
+            let output = evaluate_builtin("roshan", Some(&snapshot), &json!({}), &BTreeMap::new());
+            assert_eq!(output.fields["expected_location"], Scalar::Text(pit.into()));
+            assert_eq!(output.fields["source"], Scalar::Text("schedule".into()));
+            assert!(!output.fields.contains_key("location"));
+            assert!(!output.fields.contains_key("alive"));
+        }
+        let raw = snapshot.live.as_mut().unwrap();
+        raw["map"]["roshan_state"] = "respawn_base".into();
+        raw["map"]["roshan_state_end_seconds"] = 120.into();
+        let dead = evaluate_builtin("roshan", Some(&snapshot), &json!({}), &BTreeMap::new());
+        assert_eq!(dead.fields["location"], Scalar::Text("dead".into()));
+        assert_eq!(dead.fields["alive"], Scalar::Bool(false));
+        assert_eq!(dead.fields["seconds"], Scalar::Number(120.));
+        snapshot.live.as_mut().unwrap()["map"]["roshan_state"] = "respawn_variable".into();
+        let possible = evaluate_builtin("roshan", Some(&snapshot), &json!({}), &BTreeMap::new());
+        assert!(!possible.fields.contains_key("alive"));
+        assert!(!possible.fields.contains_key("location"));
+        snapshot.live.as_mut().unwrap()["map"]["game_state"] =
+            "DOTA_GAMERULES_STATE_POST_GAME".into();
+        snapshot.live.as_mut().unwrap()["map"]
+            .as_object_mut()
+            .unwrap()
+            .remove("roshan_state");
+        let ended = evaluate_builtin("roshan", Some(&snapshot), &json!({}), &BTreeMap::new());
+        assert!(!ended.fields.contains_key("expected_location"));
+    }
     use super::*;
     use serde_json::json;
     #[test]

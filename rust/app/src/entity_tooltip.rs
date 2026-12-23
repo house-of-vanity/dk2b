@@ -1,4 +1,4 @@
-//! Compact entity-specific cards. Only gameplay fields; never descriptions or internal constants.
+//! Compact entity cards; neutral item effects additionally show their cached gameplay description.
 use crate::{
     entities::{Catalog, Entity},
     i18n::{Language, lang, tr},
@@ -33,6 +33,18 @@ struct Card {
 }
 
 pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &Entity) {
+    show_inner(ui, icons, catalog, entity, false);
+}
+pub fn show_effect(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &Entity) {
+    show_inner(ui, icons, catalog, entity, true);
+}
+fn show_inner(
+    ui: &mut egui::Ui,
+    icons: &mut Icons,
+    catalog: &Catalog,
+    entity: &Entity,
+    effect: bool,
+) {
     ui.set_width(ui.available_width().clamp(160.0, 280.0));
     ui.spacing_mut().item_spacing = egui::vec2(3.0, 1.0);
     ui.spacing_mut().interact_size.y = 12.;
@@ -55,7 +67,30 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
         if let Some(texture) = icons.get(ui.ctx(), &entity.kind, &entity.name) {
             ui.image((texture.id(), egui::vec2(24.0, 24.0)));
         }
-        ui.add(egui::Label::new(RichText::new(&title).strong().size(10.0)).wrap());
+        ui.vertical(|ui| {
+            ui.add(
+                egui::Label::new(RichText::new(&title).strong().size(if effect {
+                    12.
+                } else {
+                    10.
+                }))
+                .wrap(),
+            );
+            if effect {
+                ui.label(
+                    RichText::new(tr(
+                        ui,
+                        if entity.name.starts_with("enhancement_") {
+                            "Item enhancement"
+                        } else {
+                            "Item effect"
+                        },
+                    ))
+                    .size(9.)
+                    .color(MUTED),
+                );
+            }
+        });
     });
     let Some(d) = definition else {
         ui.label(RichText::new(tr(ui, "No cached data")).color(MUTED));
@@ -75,13 +110,52 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
     if !values.is_empty() {
         ui.add(egui::Label::new(RichText::new(values.join(" · ")).size(10.0)).wrap());
     }
-    let mut flags: Vec<_> = card.flags.iter().collect();
+    let mut flags: Vec<_> = card
+        .flags
+        .iter()
+        .filter(|f| {
+            f.value != "Unknown" && !f.value.is_empty() && !(effect && f.title == "Activation")
+        })
+        .collect();
     flags.sort_by_key(|flag| flag_order(flag.title));
-    ui.horizontal_wrapped(|ui| {
-        for flag in flags {
-            paint_flag(ui, flag);
+    if !flags.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for flag in flags {
+                paint_flag(ui, flag);
+            }
+        });
+    }
+    if effect {
+        for (title, kind, description) in effects(d, lang(ui)) {
+            ui.add_space(3.);
+            ui.horizontal_wrapped(|ui| {
+                if !title.is_empty() {
+                    ui.label(RichText::new(title).strong().size(11.));
+                }
+                if !kind.is_empty() {
+                    ui.label(
+                        RichText::new(terms::translate(lang(ui), &kind))
+                            .size(9.)
+                            .color(GOLD),
+                    );
+                }
+            });
+            if !description.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(description)
+                            .size(10.)
+                            .color(Color32::from_rgb(205, 216, 226)),
+                    )
+                    .wrap(),
+                );
+            }
         }
-    });
+        if !card.stats.is_empty() {
+            ui.add_space(3.);
+            ui.separator();
+        }
+    }
     for stat in card.stats.iter().filter(|stat| !zero_stat(&stat.value)) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(icon(stat.glyph)).color(MUTED));
@@ -93,6 +167,75 @@ pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &En
             );
         });
     }
+}
+
+fn effects(d: &Value, language: Language) -> Vec<(String, String, String)> {
+    fn description(text: &str, d: &Value, language: Language) -> String {
+        let mut text = clean(
+            &text
+                .replace("<br>", " ")
+                .replace("<br/>", " ")
+                .replace("</p>", " "),
+        );
+        if let Some(attrib) = d["attrib"].as_array() {
+            for stat in attrib {
+                if let Some(key) = stat["key"].as_str() {
+                    let v = value(&stat["value"]);
+                    if !v.is_empty() {
+                        text = text.replace(&format!("%{key}%"), &v);
+                    }
+                }
+            }
+        }
+        if let Some(values) = d["values"].as_object() {
+            for (key, v) in values {
+                let v = value(if v.is_object() { &v["value"] } else { v });
+                if !v.is_empty() {
+                    text = text.replace(&format!("%{key}%"), &v);
+                }
+            }
+        }
+        // Missing reference values are unknown, not numbers to infer.
+        let mut rest = text.as_str();
+        while let Some(start) = rest.find('%') {
+            rest = &rest[start + 1..];
+            if let Some(end) = rest.find('%') {
+                let key = &rest[..end];
+                if key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    return String::new();
+                }
+            }
+        }
+        text = text.replace("%%", "%");
+        let translated = language.text(&text);
+        let mut text: String = translated.chars().take(360).collect();
+        if translated.chars().count() > 360 {
+            text.push('…');
+        }
+        text
+    }
+    let mut result = Vec::new();
+    if let Some(abilities) = d["abilities"].as_array() {
+        for ability in abilities.iter().take(3) {
+            let title = ability["title"].as_str().map(clean).unwrap_or_default();
+            let kind = ability["type"].as_str().unwrap_or("").to_owned();
+            let text = description(ability["description"].as_str().unwrap_or(""), d, language);
+            if !title.is_empty() || !text.is_empty() {
+                result.push((title, kind, text));
+            }
+        }
+    }
+    if result.is_empty() {
+        if let Some(desc) = d["desc"].as_str() {
+            let text = description(desc, d, language);
+            if !text.is_empty() {
+                result.push((String::new(), value(&d["behavior"]), text));
+            }
+        }
+    }
+    result
 }
 
 fn hero_card(ui: &mut egui::Ui, icons: &mut Icons, entity: &Entity, title: &str, d: &Value) {
@@ -295,7 +438,7 @@ fn boolean(v: &Value) -> Option<bool> {
 }
 fn card(entity: &Entity, d: &Value, language: Language) -> Card {
     let mut c = Card {
-        cost: d["cost"].as_u64(),
+        cost: d["cost"].as_u64().filter(|cost| *cost > 0),
         flags: Vec::new(),
         stats: Vec::new(),
         mana: value(&d["mc"]),
@@ -466,12 +609,19 @@ fn card(entity: &Entity, d: &Value, language: Language) -> Card {
                 } else {
                     label(key)
                 };
-                if (display.contains('+') || key.starts_with("bonus_"))
-                    && !v.starts_with(['+', '-'])
-                {
-                    v = format!("+{v}");
+                if !v.starts_with(['+', '-', '−']) {
+                    if display.trim_start().starts_with('-') {
+                        v = format!("−{v}");
+                    } else if display.contains('+') || key.starts_with("bonus_") {
+                        v = format!("+{v}");
+                    }
                 }
-                if (display.contains('%') || key == "spell_reduce") && !v.contains('%') {
+                if (display.contains('%')
+                    || key == "spell_reduce"
+                    || key.ends_with("_pct")
+                    || key.ends_with("_percent"))
+                    && !v.contains('%')
+                {
                     v.push('%');
                 }
                 if is_time(key) && !v.ends_with('s') {
@@ -584,6 +734,14 @@ fn important(key: &str) -> bool {
     }
     [
         "damage",
+        "potency",
+        "primary_stat",
+        "all_stats",
+        "all_attributes",
+        "evasion",
+        "vision",
+        "intelligence",
+        "spell_amp",
         "duration",
         "speed",
         "range",
@@ -628,6 +786,14 @@ fn stat_icon(key: &str) -> &'static str {
     let s = key.to_lowercase();
     if is_time(key) {
         "timer"
+    } else if s.contains("potency") || s.contains("spell_amp") {
+        "magic-wand"
+    } else if s.contains("primary_stat") || s.contains("all_stat") {
+        "scales"
+    } else if s.contains("evasion") {
+        "wind"
+    } else if s.contains("vision") {
+        "eye"
     } else if s.contains("damage") {
         "sword"
     } else if s.contains("armor") || s.contains("resist") || s.contains("reduc") {
@@ -648,6 +814,108 @@ fn stat_icon(key: &str) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn neutral_effect_has_explanation_percentages_and_no_fake_price() {
+        let entity = Entity {
+            kind: "items".into(),
+            name: "spellslinger".into(),
+        };
+        let d = json!({"cost":0,"abilities":[{"type":"passive","title":"Salvo","description":"20% of the mana used to cast abilities is recovered over 8 seconds."}],"attrib":[{"key":"mana_pct","value":"20"},{"key":"duration","value":"8"},{"key":"restore_tickrate","value":"2"}]});
+        for language in [Language::English, Language::Russian, Language::Japanese] {
+            let c = card(&entity, &d, language);
+            assert_eq!(c.cost, None);
+            assert_eq!(c.stats.len(), 2);
+            assert_eq!(c.stats[0].value, "20%");
+            assert!(!c.stats[0].label.contains("pct"));
+            let effects = effects(&d, language);
+            assert_eq!(effects.len(), 1);
+            assert_eq!(effects[0].0, "Salvo");
+            assert!(!effects[0].2.is_empty());
+            assert!(effects[0].2.contains("20"));
+        }
+        let d = json!({"attrib":[{"key":"mana_pct","value":"30"}],"abilities":[{"title":"Test","description":"Restores %mana_pct%%% mana."}]});
+        assert_eq!(effects(&d, Language::English)[0].2, "Restores 30% mana.");
+        let unknown =
+            json!({"abilities":[{"title":"Test","description":"Restores %missing% mana."}]});
+        assert!(effects(&unknown, Language::English)[0].2.is_empty());
+    }
+
+    #[test]
+    fn enhancement_drawbacks_and_primary_bonuses_are_not_hidden() {
+        let entity = Entity {
+            kind: "items".into(),
+            name: "enhancement_test".into(),
+        };
+        let c = card(
+            &entity,
+            &json!({"cost":0,"attrib":[
+                {"key":"bonus_potency","display":"+ {value}% Item Potency","value":"20"},
+                {"key":"primary_stat","display":"+ {value} Primary Attribute","value":"12"},
+                {"key":"max_mana","display":"- {value}% Max Mana","value":"20"}
+            ]}),
+            Language::English,
+        );
+        assert_eq!(c.stats.len(), 3);
+        assert_eq!(c.stats[0].value, "+20%");
+        assert_eq!(c.stats[1].value, "+12");
+        assert_eq!(c.stats[2].value, "−20%");
+    }
+    #[test]
+    fn effect_card_fits_narrow_width_and_shows_the_mechanic_without_zero_cost() {
+        let catalog = Catalog::from_datasets(std::collections::HashMap::from([(
+            "items".into(),
+            json!({"spellslinger":{
+                "dname":"Spellslinger","cost":0,
+                "abilities":[{"type":"passive","title":"Salvo","description":"20% of the mana used to cast abilities is recovered over 8 seconds."}],
+                "attrib":[{"key":"mana_pct","value":"20"},{"key":"duration","value":"8"}]
+            }}),
+        )]));
+        let entity = Entity {
+            kind: "items".into(),
+            name: "spellslinger".into(),
+        };
+        for language in [Language::English, Language::Russian, Language::Japanese] {
+            for width in [180., 300.] {
+                let ctx = egui::Context::default();
+                crate::i18n::install(&ctx, language);
+                let mut icons = Icons::new(crate::config::Config {
+                    port: 0,
+                    ..Default::default()
+                });
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 420.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            show_effect(ui, &mut icons, &catalog, &entity);
+                            assert!(ui.min_rect().right() <= width + 0.5);
+                        });
+                    },
+                );
+                let text: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| {
+                        if let egui::Shape::Text(t) = &s.shape {
+                            Some(t.galley.job.text.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                assert!(text.contains(&"Salvo"));
+                assert!(text.iter().any(|t| t.contains("20%")));
+                assert!(!text.iter().any(|t| t.contains(icon("coins"))
+                    || t.contains("Mana pct")
+                    || t.contains("restore_tickrate")));
+            }
+        }
+    }
     #[test]
     fn compact_item_filters_internal_fields_and_prose() {
         let e = Entity {

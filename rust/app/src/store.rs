@@ -341,6 +341,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    #[cfg(test)]
     pub fn detail(&self, id: i64) -> Result<MatchDetail> {
         self.detail_at(id, None)
     }

@@ -12,7 +12,9 @@ does not require changing the document or block identity model.
 The profile picker creates an empty one-window profile with one free canvas view.
 Its adjacent copy button creates a stock demo layout named `Copy 1`, `Copy 2`, etc.
 
-The default match tree preserves the original HUD geometry:
+The default match tree flows vertically according to the number of players
+and visible abilities. Recommendations start collapsed. The live profile
+remembers the last choice in its block state across matches and restarts.
 
 ```
 Players
@@ -35,6 +37,24 @@ per-child vertical alignment support top, center and bottom. Width-aware blocks,
 including root columns, support fixed width and horizontal alignment.
 Player rows retain aligned portraits, resources, abilities and status indicators,
 with independent settings for resource bars, compact numbers and player source.
+
+The older free canvas could freeze the height of three preview players and an
+open shop. When that stock canvas is active, the app keeps it and creates a
+separate Compact HUD profile with flowing rows and an optional Roshan indicator.
+Selecting the original profile restores the manual positions.
+
+The menu shows the party, falling back to online contacts. RTT measures a
+regular peer sync, including response processing. It adds no network requests.
+The local row summarizes up to five completed results, newest at the right.
+
+During play the daemon observes each local GSI packet. A pause snapshot carries
+the latest 256 changes in kills, deaths and assists plus observed durations.
+The timeline marks kills above the line, deaths below it and assists as dots.
+Time estimates use game seconds, interpolate within a tick using arrival times,
+and exclude pauses, missing flags and gaps longer than five game seconds.
+Observations start with the running daemon. The income strip groups hero gold,
+creep and summon gold, and passive and shared gold. Before the horn the grid
+shows starting resources and creep counts instead of per-minute figures.
 
 ## Rendering and editing
 
@@ -178,6 +198,13 @@ cooldowns, goal-specific purchases, spell sequence, Roshan observation and draft
 picks. Unbound data-value blocks show sample gold without changing saved inputs.
 The pause screen gets a local report fixture; no live request is needed.
 
+Library demos include a state selector backed by ephemeral snapshot fixtures.
+Roshan offers upper/lower pit, movement, defeated, stale and unknown observations;
+player and AI blocks offer readiness, mana, cooldown, death and request states.
+The renderer and published ports use the same selected fixture. Drag payloads carry
+only the configured node and its measured size, never the demo observation or mode.
+Roshan uses a scalable horned emblem, directional status and an optional compact caption.
+
 For a pure block, register a plugin, declare its ports/settings, derive outputs
 from `UiSnapshot`, and paint them. For another AI capability, also add a typed task,
 merge it in the coach's batch request, validate its structured answer and publish
@@ -189,3 +216,37 @@ Regression coverage includes original HUD text/geometry at narrow/wide sizes in
 English/Russian, profile persistence, nested contracts, unknown/stale data, cycle
 rejection, shared evaluation, popup editing, direct canvas dragging, zoom density,
 AI-demand normalization, sequential provider calls and context-recovery retries.
+
+Positioned blocks retain an optional logical `content_size`. Their outer size applies
+one uniform layer transform to the entire subtree, including text, icons and hit
+regions. Legacy placements without this field use the measured natural render size.
+The selected block has a bottom-right scale handle; resizing commits one undo step,
+and Escape discards the temporary layout. The inspector exposes percentage scale
+instead of independent clipping dimensions. Editor hit targets prefer the smallest
+visible block over its container, and editor handles occupy a separate top layer.
+
+Render layers are flat under the host Area: egui does not support nested sublayers.
+Logical ancestors still compose transforms; ordered reusable paint slots keep z-order
+consistent when siblings are reordered. The editor uses one stable gesture surface
+above content. Press captures its target until release, hit testing follows paint
+order and skips containers when a child is hit. Alt-click cycles overlapping blocks;
+Layers actions move a positioned block to the front/back without changing peers' order.
+
+Roshan consumes native GSI `map.roshan_state`, `map.roshan_state_end_seconds`
+and spectator `roshan.alive` / `phase_time_remaining` when supplied. Ordinary
+player packets may omit these and Roshan coordinates even while he is on screen.
+The fallback publishes `expected_location` separately from observed `location`;
+its rendered pit carries `~` and never implies confirmed life or a completed walk.
+The explicit pit-rules setting defaults to Valve 7.41 (starts top, natural
+five-minute day/night changes from 15:00), with a 7.38–7.40 option for older games.
+Custom games, menus and missing clocks have no schedule prediction. No AI is used.
+Sources: https://www.dota2.com/datafeed/patchnotes?version=7.41&language=english
+and https://github.com/antonpup/Dota2GSI/tree/master/Dota2GSI/Nodes .
+
+Roshan appearance is per instance: `wide` (96×22 logical points) or `square`
+(22×22). Both use the same status, provenance and timer model. The wide indicator
+shows pit direction and either the reported respawn-phase timer or the next natural
+pit-switch time. The square uses a state badge and a progress strip. Labels and
+source explanations live in the shared HUD tooltip. `~` retains the distinction
+between a schedule prediction and an observation. Switching appearance on a placed
+node updates its logical size while preserving its scale and position.

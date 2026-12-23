@@ -1,0 +1,15 @@
+[package]
+name = "buddy-net"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+test-support = []
+
+[dependencies]
+anyhow = "1"
+iroh = "1.4.1"
+iroh-mdns-address-lookup = "0.6.1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["rt"] }

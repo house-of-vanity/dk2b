@@ -8,6 +8,9 @@ pub const PROTOCOL_VERSION: u32 = 15;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartySnapshot {
+    /// Round-trip time of the latest successful regular sync, in milliseconds.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sync_ms: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     pub invisible: bool,
     #[serde(default)]
@@ -254,6 +257,8 @@ impl MatchSelection {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UiSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_stats: Option<crate::overlay_metrics::round::Summary>,
     #[serde(default = "crate::config::default_history_mb")]
     pub history_limit_mb: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -312,6 +317,8 @@ pub struct TeamPush {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LiveUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_stats: Option<crate::overlay_metrics::round::Summary>,
     pub match_id: Option<i64>,
     #[serde(default)]
     pub last_received: Option<i64>,

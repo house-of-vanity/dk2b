@@ -37,12 +37,18 @@ pub(crate) struct LayerDensity {
 impl LayerDensity {
     pub(crate) fn for_ui(ui: &egui::Ui) -> Self {
         let ctx = ui.ctx().clone();
-        let previous = ctx.pixels_per_point();
         let zoom = ctx
             .layer_transform_to_global(ui.layer_id())
             .map_or(1., |t| t.scaling);
-        ctx.input_mut(|input| input.pixels_per_point = previous * zoom);
-        Self { ctx, previous }
+        Self::scaled(&ctx, zoom)
+    }
+    pub(crate) fn scaled(ctx: &Context, scale: f32) -> Self {
+        let previous = ctx.pixels_per_point();
+        ctx.input_mut(|input| input.pixels_per_point = previous * scale);
+        Self {
+            ctx: ctx.clone(),
+            previous,
+        }
     }
 }
 impl Drop for LayerDensity {

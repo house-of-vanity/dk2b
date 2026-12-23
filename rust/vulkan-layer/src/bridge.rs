@@ -16,10 +16,10 @@ fn state() -> &'static Mutex<State> {
     static S: OnceLock<Mutex<State>> = OnceLock::new();
     S.get_or_init(Default::default)
 }
-pub fn extent(extent: [u32; 2]) {
-    if let Ok(mut s) = state().try_lock() {
-        s.extent = extent;
-    }
+pub fn current_frame(extent: [u32; 2]) -> Option<Arc<wire::Frame>> {
+    let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+    s.extent = extent;
+    s.frame.clone()
 }
 pub fn error(error: String) {
     if let Ok(mut s) = state().try_lock() {
@@ -27,9 +27,6 @@ pub fn error(error: String) {
             s.error = Some(error);
         }
     }
-}
-pub fn frame() -> Option<Arc<wire::Frame>> {
-    state().lock().unwrap_or_else(|e| e.into_inner()).frame.clone()
 }
 pub fn start() {
     let mut runtime = runtime().lock().unwrap_or_else(|e| e.into_inner());
@@ -79,7 +76,12 @@ fn connect(
     input: &mut crate::input::Input,
     stopped: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
-    let path = wire::endpoint_path().ok_or_else(|| std::io::Error::other("No bridge directory"))?;
+    let path = (if crate::layer::ravenswatch() {
+        wire::raven_endpoint()
+    } else {
+        wire::endpoint_path()
+    })
+    .ok_or_else(|| std::io::Error::other("No bridge directory"))?;
     let endpoint: wire::Endpoint = serde_json::from_slice(&std::fs::read(path)?)?;
     if endpoint.version != wire::VERSION {
         return Err(std::io::Error::other("Overlay version mismatch"));
@@ -91,13 +93,14 @@ fn connect(
     socket.set_nodelay(true)?;
     socket.set_read_timeout(Some(Duration::from_secs(2)))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut textures = Arc::default();
+    let mut previous = Arc::new(wire::Frame::default());
     while !stopped.load(std::sync::atomic::Ordering::Acquire) {
         let (extent, error) = {
             let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
             (s.extent, s.error.take())
         };
-        let events = input.poll(frame().as_deref(), extent);
+        let events = input.poll(Some(&previous), extent);
+        let had_input = !events.is_empty();
         wire::write(
             &mut socket,
             &wire::Input {
@@ -112,14 +115,13 @@ fn connect(
         if !next.pixels_per_point.is_finite() || next.pixels_per_point <= 0. {
             return Err(std::io::Error::other("Invalid overlay scale"));
         }
-        if !next.textures.is_empty() {
-            textures = next.textures.clone();
-        }
-        next.textures = textures.clone();
+        next.restore(&previous)?;
         let next = Arc::new(next);
-        let previous = state().lock().unwrap_or_else(|e| e.into_inner()).frame.replace(next);
-        drop(previous);
-        std::thread::sleep(Duration::from_millis(16));
+        state().lock().unwrap_or_else(|e| e.into_inner()).frame = Some(next.clone());
+        previous = next;
+        // A request usually receives the paint *before* its own input. Pick
+        // up the response promptly while dragging, keep idle polling cheap.
+        std::thread::sleep(Duration::from_millis(if had_input { 8 } else { 16 }));
     }
     Ok(())
 }

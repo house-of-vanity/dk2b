@@ -37,6 +37,7 @@ struct ActiveCard {
     seen_pass: u64,
     last_inside: f64,
     status: Option<(String, egui::Color32)>,
+    effect: bool,
 }
 pub struct ChatText {
     active: RefCell<HashMap<egui::ViewportId, ActiveCard>>,
@@ -209,6 +210,7 @@ impl ChatText {
             card.seen_pass = pass;
             card.anchor = anchor;
             card.status = status;
+            card.effect = false;
         } else if hovered {
             cards.insert(
                 viewport,
@@ -224,8 +226,27 @@ impl ChatText {
                     seen_pass: pass,
                     last_inside: ctx.input(|i| i.time),
                     status,
+                    effect: false,
                 },
             );
+        }
+        hovered
+    }
+    pub fn attach_effect_tooltip(
+        &self,
+        response: &egui::Response,
+        painted: egui::Rect,
+        name: &str,
+        status: Option<(String, egui::Color32)>,
+    ) -> bool {
+        let hovered = self.attach_tooltip(response, painted, "items", name, status);
+        if let Some(card) = self
+            .active
+            .borrow_mut()
+            .get_mut(&response.ctx.viewport_id())
+            .filter(|c| c.owner == response.id)
+        {
+            card.effect = true;
         }
         hovered
     }
@@ -261,7 +282,11 @@ impl ChatText {
         if viewport != egui::ViewportId::ROOT || crate::vulkan_overlay::is_context(ctx) {
             card.popup = crate::overlay_tooltip::show(ctx, card.anchor, card.owner, |ui| {
                 if let Ok(catalog) = self.catalog.read() {
-                    crate::entity_tooltip::show(ui, icons, &catalog, &card.entity);
+                    if card.effect {
+                        crate::entity_tooltip::show_effect(ui, icons, &catalog, &card.entity);
+                    } else {
+                        crate::entity_tooltip::show(ui, icons, &catalog, &card.entity);
+                    }
                 }
                 if let Some((text, color)) = &card.status {
                     ui.add(
@@ -281,7 +306,11 @@ impl ChatText {
         .gap(3.0)
         .show(|ui| {
             if let Ok(catalog) = self.catalog.read() {
-                crate::entity_tooltip::show(ui, icons, &catalog, &card.entity);
+                if card.effect {
+                    crate::entity_tooltip::show_effect(ui, icons, &catalog, &card.entity);
+                } else {
+                    crate::entity_tooltip::show(ui, icons, &catalog, &card.entity);
+                }
             }
             if let Some((text, color)) = &card.status {
                 ui.separator();
@@ -397,11 +426,9 @@ mod tests {
             match shape {
                 egui::epaint::Shape::Text(t) => {
                     t.galley.job.text == name
-                        && t.galley
-                            .job
-                            .sections
-                            .iter()
-                            .any(|s| s.format.font_id.size == if name == "Lion" { 15.0 } else { 10.0 })
+                        && t.galley.job.sections.iter().any(|s| {
+                            s.format.font_id.size == if name == "Lion" { 15.0 } else { 10.0 }
+                        })
                 }
                 egui::epaint::Shape::Vec(v) => v.iter().any(|s| title(s, name)),
                 _ => false,

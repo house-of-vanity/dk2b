@@ -24,26 +24,22 @@ pub(crate) fn collapse_header(
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 12.), Sense::hover());
     let y = divider.center().y;
     let toggle = Rect::from_center_size(egui::pos2(divider.left() + 9., y), egui::vec2(16., 8.));
-    let heading_width = if *expanded {
-        ui.painter()
-            .layout_no_wrap(title.to_owned(), FontId::proportional(8.), MINT)
-            .size()
-            .x
-    } else {
-        0.
-    };
-    let line_start = if *expanded {
-        toggle.right() + heading_width + 7.
-    } else {
-        toggle.right() + 1.
-    };
+    let heading_width = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), FontId::proportional(8.), MINT)
+        .size()
+        .x;
+    let line_start = toggle.right() + heading_width + 7.;
     ui.painter().hline(
         line_start.min(ui.max_rect().right())..=ui.max_rect().right(),
         y,
         egui::Stroke::new(0.5_f32, Color32::from_white_alpha(28)),
     );
     let response = ui.interact(
-        toggle,
+        Rect::from_min_max(
+            divider.min,
+            egui::pos2(line_start.min(divider.right()), divider.bottom()),
+        ),
         ui.id().with("shop_toggle"),
         if interactive {
             Sense::click()
@@ -72,7 +68,7 @@ pub(crate) fn collapse_header(
         points,
         egui::Stroke::new(1.2_f32, if response.hovered() { MINT } else { MUTED }),
     ));
-    if *expanded {
+    {
         let header = Rect::from_min_max(
             egui::pos2(toggle.right() + 3., toggle.top() - 1.),
             egui::pos2(ui.max_rect().right() - 2., toggle.bottom() + 1.),
@@ -104,8 +100,7 @@ pub(crate) fn recommendations(
     icons: &mut Icons,
     knowledge: &ChatText,
     interactive: bool,
-    fraction: f32,
-    expanded: bool,
+    dense: bool,
     data: &crate::ui::overlay_contract::Recommendation,
 ) -> Option<ClientCommand> {
     let raw = snapshot
@@ -122,23 +117,18 @@ pub(crate) fn recommendations(
         .filter(|p| p.hero.trim_start_matches("npc_dota_hero_") == hero);
     let picks = &data.items;
     let rows = data.limit.div_ceil(if data.limit == 1 { 1 } else { 2 });
-    let height = PICK_ROW * rows as f32;
     let fixed_goal = data.goal != "current";
+    let pitch = if dense { 14. } else { 17. };
+    let (across, down) = if rows == 1 { (3, 11.) } else { (2, 14.) };
+    let strip = pitch * across as f32;
+    let direction_width = if fixed_goal { 0. } else { strip + 2. };
+    let height = PICK_ROW * rows as f32;
     let busy = plan.is_some_and(|p| p.generating);
-    let (area, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height * fraction),
-        Sense::hover(),
-    );
-    let mut shop_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
-        area.min,
-        egui::vec2(area.width(), height),
-    )));
-    shop_ui.set_clip_rect(ui.clip_rect().intersect(area));
-    if !expanded {
-        shop_ui.disable();
-    }
-    if fraction > 0.001 {
-        let direction_width = if fixed_goal { 0. } else { 36. };
+    let (area, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    {
+        let mut shop_ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        shop_ui.set_clip_rect(ui.clip_rect().intersect(area));
         let columns = if data.limit == 1 { 1 } else { 2 };
         let cell_width = (area.width() - direction_width - 4.) / columns as f32;
         if picks.is_empty() && raw.is_some() {
@@ -184,13 +174,16 @@ pub(crate) fn recommendations(
     }
     let editable = interactive && ui.ctx().viewport_id() != crate::ui::archive_viewport_id();
     let mut direction_command = None;
-    if !fixed_goal && expanded && fraction > 0.99 {
-        let direction_area =
-            Rect::from_min_max(egui::pos2(area.right() - 34., area.top()), area.max);
+    if !fixed_goal {
+        let origin = egui::pos2(area.right() - strip, area.top());
         for (index, &purpose) in BuildPurpose::SHOP_FOCUSES.iter().enumerate() {
             let rect = Rect::from_min_size(
-                direction_area.min + egui::vec2((index % 2) as f32 * 17., (index / 2) as f32 * 14.),
-                egui::vec2(16., 13.),
+                origin
+                    + egui::vec2(
+                        (index % across) as f32 * pitch,
+                        (index / across) as f32 * down,
+                    ),
+                egui::vec2(pitch - 1., down - 1.),
             );
             let response = ui.interact(
                 rect,
@@ -242,7 +235,7 @@ pub(crate) fn farm_summary(ui: &mut Ui, snapshot: &UiSnapshot) {
         .filter(|_| snapshot.live_match_id.is_some());
     let (controls, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.), Sense::hover());
-    let stats_width = controls.width();
+    let stats_width = controls.width().min(136.);
     let stack_stats = stats_width < 79.;
     let gpm = raw.and(snapshot.metrics.gpm.or(snapshot.farm.gpm));
     let xpm = raw.and(snapshot.metrics.xpm);
@@ -259,15 +252,26 @@ pub(crate) fn farm_summary(ui: &mut Ui, snapshot: &UiSnapshot) {
             )
         } else {
             Rect::from_min_size(
-                stats_rect.min + egui::vec2(index as f32 * 40., 0.),
-                egui::vec2(39., 20.),
+                stats_rect.min + egui::vec2(index as f32 * stats_width * 0.5, 0.),
+                egui::vec2(stats_width * 0.5 - 1., 20.),
             )
         };
-        ui.painter_at(cell).text(
-            cell.left_center(),
-            Align2::LEFT_CENTER,
-            format!("{unit} {}", layout::number(value)),
-            FontId::proportional(8.),
+        let size = if stack_stats {
+            8.
+        } else {
+            (stats_width / 10.).min(12.)
+        };
+        let painter = ui.painter_at(cell);
+        let label = format!("{unit} {}", layout::number(value));
+        let mut galley = painter.layout_no_wrap(label, FontId::proportional(size), tint);
+        if galley.size().x > cell.width() {
+            let fit = size * (cell.width() - 1.).max(1.) / galley.size().x;
+            galley =
+                painter.layout_no_wrap(galley.job.text.clone(), FontId::proportional(fit), tint);
+        }
+        painter.galley(
+            cell.left_center() - egui::vec2(0., galley.size().y / 2.),
+            galley,
             tint,
         );
     }

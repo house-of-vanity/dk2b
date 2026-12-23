@@ -9,6 +9,109 @@ use crate::model::{
 };
 use serde_json::json;
 
+/// Preview inputs are ephemeral; neither these states nor their fixtures become block settings.
+pub(super) fn modes(plugin: &str) -> &'static [(&'static str, &'static str)] {
+    if plugin == "roshan" {
+        &[
+            ("game_clock", "Game clock estimate"),
+            ("upper_pit", "Upper pit"),
+            ("lower_pit", "Lower pit"),
+            ("moving_upper", "Moving to upper pit"),
+            ("moving_lower", "Moving to lower pit"),
+            ("roshan_dead", "Roshan defeated"),
+            ("respawn_possible", "May have respawned"),
+            ("stale", "Stale data"),
+            ("offline", "No data"),
+        ]
+    } else if matches!(plugin, "players" | "combat_combo") {
+        &[
+            ("default", "Live example"),
+            ("ready", "Spells ready"),
+            ("cooldown", "Waiting for cooldowns"),
+            ("mana", "Not enough mana"),
+            ("dead", "Hero is dead"),
+            ("updating", "Updating recommendations"),
+            ("error", "AI block temporarily paused. Refresh to retry."),
+            ("offline", "No data"),
+        ]
+    } else if plugin == "recommendations" {
+        &[
+            ("default", "Live example"),
+            ("updating", "Updating recommendations"),
+            ("offline", "No data"),
+        ]
+    } else {
+        &[
+            ("default", "Live example"),
+            ("dead", "Hero is dead"),
+            ("offline", "No data"),
+        ]
+    }
+}
+
+pub(super) fn scenario(mode: &str) -> UiSnapshot {
+    let mut snapshot = snapshot();
+    if mode == "offline" {
+        snapshot.live = None;
+        snapshot.health.last_received = None;
+        snapshot.overlay_plan = None;
+        snapshot.teammates.clear();
+        snapshot.party.contacts.clear();
+        return snapshot;
+    }
+    if let Some(raw) = snapshot.live.as_mut() {
+        if mode == "game_clock" {
+            raw.as_object_mut().unwrap().remove("dk2b_roshan");
+            raw["map"]["clock_time"] = 157.into();
+        }
+        if [
+            "upper_pit",
+            "lower_pit",
+            "moving_upper",
+            "moving_lower",
+            "roshan_dead",
+        ]
+        .contains(&mode)
+        {
+            raw["dk2b_roshan"]["location"] =
+                if mode == "roshan_dead" { "dead" } else { mode }.into();
+        }
+        if mode == "roshan_dead" {
+            raw["map"]["roshan_state"] = "respawn_base".into();
+            raw["map"]["roshan_state_end_seconds"] = 274.into();
+        }
+        if mode == "respawn_possible" {
+            raw.as_object_mut().unwrap().remove("dk2b_roshan");
+            raw["map"]["roshan_state"] = "respawn_variable".into();
+            raw["map"]["roshan_state_end_seconds"] = 80.into();
+        }
+        if mode == "stale" {
+            raw["dk2b_roshan"]["observed_at_ms"] = 0.into();
+        }
+        if mode == "dead" {
+            raw["hero"]["alive"] = false.into();
+            raw["hero"]["health"] = 0.into();
+            raw["hero"]["respawn_seconds"] = 32.into();
+        }
+        if ["ready", "cooldown", "mana"].contains(&mode) {
+            raw["hero"]["mana"] = if mode == "mana" { 25 } else { 1200 }.into();
+            raw["hero"]["max_mana"] = 1200.into();
+            for ability in raw["abilities"].as_object_mut().unwrap().values_mut() {
+                ability["cooldown"] = if mode == "cooldown" { 18 } else { 0 }.into();
+                ability["can_cast"] = (mode == "ready").into();
+            }
+        }
+    }
+    if let Some(plan) = snapshot.overlay_plan.as_mut() {
+        plan.generating = mode == "updating";
+        if mode == "error" {
+            plan.task_errors
+                .insert("combat_combo".into(), "Preview: invalid response".into());
+        }
+    }
+    snapshot
+}
+
 pub(super) fn snapshot() -> UiSnapshot {
     let purchases = |items: &[(&str, u64)]| {
         items
@@ -80,6 +183,20 @@ pub(super) fn snapshot() -> UiSnapshot {
         "ability3":{"name":"enigma_black_hole","level":2,"can_cast":false,"cooldown":65,"max_cooldown":160,"mana_cost":400,"ultimate":true}},
         "items":{"teleport0":{"name":"item_tpscroll","cooldown":18,"max_cooldown":80,"can_cast":false},"neutral0":{"name":"item_trusty_shovel","cooldown":0,"can_cast":true}},
         "dk2b_roshan":{"location":"upper_pit","observed_at_ms":crate::model::now_ms()}});
+    for (slot, item) in [
+        "magic_wand",
+        "power_treads",
+        "blink",
+        "black_king_bar",
+        "force_staff",
+        "ward_observer",
+    ]
+    .iter()
+    .enumerate()
+    {
+        raw["items"][format!("slot{slot}")] =
+            json!({"name":format!("item_{item}"),"cooldown":0,"can_cast":true});
+    }
     for (slot, hero) in [
         "enigma",
         "crystal_maiden",
@@ -152,6 +269,7 @@ pub(super) fn snapshot() -> UiSnapshot {
                 state: json!({"map":{"clock_time":1000},"hero":{"name":format!("npc_dota_hero_{hero}"),"level":12,"alive":true,"health":hp,"max_health":hp+300,"mana":mana,"max_mana":mana+200,"mana_regen":2.5},"player":{"kills":3,"deaths":2,"assists":8},"abilities":{"ability0":{"name":ability,"level":2,"cooldown":0,"can_cast":true,"mana_cost":100}},"items":{"teleport0":{"name":"item_tpscroll","cooldown":0,"can_cast":true}}}),
             },
         };
+        result.party.sync_ms.insert(peer.endpoint_id.clone(), if nickname == "Mira" {28} else {54});
         result.party.contacts.push(PartyPeer {
             endpoint_id: peer.endpoint_id.clone(),
             nickname: nickname.into(),

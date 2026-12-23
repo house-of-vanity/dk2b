@@ -67,7 +67,10 @@ fn hook() -> &'static Mutex<Hook> {
     H.get_or_init(Default::default)
 }
 #[derive(Default)]
-pub struct Input;
+pub struct Input {
+    pointer: Option<Pos2>,
+    focus: bool,
+}
 fn relative_message() -> u32 {
     static ID: OnceLock<u32> = OnceLock::new();
     *ID.get_or_init(|| {
@@ -172,16 +175,20 @@ impl Input {
                 h.relative_released = over;
             }
             let mut events = std::mem::take(&mut h.events);
-            if over {
-                events.push(Event::PointerMoved(pos));
-            } else {
-                events.push(Event::PointerGone);
+            let pointer = over.then_some(pos);
+            if pointer != self.pointer || !events.is_empty() {
+                events.push(pointer.map_or(Event::PointerGone, Event::PointerMoved));
+                self.pointer = pointer;
             }
-            events.push(Event::WindowFocused(h.hud_focus));
+            if self.focus != h.hud_focus || !events.is_empty() {
+                events.push(Event::WindowFocused(h.hud_focus));
+                self.focus = h.hud_focus;
+            }
             events
         }
     }
     pub fn release(&mut self) {
+        *self = Self::default();
         let window = if let Ok(mut h) = hook().lock() {
             h.active = false;
             h.relative_released = false;

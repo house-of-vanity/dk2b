@@ -24,8 +24,9 @@ mod overlay_composer;
 pub(crate) mod overlay_contract;
 pub(crate) mod overlay_document;
 mod overlay_editor;
-mod overlay_views;
+mod overlay_roshan;
 mod overlay_view_rules;
+mod overlay_views;
 mod pause_review;
 mod reports;
 use crate::history_row::clock_label;
@@ -58,7 +59,7 @@ impl Default for OverlayPrefs {
             mode: Default::default(),
             vulkan_position: [30., 70.],
             enabled: false,
-            shop_expanded: true,
+            shop_expanded: false,
             opacity: 0.78,
             position: [30.0, 70.0],
             compact: false,
@@ -70,6 +71,130 @@ impl Default for OverlayPrefs {
 }
 
 impl OverlayPrefs {
+    fn install_compact_views(&mut self) {
+        self.create_compact_profile();
+        let Some(window) = self
+            .layouts
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == "compact-hud")
+            .and_then(|p| p.windows.iter_mut().find(|w| w.id == "main"))
+        else {
+            return;
+        };
+        // Upgrade only the automatic, flowing HUD. Leave manually sized layouts alone.
+        if window.width.is_some() {
+            return;
+        }
+        let Some(nodes) = window.scenes.get_mut("match") else {
+            return;
+        };
+        let [players, shop, footer] = nodes.as_mut_slice() else {
+            return;
+        };
+        if players.plugin != "players"
+            || footer.plugin != "row"
+            || footer.id != "footer"
+            || players.settings.get("dense").is_some()
+        {
+            return;
+        }
+        window.width = Some(224.);
+        players.settings["dense"] = true.into();
+        if let Some(items) = shop
+            .find_mut("purchases")
+            .filter(|n| n.plugin == "recommendations")
+        {
+            items.settings["dense"] = true.into();
+        }
+        // Let the counters use the remaining space after all buttons are measured.
+        if let Some(farm) = footer
+            .children
+            .iter_mut()
+            .find(|n| n.plugin == "farm" && n.enabled)
+        {
+            farm.grow = true;
+            footer
+                .children
+                .retain(|n| n.id != "footer_space" || n.plugin != "spacer");
+        }
+        for node in &mut footer.children {
+            if node.plugin == "roshan" {
+                node.settings["appearance"] = "icon".into();
+            }
+        }
+    }
+
+    // Older editor versions froze the stock rows at the size of the sample
+    // party. Keep the hand-positioned profile intact, including its UI state.
+    fn create_compact_profile(&mut self) {
+        let layouts = &mut self.layouts;
+        if layouts.active != "default"
+            || layouts.profiles.len() >= 32
+            || layouts.profiles.iter().any(|p| p.id == "compact-hud")
+        {
+            return;
+        }
+        let window = layouts.active_window();
+        let Some(nodes) = window.scenes.get("match") else {
+            return;
+        };
+        let [canvas] = nodes.as_slice() else { return };
+        if window.id != "main"
+            || canvas.plugin != "canvas"
+            || !canvas.enabled
+            || !["players", "recommendations", "footer"]
+                .iter()
+                .all(|id| canvas.children.iter().any(|n| n.id == *id))
+            || canvas.children.iter().any(|n| {
+                !matches!(
+                    n.plugin.as_str(),
+                    "players" | "collapse" | "canvas" | "roshan"
+                )
+            })
+        {
+            return;
+        }
+        let mut profile = layouts.active_profile().clone();
+        profile.id = "compact-hud".into();
+        profile.name = "Compact HUD".into();
+        let mut flow = overlay_document::Workspace::default()
+            .profiles
+            .remove(0)
+            .windows
+            .remove(0)
+            .scenes
+            .remove("match")
+            .unwrap();
+        if let Some(players) = canvas
+            .children
+            .iter()
+            .find(|n| n.id == "players" && n.plugin == "players")
+        {
+            flow[0].settings = players.settings.clone();
+        }
+        if let Some(ros) = canvas
+            .children
+            .iter()
+            .find(|n| n.plugin == "roshan" && n.enabled)
+        {
+            let mut indicator = ros.clone();
+            indicator.placement = None;
+            indicator.settings["appearance"] = "icon".into();
+            flow[2].children.insert(2, indicator);
+        }
+        profile.windows[0].scenes.insert("match".into(), flow);
+        layouts.profiles.push(profile);
+        if layouts.validate().is_err() {
+            layouts.profiles.pop();
+            return;
+        }
+        layouts.active = "compact-hud".into();
+        self.shop_expanded = false;
+        self.block_state
+            .insert("compact-hud/main/recommendations".into(), false);
+    }
+
     fn scale(&self) -> f32 {
         self.scale_percent[self.compact as usize].clamp(60, 250) as f32 / 100.
     }
@@ -107,7 +232,7 @@ enum Tab {
     Settings,
     OverlayEditor,
 }
-struct BuddyApp {
+pub struct BuddyApp {
     rx: crate::client::UiInbox,
     tx: Sender<ClientCommand>,
     snapshot: Option<std::sync::Arc<UiSnapshot>>,
@@ -192,41 +317,45 @@ pub fn run(
             #[cfg(windows)]
             crate::native_overlay::root_wake::register(cc);
             install_font(&cc.egui_ctx);
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            let mut style = (*cc.egui_ctx.style()).clone();
-            desktop::theme(&mut style);
-            cc.egui_ctx.set_style(style);
+            BuddyApp::apply_theme(&cc.egui_ctx);
             Ok(Box::new(BuddyApp::new(
                 rx,
                 tx,
                 config,
                 directory,
                 &cc.egui_ctx,
+                false,
             )))
         }),
     )
 }
 
 impl BuddyApp {
-    fn new(
+    pub(crate) fn new(
         rx: crate::client::UiInbox,
         tx: Sender<ClientCommand>,
         config: crate::config::Config,
         directory: PathBuf,
         ctx: &egui::Context,
+        offline: bool,
     ) -> Self {
         rx.attach(ctx);
         let mut toasts = toasts::Toasts::default();
-        let test_preview = std::env::var_os("DOKA_UI_PREVIEW").is_some();
-        let hotkeys = (!test_preview).then(|| hotkeys::Global::new(ctx, &mut toasts));
+        let test_preview = offline || std::env::var_os("DOKA_UI_PREVIEW").is_some();
+        let hotkeys = (!test_preview && crate::plugin::controls(ctx).is_none())
+            .then(|| hotkeys::Global::new(ctx, &mut toasts));
         i18n::install(ctx, config.language);
-        let tray = match create_tray(config.language) {
-            Ok(tray) => Some(tray),
-            Err(error) => {
-                toasts.warning(format!(
-                    "Tray unavailable: {error}. Closing the window will minimize it."
-                ));
-                None
+        let tray = if offline {
+            None
+        } else {
+            match create_tray(config.language) {
+                Ok(tray) => Some(tray),
+                Err(error) => {
+                    toasts.warning(format!(
+                        "Tray unavailable: {error}. Closing the window will minimize it."
+                    ));
+                    None
+                }
             }
         };
         let prefs_path = directory.join("ui.json");
@@ -234,11 +363,13 @@ impl BuddyApp {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let saved_prefs = prefs.clone();
         prefs.layouts.upgrade_legacy();
         if let Err(error) = prefs.layouts.validate() {
             toasts.error(format!("Overlay layout: {error}"));
             prefs.layouts = Default::default();
         }
+        prefs.install_compact_views();
         if cfg!(windows) && prefs.opacity < 0.15 {
             prefs.opacity = 0.7;
         }
@@ -328,7 +459,7 @@ impl BuddyApp {
                 .restore(prefs.mode, !visual_proof && !test_preview),
             icons: crate::icons::Icons::new(config),
             chat_text: crate::chat_text::ChatText::new(directory.join("knowledge")),
-            saved_prefs: prefs.clone(),
+            saved_prefs,
             prefs,
             prefs_path,
             prefs_checked: Instant::now(),
@@ -412,7 +543,6 @@ impl BuddyApp {
                 );
             }
             let snapshot = std::sync::Arc::new(snapshot);
-            self.pause_review.observe(&snapshot, ctx, &self.chat_text);
             self.snapshot = Some(snapshot);
         }
         if let (Some(update), Some(current)) = (batch.team, &mut self.snapshot)
@@ -428,11 +558,13 @@ impl BuddyApp {
                 current.health.last_received = Some(received);
             }
             current.live = update.live;
+            current.pause_stats = update.pause_stats;
             current.metrics = update.metrics;
             current.farm = update.farm;
             current.overlay_plan = update.plan;
         }
-        if changed && let Some(current) = self.snapshot.as_deref() {
+        if changed && let Some(current) = self.snapshot.as_ref() {
+            self.pause_review.observe(current, ctx, &self.chat_text);
             if previous_match != current.live_match_id {
                 self.overlay_spell_slots = 4;
             }
@@ -472,18 +604,21 @@ impl BuddyApp {
     }
 
     fn native_events(&mut self, ctx: &egui::Context) {
-        let before_shortcut = (self.overlay, self.interactive);
-        if let Some(global) = &mut self.hotkeys {
-            global.dispatch(&mut self.overlay, &mut self.interactive);
-        }
-        hotkeys::focused(
-            ctx,
-            self.hotkeys.as_ref(),
-            &mut self.overlay,
-            &mut self.interactive,
-        );
-        if before_shortcut != (self.overlay, self.interactive) {
-            self.vulkan.last_shortcut = Instant::now();
+        let hosted = crate::plugin::controls(ctx).is_some();
+        if !hosted {
+            let before_shortcut = (self.overlay, self.interactive);
+            if let Some(global) = &mut self.hotkeys {
+                global.dispatch(&mut self.overlay, &mut self.interactive);
+            }
+            hotkeys::focused(
+                ctx,
+                self.hotkeys.as_ref(),
+                &mut self.overlay,
+                &mut self.interactive,
+            );
+            if before_shortcut != (self.overlay, self.interactive) {
+                self.vulkan.last_shortcut = Instant::now();
+            }
         }
         while let Ok(event) = self.menu_events.try_recv() {
             if let Some(tray) = &self.tray {
@@ -491,6 +626,13 @@ impl BuddyApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                } else if hosted && (event.id == tray.overlay || event.id == tray.interactive) {
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::new("buddy-tray-action"),
+                            event.id == tray.interactive,
+                        )
+                    });
                 } else if event.id == tray.overlay {
                     self.overlay = !self.overlay;
                 } else if event.id == tray.interactive {
@@ -1364,8 +1506,60 @@ impl BuddyApp {
     }
 }
 
-impl eframe::App for BuddyApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl BuddyApp {
+    pub fn apply_theme(ctx: &egui::Context) {
+        ctx.set_visuals(egui::Visuals::dark());
+        ctx.style_mut(desktop::theme);
+    }
+
+    pub fn overlay_action(&mut self, mouse: bool) {
+        if mouse {
+            self.toggle_overlay_input();
+        } else {
+            self.overlay = !self.overlay;
+        }
+        self.vulkan.last_shortcut = Instant::now();
+    }
+
+    pub fn take_settings_request(&mut self) -> bool {
+        if self.tab != Tab::Settings {
+            return false;
+        }
+        self.tab = Tab::Live;
+        true
+    }
+
+    pub fn agents(&mut self, ctx: &egui::Context, devices: &mut dyn FnMut(&mut egui::Ui, bool)) {
+        let party = self.snapshot.as_ref().map(|s| &s.party);
+        if let Some(command) = self.party_ui.agent_bar(
+            ctx,
+            party.unwrap_or(&Default::default()),
+            &mut self.icons,
+            Some(devices),
+        ) {
+            self.send(ClientCommand::Party(command));
+        }
+    }
+
+    pub fn request_dota_setup(&mut self) {
+        self.send(ClientCommand::InstallGsi);
+    }
+
+    pub fn show_notifications(&mut self, ctx: &egui::Context) {
+        self.toasts.show(ctx);
+    }
+
+    pub fn suspend(&mut self, ctx: &egui::Context) {
+        self.paint_vulkan_overlay(ctx, false);
+        self.persist_prefs(false);
+    }
+
+    pub fn background(&mut self, ctx: &egui::Context) {
+        self.poll_services(ctx);
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    fn poll_services(&mut self, ctx: &egui::Context) {
         if self
             .exit_requested
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -1394,6 +1588,13 @@ impl eframe::App for BuddyApp {
                 egui::ViewportCommand::Minimized(true)
             });
         }
+    }
+}
+
+impl BuddyApp {
+    pub fn draw(&mut self, ctx: &egui::Context, switcher: Option<&mut dyn FnMut(&mut egui::Ui)>) {
+        self.poll_services(ctx);
+        let hosted = switcher.is_some();
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             if self.visual_proof {
                 ui.horizontal(|ui| {
@@ -1402,6 +1603,8 @@ impl eframe::App for BuddyApp {
                         self.quit(ui.ctx());
                     }
                 });
+            } else if let Some(switcher) = switcher {
+                self.hosted_top_bar(ui, Some(switcher));
             } else {
                 self.top_bar(ui);
             }
@@ -1409,7 +1612,8 @@ impl eframe::App for BuddyApp {
         if !self.visual_proof {
             self.status_bar(ctx);
         }
-        if !self.visual_proof
+        if !hosted
+            && !self.visual_proof
             && let Some(snapshot) = self.snapshot.clone()
             && let Some(command) = self.party_ui.footer(ctx, &snapshot.party, &mut self.icons)
         {
@@ -1542,14 +1746,7 @@ impl eframe::App for BuddyApp {
                     self.overlay = false;
                 }
                 if compact == self.prefs.compact {
-                    let min_height = if !self.prefs.shop_expanded {
-                        24.0
-                    } else if compact {
-                        32.0
-                    } else {
-                        85.0
-                    };
-                    let height = panel_size.y.ceil().clamp(min_height, 850.0);
+                    let height = panel_size.y.ceil().clamp(24.0, 850.0);
                     let mut target =
                         egui::vec2(self.prefs.overlay_width(self.overlay_spell_slots), height)
                             * self.prefs.scale();
@@ -1604,6 +1801,12 @@ impl eframe::App for BuddyApp {
         self.toasts.show(ctx);
         // Native tray/hotkey events and socket snapshots must also be polled while hidden.
         ctx.request_repaint_after(Duration::from_millis(200));
+    }
+}
+
+impl eframe::App for BuddyApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw(ctx, None);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -1745,6 +1948,10 @@ fn conversation_area<R>(
 }
 
 pub(crate) fn install_font(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
+}
+
+pub fn font_definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     crate::phosphor::install(&mut fonts);
     for (dir, regular, emphasis) in [
@@ -1792,7 +1999,7 @@ pub(crate) fn install_font(ctx: &egui::Context) {
         break;
     }
     i18n::fonts::append(&mut fonts);
-    ctx.set_fonts(fonts);
+    fonts
 }
 
 #[cfg(test)]

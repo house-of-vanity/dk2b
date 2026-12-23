@@ -4621,3 +4621,46 @@ Main view	メイン画面
 Actual size	実際のサイズ
 Drag preview to add	ドラッグして追加
 AI block temporarily paused. Refresh to retry.	AIブロックは一時停止中です。再試行するには更新してください。
+No TP scroll	TPスクロールなし
+Item effect	アイテムの効果
+Item enhancement	アイテムの強化
+stat.item_spellslinger/mana_pct	消費マナの回復
+stat.item_spellslinger/duration	マナ回復の時間
+20% of the mana used to cast abilities is recovered over 8 seconds.	スキルで消費したマナの20%を8秒かけて回復します。
+Last known items	最後に確認したアイテム
+Upper pit	上側のピット
+Lower pit	下側のピット
+Moving to upper pit	上側へ移動中
+Moving to lower pit	下側へ移動中
+Roshan defeated	ロシャン討伐済み
+Location unknown	位置不明
+Live example	ゲームの例
+Updating recommendations	候補を更新中
+Roshan	ロシャン
+No data	データなし
+Compact display	コンパクト表示
+Layers	レイヤー
+Bring to front	最前面へ
+Send to back	最背面へ
+Alt-click to select a block underneath.	Alt＋クリックで背面のブロックを選択。
+To upper pit	上側へ移動中
+To lower pit	下側へ移動中
+Expected Roshan pit	予想されるロシャンのピット
+Roshan alive	ロシャン生存
+Roshan phase	ロシャンの状態
+Roshan phase countdown	ロシャンのタイマー
+Roshan data source	ロシャンのデータ元
+Pit rules	ピットのルール
+May have respawned	復活している可能性あり
+Expected pit from the game clock. Roshan may be dead or moving.	ゲーム時間から予測したピット。ロシャンは死亡または移動中の可能性があります。
+observation	観測
+game_state	ゲームデータ
+schedule	ゲーム時間による予測
+respawn_possible	復活している可能性あり
+respawning	復活待ち
+Game clock estimate	ゲーム時間による予測
+Appearance	表示形式
+Wide	横長
+Square	正方形
+Icon	アイコン
+Next pit change	次のピット変更まで

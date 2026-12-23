@@ -179,6 +179,8 @@ struct Exchange {
 }
 #[derive(Default)]
 struct Route {
+    started: Option<Instant>,
+    sync_ms: Option<u64>,
     seen: Option<Instant>,
     due: Option<Instant>,
     failures: u32,
@@ -297,6 +299,11 @@ impl Actor {
             &self.cached,
         );
         next.error = error;
+        for peer in next.members.iter().chain(&next.contacts).filter(|p| p.online) {
+            if let Some(ms) = self.routes.get(&peer.endpoint_id).and_then(|r| r.sync_ms) {
+                next.sync_ms.insert(peer.endpoint_id.clone(), ms);
+            }
+        }
         next.local_game = if self.book.invisible() {
             None
         } else {
@@ -633,6 +640,7 @@ impl Actor {
                 continue;
             }
             r.busy = true;
+            r.started = Some(Instant::now());
             if !priority {
                 background += 1;
             }
@@ -790,6 +798,8 @@ impl Actor {
             };
             let route = self.routes.entry(id.clone()).or_default();
             route.busy = false;
+            route.sync_ms = route.started.take().filter(|_| success)
+                .map(|start| start.elapsed().as_millis() as u64);
             let pause = if success {
                 route.failures = 0;
                 route.seen = Some(Instant::now());

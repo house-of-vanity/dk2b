@@ -400,6 +400,9 @@ def run(binary):
             second = packet("9876543211", clock=10)
             second["hero"]["name"] = "npc_dota_hero_crystal_maiden"
             agent.ingest(second)
+            # GSI may have queued unsolicited snapshots on the command socket.
+            ws.close()
+            ws = WebSocket(agent.port)
             snapshot = ws.command("refresh")
             require(len(snapshot["matches"]) == 2, "Socket history did not distinguish games")
             first = next(row for row in snapshot["matches"] if row["dota_match_id"] == "9876543210")

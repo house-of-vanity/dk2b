@@ -303,8 +303,8 @@ pub fn desktop_window(close: bool) {
             // SAFETY: enumeration supplies a current-thread HWND and a valid output buffer.
             let count = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
             let title = String::from_utf16_lossy(&title[..count.max(0) as usize]);
-            if title == crate::app_icon::desktop_title() {
-                // SAFETY: only the exact desktop title on this process's UI thread is selected.
+            if root_wake::is_root(hwnd) || title == crate::app_icon::desktop_title() {
+                // SAFETY: only the registered root or standalone title on this UI thread is selected.
                 unsafe {
                     if close != 0 {
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);

@@ -1,6 +1,6 @@
 //! Persisted overlay authoring format. Window IDs do not depend on native viewports.
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const VERSION: u32 = 3;
@@ -30,110 +30,7 @@ pub struct Window {
     pub view_rules: BTreeMap<String, super::overlay_view_rules::ViewRule>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Placement {
-    pub position: [f32; 2],
-    pub size: [f32; 2],
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Node {
-    #[serde(default)]
-    pub placement: Option<Placement>,
-    pub id: String,
-    pub plugin: String,
-    pub enabled: bool,
-    pub settings: Value,
-    pub children: Vec<Node>,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub inputs: BTreeMap<String, super::overlay_contract::SignalRef>,
-    #[serde(default)]
-    pub condition: Option<super::overlay_contract::Condition>,
-    #[serde(default)]
-    pub reserve_space: bool,
-    #[serde(default)]
-    pub width: Option<f32>,
-    #[serde(default)]
-    pub grow: bool,
-}
-
-impl Node {
-    pub fn new(id: &str, plugin: &str, settings: Value) -> Self {
-        Self {
-            placement: None,
-            id: id.into(),
-            plugin: plugin.into(),
-            enabled: true,
-            settings,
-            children: vec![],
-            name: String::new(),
-            inputs: Default::default(),
-            condition: None,
-            reserve_space: false,
-            width: None,
-            grow: false,
-        }
-    }
-    pub fn find_mut(&mut self, id: &str) -> Option<&mut Self> {
-        if self.id == id {
-            return Some(self);
-        }
-        self.children.iter_mut().find_map(|n| n.find_mut(id))
-    }
-    pub fn find(&self, id: &str) -> Option<&Self> {
-        if self.id == id {
-            return Some(self);
-        }
-        self.children.iter().find_map(|n| n.find(id))
-    }
-    pub fn fresh_ids(&mut self) {
-        use super::overlay_contract::{Condition, SignalRef};
-        fn assign(node: &mut Node, ids: &mut BTreeMap<String, String>) {
-            let old = node.id.clone();
-            node.id = uuid::Uuid::new_v4().to_string();
-            ids.insert(old, node.id.clone());
-            for child in &mut node.children {
-                assign(child, ids);
-            }
-        }
-        fn source(source: &mut SignalRef, ids: &BTreeMap<String, String>) {
-            if let SignalRef::Block { node, .. } = source {
-                if let Some(next) = ids.get(node) {
-                    *node = next.clone();
-                }
-            }
-        }
-        fn condition(rule: &mut Condition, ids: &BTreeMap<String, String>) {
-            match rule {
-                Condition::All { rules } | Condition::Any { rules } => {
-                    for rule in rules {
-                        condition(rule, ids);
-                    }
-                }
-                Condition::Not { rule } => condition(rule, ids),
-                Condition::Compare {
-                    source: binding, ..
-                } => source(binding, ids),
-            }
-        }
-        fn rewrite(node: &mut Node, ids: &BTreeMap<String, String>) {
-            for binding in node.inputs.values_mut() {
-                source(binding, ids);
-            }
-            if let Some(rule) = &mut node.condition {
-                condition(rule, ids);
-            }
-            for child in &mut node.children {
-                rewrite(child, ids);
-            }
-        }
-        let mut ids = BTreeMap::new();
-        assign(self, &mut ids);
-        rewrite(self, &ids);
-    }
-}
+pub use buddy_widgets::{Node, Placement, find, find_mut, remove, reorder};
 
 impl Default for Workspace {
     fn default() -> Self {
@@ -141,7 +38,7 @@ impl Default for Workspace {
             "recommendations",
             "collapse",
             json!({
-                "title":"Recommendations", "expanded":true, "recommendations":true
+                "title":"Recommendations", "expanded":false, "recommendations":true
             }),
         );
         recommendations
@@ -462,6 +359,9 @@ fn validate_nodes<'a>(
                 || p.size
                     .iter()
                     .any(|v| !v.is_finite() || *v < 1. || *v > 4000.)
+                || p.content_size.is_some_and(|size| {
+                    size.iter().any(|v| !v.is_finite() || *v < 1. || *v > 4000.)
+                })
         }) {
             return Err("Invalid block placement".into());
         }
@@ -478,30 +378,4 @@ fn validate_nodes<'a>(
         validate_nodes(&node.children, depth + 1, count, ids)?;
     }
     Ok(())
-}
-
-pub fn find(nodes: &[Node], id: &str) -> Option<Node> {
-    nodes.iter().find_map(|n| n.find(id)).cloned()
-}
-pub fn find_mut<'a>(nodes: &'a mut [Node], id: &str) -> Option<&'a mut Node> {
-    nodes.iter_mut().find_map(|n| n.find_mut(id))
-}
-
-/// Move an entire subtree without changing its IDs. Removing first prevents cycles.
-pub fn remove(nodes: &mut Vec<Node>, id: &str) -> Option<Node> {
-    if let Some(index) = nodes.iter().position(|n| n.id == id) {
-        return Some(nodes.remove(index));
-    }
-    nodes.iter_mut().find_map(|n| remove(&mut n.children, id))
-}
-
-pub fn reorder(nodes: &mut [Node], id: &str, delta: isize) {
-    if let Some(index) = nodes.iter().position(|n| n.id == id) {
-        let target = index.saturating_add_signed(delta).min(nodes.len() - 1);
-        nodes.swap(index, target);
-    } else {
-        for node in nodes {
-            reorder(&mut node.children, id, delta);
-        }
-    }
 }

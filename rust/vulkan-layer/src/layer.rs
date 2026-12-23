@@ -93,8 +93,8 @@ unsafe fn device<T: Handle>(handle: T) -> Option<Arc<DeviceEntry>> {
     devices().lock().ok()?.get(&key(handle)).cloned()
 }
 
-// Only used by our private ash dispatch table, including the renderer's internal
-// texture-upload commands. Application allocations go through the loader normally.
+// Only used by our private ash dispatch table. Application allocations go
+// through the loader normally.
 unsafe extern "system" fn allocate_overlay_commands(
     handle: vk::Device,
     info: *const vk::CommandBufferAllocateInfo<'_>,
@@ -128,7 +128,33 @@ unsafe extern "system" fn allocate_overlay_commands(
     vk::Result::SUCCESS
 }
 
+pub(crate) fn ravenswatch() -> bool {
+    let Some(exe) = std::env::current_exe().ok() else {
+        return false;
+    };
+    let stem = exe.file_stem().unwrap_or_default().to_string_lossy();
+    if stem.eq_ignore_ascii_case("ravenswatch") {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if matches!(
+        stem.as_ref(),
+        "wine64" | "wine64-preloader" | "wine" | "wine-preloader"
+    ) {
+        return std::env::args_os().take(3).any(|s| {
+            s.to_string_lossy()
+                .rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("Ravenswatch.exe"))
+        });
+    }
+    false
+}
+
 fn target_process() -> bool {
+    if ravenswatch() {
+        return dk2b_overlay_wire::raven_enabled();
+    }
     std::env::current_exe()
         .ok()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))

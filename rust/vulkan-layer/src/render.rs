@@ -2,7 +2,10 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::layer::Device;
 use ash::vk;
-use egui_ash_renderer::{Options, Renderer};
+mod paint;
+mod pipeline;
+mod resources;
+use paint::Painter;
 
 pub struct Swapchain {
     pub extent: vk::Extent2D,
@@ -12,7 +15,7 @@ pub struct Swapchain {
 }
 struct Gpu {
     api: ash::Device,
-    renderer: Option<Renderer>,
+    renderer: Option<Painter>,
     pass: vk::RenderPass,
     pool: vk::CommandPool,
     views: Vec<vk::ImageView>,
@@ -20,10 +23,8 @@ struct Gpu {
     commands: Vec<vk::CommandBuffer>,
     fences: Vec<vk::Fence>,
     signals: Vec<vk::Semaphore>,
-    texture_ids: Vec<egui::TextureId>,
-    textures: std::sync::Arc<Vec<dk2b_overlay_wire::Texture>>,
-    texture_version: u64,
-    slot: usize,
+    queue: vk::Queue,
+    stages: Vec<vk::PipelineStageFlags>,
     family: u32,
 }
 type Result<T> = std::result::Result<T, String>;
@@ -52,8 +53,8 @@ impl Swapchain {
         image: u32,
         present: &vk::PresentInfoKHR<'_>,
     ) -> Result<Option<vk::Semaphore>> {
-        crate::bridge::extent([self.extent.width, self.extent.height]);
-        let Some(frame) = crate::bridge::frame() else {
+        let Some(frame) = crate::bridge::current_frame([self.extent.width, self.extent.height])
+        else {
             return Ok(None);
         };
         if self.disabled || !frame.visible || frame.meshes.is_empty() {
@@ -70,126 +71,30 @@ impl Swapchain {
         }
         // Queue-family ownership remains with the game's presenting graphics family.
         if self.gpu.is_none() {
-            self.gpu = Some(Gpu::new(d, family, swap, self.extent, self.format)?);
+            self.gpu = Some(Gpu::new(d, family, queue, swap, self.extent, self.format)?);
         }
         let gpu = self.gpu.as_mut().unwrap();
         if gpu.family != family {
             return Err("Swapchain queue family changed".into());
         }
-        let slot = gpu.slot;
-        // The renderer rotates its vertex buffers with this slot. A regular
-        // frame on a busy GPU can take well over 2 ms before reuse is safe.
-        match gpu.api.wait_for_fences(&[gpu.fences[slot]], true, 0) {
-            Ok(()) => {}
-            Err(vk::Result::TIMEOUT) => return Ok(None),
-            Err(e) => return Err(err(e)),
+        // Keep texture dependencies ordered on a single graphics queue.
+        if queue != gpu.queue {
+            return Ok(None);
         }
-        if frame.texture_version != gpu.texture_version {
-            match gpu.api.wait_for_fences(&gpu.fences, true, 0) {
-                Ok(()) => {}
-                Err(vk::Result::TIMEOUT) => return Ok(None),
-                Err(e) => return Err(err(e)),
-            }
-            let renderer = gpu.renderer.as_mut().unwrap();
-            let removed: Vec<_> = gpu
-                .texture_ids
-                .iter()
-                .copied()
-                .filter(|id| !frame.textures.iter().any(|t| t.id == *id))
-                .collect();
-            renderer.free_textures(&removed).map_err(err)?;
-            gpu.texture_ids = frame.textures.iter().map(|t| t.id).collect();
-            let mut textures = Vec::new();
-            for texture in frame.textures.iter() {
-                let previous = gpu.textures.iter().find(|t| t.id == texture.id);
-                if previous.is_some_and(|p| same_texture(p, texture)) {
-                    continue;
-                }
-                if texture.size[0]
-                    .checked_mul(texture.size[1])
-                    .and_then(|n| n.checked_mul(4))
-                    != Some(texture.rgba.len())
-                {
-                    return Err("Invalid texture extent".into());
-                }
-                let colors = texture
-                    .rgba
-                    .chunks_exact(4)
-                    .map(|p| egui::Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3]))
-                    .collect();
-                let image = egui::ColorImage::new(texture.size, colors);
-                textures.push((
-                    texture.id,
-                    if previous
-                        .is_some_and(|p| p.size == texture.size && p.options == texture.options)
-                    {
-                        egui::epaint::ImageDelta::partial([0, 0], image, texture.options)
-                    } else {
-                        egui::epaint::ImageDelta::full(image, texture.options)
-                    },
-                ));
-            }
-            if !textures.is_empty() {
-                renderer
-                    .set_textures(queue, gpu.pool, &textures)
-                    .map_err(err)?;
-            }
-            gpu.textures = frame.textures.clone();
-            gpu.texture_version = frame.texture_version;
+        let slot = image as usize;
+        let fence = *gpu.fences.get(slot).ok_or("Invalid swapchain image")?;
+        if !gpu.api.get_fence_status(fence).map_err(err)? {
+            return Ok(None);
         }
-        let framebuffer = *gpu
-            .buffers
-            .get(image as usize)
-            .ok_or("Invalid swapchain image")?;
-        let signal = *gpu
-            .signals
-            .get(image as usize)
-            .ok_or("Invalid swapchain semaphore")?;
+        let signal = gpu.signals[slot];
         let command = gpu.commands[slot];
-        gpu.api
-            .reset_command_buffer(command, vk::CommandBufferResetFlags::empty())
-            .map_err(err)?;
-        gpu.api
-            .begin_command_buffer(
-                command,
-                &vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )
-            .map_err(err)?;
-        let mut primitives = Vec::new();
-        let offset = egui::vec2(frame.origin[0], frame.origin[1]) / frame.pixels_per_point;
-        for (clip, mesh) in &frame.meshes {
-            let mut mesh = mesh.clone();
-            if !mesh.is_valid() {
-                return Err("Invalid overlay mesh".into());
-            }
-            for vertex in &mut mesh.vertices {
-                vertex.pos += offset;
-                vertex.color = vertex.color.gamma_multiply(frame.opacity.clamp(0., 1.));
-            }
-            primitives.push(egui::ClippedPrimitive {
-                clip_rect: clip.translate(offset),
-                primitive: egui::epaint::Primitive::Mesh(mesh),
-            });
-        }
-        gpu.api.cmd_begin_render_pass(
+        gpu.renderer.as_mut().unwrap().record(
+            slot,
             command,
-            &vk::RenderPassBeginInfo::default()
-                .render_pass(gpu.pass)
-                .framebuffer(framebuffer)
-                .render_area(vk::Rect2D {
-                    offset: vk::Offset2D::default(),
-                    extent: self.extent,
-                }),
-            vk::SubpassContents::INLINE,
-        );
-        gpu.renderer
-            .as_mut()
-            .unwrap()
-            .cmd_draw(command, self.extent, frame.pixels_per_point, &primitives)
-            .map_err(err)?;
-        gpu.api.cmd_end_render_pass(command);
-        gpu.api.end_command_buffer(command).map_err(err)?;
+            gpu.pass,
+            gpu.buffers[slot],
+            &frame,
+        )?;
         let waits = if present.wait_semaphore_count == 0 {
             &[]
         } else {
@@ -198,12 +103,13 @@ impl Swapchain {
                 present.wait_semaphore_count as usize,
             )
         };
-        let stages = vec![vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT; waits.len()];
+        gpu.stages
+            .resize(waits.len(), vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT);
         let commands = [command];
         let signals = [signal];
         let submit = vk::SubmitInfo::default()
             .wait_semaphores(waits)
-            .wait_dst_stage_mask(&stages)
+            .wait_dst_stage_mask(&gpu.stages)
             .command_buffers(&commands)
             .signal_semaphores(&signals);
         gpu.api.reset_fences(&[gpu.fences[slot]]).map_err(err)?;
@@ -211,7 +117,6 @@ impl Swapchain {
         gpu.api
             .queue_submit(queue, &[submit], gpu.fences[slot])
             .map_err(err)?;
-        gpu.slot = (slot + 1) % gpu.commands.len();
         Ok(Some(signal))
     }
 }
@@ -219,6 +124,7 @@ impl Gpu {
     unsafe fn new(
         d: &Device,
         family: u32,
+        queue: vk::Queue,
         swap: vk::SwapchainKHR,
         extent: vk::Extent2D,
         format: vk::Format,
@@ -233,10 +139,8 @@ impl Gpu {
             commands: vec![],
             fences: vec![],
             signals: vec![],
-            texture_ids: vec![],
-            textures: Default::default(),
-            texture_version: u64::MAX,
-            slot: 0,
+            queue,
+            stages: Vec::new(),
             family,
         };
         let attachment = [vk::AttachmentDescription::default()
@@ -360,23 +264,13 @@ impl Gpu {
                     .command_buffer_count(gpu.buffers.len() as u32),
             )
             .map_err(err)?;
-        gpu.renderer = Some(
-            Renderer::with_default_allocator(
-                &d.instance,
-                d.physical,
-                d.api.clone(),
-                gpu.pass,
-                Options {
-                    in_flight_frames: gpu.commands.len(),
-                    srgb_framebuffer: matches!(
-                        format,
-                        vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB
-                    ),
-                    ..Default::default()
-                },
-            )
-            .map_err(err)?,
-        );
+        gpu.renderer = Some(Painter::new(
+            d,
+            gpu.pass,
+            gpu.commands.len(),
+            extent,
+            format,
+        )?);
         Ok(gpu)
     }
 }
@@ -403,30 +297,5 @@ impl Drop for Gpu {
                 self.api.destroy_render_pass(self.pass, None);
             }
         }
-    }
-}
-
-fn same_texture(a: &dk2b_overlay_wire::Texture, b: &dk2b_overlay_wire::Texture) -> bool {
-    a.id == b.id && a.size == b.size && a.options == b.options && a.rgba == b.rgba
-}
-
-#[cfg(test)]
-mod texture_tests {
-    use super::*;
-    #[test]
-    fn unchanged_artwork_is_reused_while_font_updates_remain_detectable() {
-        let old = dk2b_overlay_wire::Texture {
-            id: egui::TextureId::Managed(0),
-            size: [1, 1],
-            rgba: vec![255; 4],
-            options: Default::default(),
-        };
-        assert!(same_texture(&old, &old.clone()));
-        let mut changed = old.clone();
-        changed.rgba[0] = 0;
-        assert!(!same_texture(&old, &changed));
-        changed = old.clone();
-        changed.options = egui::TextureOptions::NEAREST;
-        assert!(!same_texture(&old, &changed));
     }
 }

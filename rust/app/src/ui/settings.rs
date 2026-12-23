@@ -153,7 +153,7 @@ impl BuddyApp {
             });
     }
 
-    fn party_settings_card(&mut self, ui: &mut Ui) {
+    pub fn party_settings_card(&mut self, ui: &mut Ui) {
         let l = lang(ui);
         card(ui, |ui| {
             heading(ui, "users", l.text("Network profile"), None);
@@ -412,6 +412,20 @@ impl BuddyApp {
     }
 
     fn interface_settings(&mut self, ui: &mut Ui) {
+        self.language_settings(ui);
+        self.game_settings(ui);
+    }
+
+    pub fn general_settings(&mut self, ui: &mut Ui, assistant: bool) {
+        if assistant {
+            self.assistant_settings(ui);
+        } else {
+            self.language_settings(ui);
+            self.match_settings(ui);
+        }
+    }
+
+    fn language_settings(&mut self, ui: &mut Ui) {
         let l = lang(ui);
         card(ui, |ui| {
             heading(ui, "gear", l.text("Interface"), None);
@@ -434,13 +448,22 @@ impl BuddyApp {
                     });
             });
         });
+    }
+
+    pub fn game_settings(&mut self, ui: &mut Ui) {
+        let controls = crate::plugin::controls(ui.ctx());
+        let keys = controls
+            .as_ref()
+            .map(|(n, _)| [n[0].as_str(), n[1].as_str()])
+            .unwrap_or(["Alt+D", "Alt+I"]);
+        let l = lang(ui);
         ui.add_space(3.);
         card(ui, |ui| {
             heading(
                 ui,
                 "eye",
                 l.text("Dota 2 connection and overlay"),
-                Some((&mut self.overlay, "Alt+D")),
+                Some((&mut self.overlay, keys[0])),
             );
             let recent = self
                 .snapshot
@@ -484,24 +507,7 @@ impl BuddyApp {
                         .sense(egui::Sense::hover()),
                 )
                 .on_hover_text(&details);
-                egui::ComboBox::from_id_salt("overlay_renderer")
-                    .width(ui.available_width())
-                    .truncate()
-                    .selected_text(l.text(draft.label()))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut draft,
-                            crate::vulkan_overlay::Mode::Window,
-                            l.text("Transparent window"),
-                        );
-                        ui.add_enabled_ui(crate::vulkan_overlay::Mode::supported(), |ui| {
-                            ui.selectable_value(
-                                &mut draft,
-                                crate::vulkan_overlay::Mode::Vulkan,
-                                l.text("Vulkan integration"),
-                            );
-                        });
-                    });
+                draft.picker(ui, ui.available_width());
             });
             ui.horizontal_wrapped(|ui| {
                 if desktop::text_action(ui, "floppy-disk", l.text("Apply setup"), self.vulkan.setup.is_none())
@@ -527,9 +533,9 @@ impl BuddyApp {
             ui.horizontal(|ui| {
                 desktop::switch(ui, &mut self.interactive, l.text("Use mouse in overlay"))
                     .on_hover_text(l.text(
-                    "Turn off to use the mouse in Dota. Alt+I switches between game and overlay.",
-                ));
-                ui.small("Alt+I");
+                        "Turn off to use the mouse in Dota. Alt+I switches between game and overlay."
+                    ).replace("Alt+I", keys[1]));
+                ui.small(keys[1]);
             });
             ui.horizontal_wrapped(|ui| {
                 ui.horizontal(|ui| {

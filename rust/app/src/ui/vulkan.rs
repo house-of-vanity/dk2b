@@ -17,6 +17,8 @@ pub(super) struct State {
     restoring: bool,
     hud_pixels: egui::Vec2,
     raster_scale: RasterScale,
+    next_paint: Instant,
+    last_view: Option<([u32; 2], bool, f32)>,
     pub(super) native_mapped: bool,
 }
 impl State {
@@ -37,6 +39,8 @@ impl State {
             restoring: false,
             hud_pixels: egui::Vec2::ZERO,
             raster_scale: Default::default(),
+            next_paint: Instant::now(),
+            last_view: None,
             native_mapped: false,
         }
     }
@@ -161,6 +165,7 @@ impl BuddyApp {
     }
     pub(super) fn paint_vulkan_overlay(&mut self, root: &egui::Context, selected: bool) {
         if !selected || self.quitting {
+            self.vulkan.last_view = None;
             if let Some(bridge) = &self.vulkan.bridge {
                 bridge.hide();
             }
@@ -205,12 +210,23 @@ impl BuddyApp {
                 ..
             } = event
             {
-                if modifiers.alt && self.vulkan.last_shortcut.elapsed() > Duration::from_millis(150)
-                {
-                    let shortcut = match key {
-                        egui::Key::D => Some(hotkeys::Shortcut::Overlay),
-                        egui::Key::I => Some(hotkeys::Shortcut::Mouse),
-                        _ => None,
+                if self.vulkan.last_shortcut.elapsed() > Duration::from_millis(150) {
+                    let shortcut = if let Some((names, encode)) = crate::plugin::controls(root) {
+                        encode(*key, *modifiers)
+                            .and_then(|name| names.iter().position(|k| *k == name))
+                            .map(|i| {
+                                if i == 0 {
+                                    hotkeys::Shortcut::Overlay
+                                } else {
+                                    hotkeys::Shortcut::Mouse
+                                }
+                            })
+                    } else {
+                        match (*key, modifiers.alt) {
+                            (egui::Key::D, true) => Some(hotkeys::Shortcut::Overlay),
+                            (egui::Key::I, true) => Some(hotkeys::Shortcut::Mouse),
+                            _ => None,
+                        }
                     };
                     if let Some(shortcut) = shortcut {
                         shortcut.apply(&mut self.overlay, &mut self.interactive);
@@ -228,12 +244,24 @@ impl BuddyApp {
         {
             bridge.hide();
             self.vulkan.focused = false;
+            self.vulkan.last_view = None;
             if let Some(ctx) = &self.vulkan.context {
                 ctx.data_mut(|d| d.remove::<egui::Pos2>(egui::Id::new("vulkan_drag")));
             }
             self.close_dev_note();
             return;
         }
+        let scale = self.prefs.scale() * root.pixels_per_point();
+        let view = (incoming.extent, self.interactive, scale);
+        let now = Instant::now();
+        if incoming.events.is_empty()
+            && self.vulkan.last_view == Some(view)
+            && now < self.vulkan.next_paint
+        {
+            root.request_repaint_after(self.vulkan.next_paint - now);
+            return;
+        }
+        self.vulkan.last_view = Some(view);
         if self.vulkan.context.is_none() {
             let ctx = egui::Context::default();
             install_font(&ctx);
@@ -248,7 +276,6 @@ impl BuddyApp {
         }
         let ctx = self.vulkan.context.as_ref().unwrap().clone();
         i18n::install(&ctx, i18n::current(root));
-        let scale = self.prefs.scale() * root.pixels_per_point();
         let raster_scale = self
             .vulkan
             .raster_scale
@@ -338,6 +365,12 @@ impl BuddyApp {
         std::mem::swap(&mut self.icons, self.vulkan.icons.as_mut().unwrap());
         // Layout and hit-testing follow the requested scale immediately. During
         // a continuous resize reuse the atlas, then rasterize sharply once settled.
+        let delay = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |v| v.repaint_delay)
+            .clamp(Duration::from_millis(16), Duration::from_millis(100));
+        self.vulkan.next_paint = now + delay;
         output.pixels_per_point = scale;
         self.vulkan.hud_pixels = (panel_size * scale).min(extent);
         self.prefs.vulkan_position = [
@@ -353,9 +386,10 @@ impl BuddyApp {
                 self.prefs.vulkan_position,
                 self.vulkan.hud_pixels.into(),
                 self.interactive,
+                self.vulkan.next_paint,
             );
         }
-        root.request_repaint_after(Duration::from_millis(16));
+        root.request_repaint_after(delay);
     }
 }
 

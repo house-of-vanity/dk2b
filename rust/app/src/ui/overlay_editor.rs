@@ -26,12 +26,16 @@ pub(super) struct State {
     popup: bool,
     popup_anchor: egui::Rect,
     rects: BTreeMap<String, egui::Rect>,
+    intrinsic: BTreeMap<String, egui::Vec2>,
     palette_query: String,
     free_drag: Option<free::Drag>,
+    free_resize: Option<free::Resize>,
+    pointer_target: Option<String>,
     library_node: Option<Node>,
     scene_initialized: bool,
     zoom: f32,
     demo_height: f32,
+    demo_mode: String,
 }
 impl Default for State {
     fn default() -> Self {
@@ -48,18 +52,22 @@ impl Default for State {
             popup: false,
             popup_anchor: egui::Rect::ZERO,
             rects: Default::default(),
+            intrinsic: Default::default(),
             palette_query: String::new(),
             free_drag: None,
+            free_resize: None,
+            pointer_target: None,
             library_node: None,
             scene_initialized: false,
             zoom: 1.,
             demo_height: 80.,
+            demo_mode: "default".into(),
         }
     }
 }
 
 impl BuddyApp {
-    pub(super) fn open_overlay_editor(&mut self) {
+    pub fn open_overlay_editor(&mut self) {
         if self.overlay_editor.draft.is_none() {
             self.overlay_editor.draft = Some(self.prefs.layouts.clone());
         }
@@ -324,10 +332,14 @@ impl BuddyApp {
             panel(ui, canvas_width, height, "editor_canvas", |ui| {
                 let mut actual_size = false;
                 ui.horizontal(|ui| {
-                    ui.strong(l.text("Preview"));
+                    ui.strong(l.text("Preview"))
+                        .on_hover_text(l.text("Alt-click to select a block underneath."));
                     ui.add_sized(
                         [44., 18.],
-                        egui::Label::new(format!("{:.0}%", editor.zoom / self.prefs.scale() * 100.)),
+                        egui::Label::new(format!(
+                            "{:.0}%",
+                            editor.zoom / self.prefs.scale() * 100.
+                        )),
                     );
                     actual_size = ui
                         .small_button("1:1")
@@ -398,6 +410,11 @@ impl BuddyApp {
                                 .scenes
                                 .insert(editor.scene.clone(), drag.nodes.clone());
                         }
+                        if let Some(resize) = &editor.free_resize {
+                            display_window
+                                .scenes
+                                .insert(editor.scene.clone(), resize.nodes.clone());
+                        }
                         let sample_window =
                             editor.sample.then(|| samples::prepare(&display_window));
                         let data = super::overlay_contract::Evaluation::new(
@@ -419,6 +436,9 @@ impl BuddyApp {
                             fraction: 1.,
                             note_corner: None,
                             rects: vec![],
+                            layers: vec![],
+                            root_layer: None,
+                            intrinsic: Default::default(),
                             origins: Default::default(),
                             layout_rects: Default::default(),
                             data,
@@ -437,6 +457,7 @@ impl BuddyApp {
                             .layer_transform_to_global(ui.layer_id())
                             .unwrap_or_default();
                         editor.zoom = transform.scaling;
+                        editor.intrinsic = cx.intrinsic.clone();
                         editor.rects = cx
                             .rects
                             .iter()
@@ -448,40 +469,77 @@ impl BuddyApp {
                             editor.popup_anchor = transform * *rect;
                         }
                         if !editor.interact {
+                            let scene_layer = ui.layer_id();
+                            let edit_layer = egui::LayerId::new(
+                                scene_layer.order,
+                                ui.id().with("editor_handles"),
+                            );
+                            ui.ctx().set_sublayer(composer::paint_root(ui), edit_layer);
+                            ui.ctx().move_to_top(edit_layer);
+                            ui.ctx().set_transform_layer(edit_layer, transform);
+                            let mut edit_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .layer_id(edit_layer)
+                                    .id_salt("editor_handles")
+                                    .max_rect(ui.max_rect()),
+                            );
+                            edit_ui.set_clip_rect(ui.clip_rect());
+                            let ui = &mut edit_ui;
                             // Scene is a sublayer rather than an Area. Its parent
                             // can be returned by layer_id_at, so test coordinates
                             // in scene space while excluding popup/tooltip layers.
                             let pointer = ui.input(|i| i.pointer.hover_pos());
-                            let unobscured =
-                                pointer.and_then(|p| ui.ctx().layer_id_at(p)).is_some_and(
-                                    |layer| layer == ui.layer_id() || layer == canvas_parent_layer,
-                                );
+                            let unobscured = pointer
+                                .and_then(|p| ui.ctx().layer_id_at(p))
+                                .is_some_and(|layer| {
+                                    layer == ui.layer_id()
+                                        || layer == canvas_parent_layer
+                                        || layer == scene_layer
+                                        || cx.layers.contains(&layer)
+                                });
                             let local_pointer = pointer.map(|p| transform.inverse() * p);
-                            let hit = cx
-                                .rects
-                                .iter()
-                                .find(|(_, rect)| {
-                                    rect.is_positive()
-                                        && unobscured
-                                        && local_pointer.is_some_and(|p| rect.contains(p))
+                            let hit = if unobscured {
+                                local_pointer.and_then(|point| {
+                                    free::hit(
+                                        display_window
+                                            .scenes
+                                            .get(&editor.scene)
+                                            .map(Vec::as_slice)
+                                            .unwrap_or_default(),
+                                        &cx.rects,
+                                        point,
+                                        if ui.input(|i| i.modifiers.alt) {
+                                            editor.selected.as_deref()
+                                        } else {
+                                            None
+                                        },
+                                    )
                                 })
-                                .map(|(id, rect)| (id.clone(), *rect));
-                            for (id, rect) in cx.rects.iter().rev().filter(|(_, r)| r.is_positive())
-                            {
-                                let response = ui.interact(
-                                    *rect,
-                                    ui.id().with(("select", id)),
-                                    egui::Sense::click_and_drag(),
-                                );
-                                response.dnd_set_drag_payload(id.clone());
-                                if response.drag_started() {
+                            } else {
+                                None
+                            };
+                            // One stable input surface owns canvas gestures. Resolve a block
+                            // once on press; render layers and overlapping widgets cannot steal it.
+                            let response = ui.interact(
+                                ui.clip_rect(),
+                                ui.id().with("canvas_gesture"),
+                                egui::Sense::click_and_drag(),
+                            );
+                            if unobscured && ui.input(|i| i.pointer.primary_pressed()) {
+                                editor.pointer_target = hit.as_ref().map(|(id, _)| id.clone());
+                            }
+                            if response.drag_started() && editor.free_resize.is_none() {
+                                if let Some(id) = &editor.pointer_target {
                                     editor.selected = Some(id.clone());
                                     editor.popup = false;
+                                    egui::DragAndDrop::set_payload(ui.ctx(), id.clone());
                                 }
-                                if response.clicked() {
-                                    editor.selected = Some(id.clone());
+                            }
+                            if response.clicked() && unobscured {
+                                if let Some(id) = editor.pointer_target.clone() {
+                                    editor.popup_anchor = editor.rects[&id];
+                                    editor.selected = Some(id);
                                     editor.popup = true;
-                                    editor.popup_anchor = transform * *rect;
                                 }
                             }
                             let canvas_origin = display_window
@@ -500,9 +558,73 @@ impl BuddyApp {
                                 ),
                             );
                             paint_guides(ui, &cx.rects, bounds, &[], transform.scaling);
+                            if let Some(id) = &editor.selected
+                                && let Some((_, rect)) = cx.rects.iter().find(|(key, _)| key == id)
+                                && editor.free_drag.is_none()
+                            {
+                                let handle = egui::Rect::from_center_size(
+                                    rect.right_bottom(),
+                                    egui::Vec2::splat(10. / transform.scaling),
+                                );
+                                ui.painter()
+                                    .rect_filled(handle, 2. / transform.scaling, GREEN);
+                                ui.painter().rect_stroke(
+                                    handle,
+                                    2. / transform.scaling,
+                                    egui::Stroke::new(1. / transform.scaling, Color32::BLACK),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let resize = ui.interact(
+                                    handle.expand(3. / transform.scaling),
+                                    ui.id().with(("resize", id)),
+                                    egui::Sense::drag(),
+                                );
+                                if resize.hovered() || editor.free_resize.is_some() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                                }
+                                if resize.drag_started() {
+                                    editor.popup = false;
+                                    let rects = cx
+                                        .layout_rects
+                                        .iter()
+                                        .map(|(id, r)| (id.clone(), *r))
+                                        .collect::<Vec<_>>();
+                                    editor.free_resize = free::Resize::begin(
+                                        window
+                                            .scenes
+                                            .get(&editor.scene)
+                                            .map(Vec::as_slice)
+                                            .unwrap_or_default(),
+                                        &rects,
+                                        &cx.origins,
+                                        id,
+                                        bounds,
+                                        cx.intrinsic.get(id).copied(),
+                                    );
+                                    egui::DragAndDrop::clear_payload(ui.ctx());
+                                }
+                            }
+                            if let Some(resize) = &mut editor.free_resize {
+                                editor.popup = false;
+                                if let Some(point) = local_pointer {
+                                    resize.update(point);
+                                }
+                                ui.ctx().request_repaint();
+                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    editor.free_resize = None;
+                                } else if ui.input(|i| i.pointer.any_released()) {
+                                    operation = Some(Operation::FreeScene(
+                                        editor.free_resize.take().unwrap().nodes,
+                                    ));
+                                }
+                            }
                             let source = egui::DragAndDrop::payload::<String>(ui.ctx());
                             let library = egui::DragAndDrop::payload::<LibraryPayload>(ui.ctx());
-                            if source.is_some() || library.is_some() || editor.free_drag.is_some() {
+                            if editor.free_resize.is_none()
+                                && (source.is_some()
+                                    || library.is_some()
+                                    || editor.free_drag.is_some())
+                            {
                                 editor.popup = false;
                                 let point = local_pointer.unwrap_or(bounds.min);
                                 if editor.free_drag.is_none()
@@ -639,9 +761,25 @@ impl BuddyApp {
                                     if ui.button(l.text("Main overlay")).clicked(){operation=Some(Operation::Move(node.id.clone(),None));ui.close();}
                                     for (id,title) in container_targets(schema.scenes.get(&editor.scene).unwrap(),node){if ui.button(l.text(&title)).clicked(){operation=Some(Operation::Move(node.id.clone(),Some(id)));ui.close();}}
                                 });
+                                if node.placement.is_some() {
+                                    ui.menu_button(l.text("Layers"), |ui| {
+                                        if ui.button(l.text("Bring to front")).clicked() { operation=Some(Operation::Order(isize::MAX)); ui.close(); }
+                                        if ui.button(l.text("Send to back")).clicked() { operation=Some(Operation::Order(isize::MIN)); ui.close(); }
+                                    });
+                                }
                             });
                         });
+                        let previous_appearance = node.settings["appearance"].clone();
                         ui.push_id(&node.id,|ui|plugin.inspect(ui,&mut node.settings));
+                        if node.plugin == "roshan" && node.settings["appearance"] != previous_appearance {
+                            if let Some(p) = &mut node.placement {
+                                let old = super::overlay_roshan::appearance_size(&previous_appearance);
+                                let scale = (p.size[0] / old[0]).min(p.size[1] / old[1]);
+                                let size = super::overlay_roshan::size(&node.settings);
+                                p.content_size = Some([size.x,size.y]);
+                                p.size = [size.x*scale,size.y*scale];
+                            }
+                        }
                         for input in plugin.contract().inputs {
                             ui.separator();ui.weak(l.text(input.title));
                             let source=node.inputs.entry(input.key.into()).or_default();
@@ -668,9 +806,14 @@ impl BuddyApp {
                         }
                         if let Some(placement)=&mut node.placement {
                             ui.horizontal(|ui|{ui.label(l.text("Position"));ui.add(egui::DragValue::new(&mut placement.position[0]).prefix("X ").range(0. ..=4000.));ui.add(egui::DragValue::new(&mut placement.position[1]).prefix("Y ").range(0. ..=4000.));});
-                            ui.horizontal(|ui|{
-                                if plugin.supports_width(){ui.label(l.text("Block width"));ui.add(egui::DragValue::new(&mut placement.size[0]).range(8. ..=1200.).suffix(" px"));}
-                                ui.label(l.text("Height"));ui.add(egui::DragValue::new(&mut placement.size[1]).range(1. ..=2400.).suffix(" px"));
+                            let base = if node.plugin == "roshan" { let size = super::overlay_roshan::size(&node.settings); [size.x,size.y] } else { placement.content_size.unwrap_or_else(|| editor.intrinsic.get(&node.id).map(|size| [size.x,size.y]).unwrap_or(placement.size)) };
+                            let mut scale = (placement.size[0] / base[0]).min(placement.size[1] / base[1]) * 100.;
+                            ui.horizontal(|ui| {
+                                ui.label(l.text("Scale"));
+                                if ui.add(egui::DragValue::new(&mut scale).range((100. / base[0].min(base[1])).max(10.)..=(400000. / base[0].max(base[1])).min(800.)).suffix(" %")).changed() {
+                                    placement.content_size = Some(base);
+                                    placement.size = [base[0] * scale / 100., base[1] * scale / 100.];
+                                }
                             });
                         }
                         let mut conditional=node.condition.is_some();
@@ -985,9 +1128,31 @@ fn library(ui: &mut egui::Ui, app: &mut BuddyApp, editor: &mut State, window: &d
     };
     ui.strong(l.text(plugin.title()))
         .on_hover_text(l.text(plugin.description()));
+    let modes = samples::modes(plugin.key());
+    if !modes.iter().any(|(key, _)| *key == editor.demo_mode) {
+        editor.demo_mode = modes[0].0.into();
+    }
+    egui::ComboBox::from_id_salt("block_demo_state")
+        .selected_text(
+            l.text(
+                modes
+                    .iter()
+                    .find(|(key, _)| *key == editor.demo_mode)
+                    .unwrap()
+                    .1,
+            ),
+        )
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for (key, title) in modes {
+                ui.selectable_value(&mut editor.demo_mode, (*key).into(), l.text(title));
+            }
+        });
     let available =
         window.width.unwrap_or(app.prefs.overlay_width(4)) - 2. * app.prefs.panel_margin() - 1.4;
-    let natural_width = plugin.preferred_width(available).unwrap_or(available);
+    let natural_width = plugin
+        .preferred_width_for(&node.settings, available)
+        .unwrap_or(available);
     let height = editor
         .demo_height
         .clamp(36., 140.)
@@ -1002,7 +1167,7 @@ fn library(ui: &mut egui::Ui, app: &mut BuddyApp, editor: &mut State, window: &d
         (editor.demo_height - 10.).max(20.),
         l.text("Drag preview to add")
     ));
-    let snapshot = std::sync::Arc::new(sample_snapshot());
+    let snapshot = std::sync::Arc::new(samples::scenario(&editor.demo_mode));
     let data = egui::ScrollArea::vertical()
         .id_salt(("library_details", plugin.key()))
         .max_height((ui.available_height() - 6.).max(1.))
@@ -1032,7 +1197,18 @@ fn library(ui: &mut egui::Ui, app: &mut BuddyApp, editor: &mut State, window: &d
                         .map(|v| match v {
                             super::overlay_contract::Scalar::Bool(v) => v.to_string(),
                             super::overlay_contract::Scalar::Number(v) => format!("{v:.2}"),
-                            super::overlay_contract::Scalar::Text(v) => l.text(v).to_owned(),
+                            super::overlay_contract::Scalar::Text(v) => l
+                                .text(match v.as_str() {
+                                    "upper_pit" => "Upper pit",
+                                    "lower_pit" => "Lower pit",
+                                    "moving_upper" => "Moving to upper pit",
+                                    "moving_lower" => "Moving to lower pit",
+                                    "dead" if plugin.key() == "roshan" => "Roshan defeated",
+                                    "stale" => "Stale data",
+                                    "unavailable" => "No data",
+                                    _ => v,
+                                })
+                                .to_owned(),
                         })
                         .unwrap_or_else(|| l.text("Unknown").into());
                     ui.horizontal(|ui| {
@@ -1067,6 +1243,9 @@ fn library(ui: &mut egui::Ui, app: &mut BuddyApp, editor: &mut State, window: &d
         fraction: 1.,
         note_corner: None,
         rects: vec![],
+        layers: vec![],
+        root_layer: None,
+        intrinsic: Default::default(),
         origins: Default::default(),
         layout_rects: Default::default(),
         data,
@@ -1479,6 +1658,65 @@ mod tests {
     }
 
     #[test]
+    fn roshan_library_renders_all_states_with_stable_height() {
+        for language in [Language::English, Language::Russian] {
+            let (mut app, commands, _dir) = super::super::review_layout_tests::archived_app();
+            app.open_overlay_editor();
+            app.overlay_editor.library_node =
+                Some(Node::new("demo_roshan", "roshan", serde_json::json!({})));
+            let ctx = context(language);
+            for (mode, title) in samples::modes("roshan") {
+                app.overlay_editor.demo_mode = (*mode).into();
+                for _ in 0..3 {
+                    editor_frame(&ctx, &mut app, vec![]);
+                }
+                let output = editor_frame(&ctx, &mut app, vec![]);
+                let texts = text(&output);
+                let expected = language.text(if *mode == "offline" { "No data" } else { title });
+                assert!(
+                    texts.iter().any(|(t, _)| t.ends_with(expected)),
+                    "{mode}: {texts:?}"
+                );
+                assert!(
+                    texts
+                        .iter()
+                        .any(|(t, _)| t == crate::phosphor::glyph("skull"))
+                );
+                let size: Vec2 =
+                    ctx.data(|d| d.get_temp(egui::Id::new("library_demo_size")).unwrap());
+                assert!((size.y - 22.).abs() < 1., "{mode}: {size:?}");
+            }
+            assert!(commands.try_iter().next().is_none());
+        }
+    }
+
+    #[test]
+    fn roshan_demo_modes_use_live_contract_without_changing_document() {
+        use super::super::overlay_contract::{Evaluation, Scalar};
+        let mut window = Workspace::default().active_window().clone();
+        window.scenes.insert(
+            "demo".into(),
+            vec![Node::new("r", "roshan", serde_json::json!({}))],
+        );
+        let saved = window.clone();
+        for (mode, _) in samples::modes("roshan") {
+            let snapshot = samples::scenario(mode);
+            let evaluated = Evaluation::new(&window, Some(&snapshot));
+            let output = &evaluated.blocks["r"].fields;
+            match *mode {
+                "offline" | "stale" | "game_clock" | "respawn_possible" => {
+                    assert!(!output.contains_key("location"))
+                }
+                mode => assert_eq!(
+                    output["location"],
+                    Scalar::Text(if mode == "roshan_dead" { "dead" } else { mode }.into())
+                ),
+            }
+        }
+        assert_eq!(window, saved);
+    }
+
+    #[test]
     fn demo_keeps_intrinsic_icon_dimensions_and_actual_size_preview() {
         let (mut app, commands, _dir) = super::super::review_layout_tests::archived_app();
         app.open_overlay_editor();
@@ -1495,6 +1733,16 @@ mod tests {
         assert_eq!(size, egui::vec2(11., 20.));
         assert!((app.overlay_editor.zoom - app.prefs.scale()).abs() < 0.01);
         assert!(commands.try_iter().next().is_none());
+        app.overlay_editor.library_node = Some(Node::new(
+            "square_roshan",
+            "roshan",
+            serde_json::json!({"appearance":"square"}),
+        ));
+        for _ in 0..4 {
+            editor_frame(&ctx, &mut app, vec![]);
+        }
+        let size: Vec2 = ctx.data(|d| d.get_temp(egui::Id::new("library_demo_size")).unwrap());
+        assert_eq!(size, egui::vec2(22., 22.));
     }
 
     #[test]
@@ -1769,6 +2017,168 @@ mod tests {
         assert_eq!(density("Overlay editor"), 1.25);
         assert_eq!(density("Resource bars"), 1.25);
         assert_eq!(output.pixels_per_point, 1.25);
+    }
+
+    #[test]
+    fn overlapping_nested_blocks_pick_the_front_layer_after_reordering() {
+        for zoom in [80, 180] {
+            let (mut app, _, _dir) = super::super::review_layout_tests::archived_app();
+            app.open_overlay_editor();
+            app.prefs.scale_percent = [zoom, zoom];
+            let mut root = Node::new("canvas", "canvas", serde_json::json!({"height":160.}));
+            let mut nested = Node::new("nested", "canvas", serde_json::json!({"height":100.}));
+            nested.placement = Some(doc::Placement {
+                position: [0., 0.],
+                size: [200., 100.],
+                content_size: Some([200., 100.]),
+            });
+            for (id, plugin, position, size) in [
+                ("farm", "farm", [10., 10.], [80., 20.]),
+                ("roshan", "roshan", [5., 5.], [124., 22.]),
+            ] {
+                let mut node = Node::new(id, plugin, serde_json::json!({}));
+                node.placement = Some(doc::Placement {
+                    position,
+                    size,
+                    content_size: Some(size),
+                });
+                nested.children.push(node);
+            }
+            root.children.push(nested);
+            app.overlay_editor.draft.as_mut().unwrap().profiles[0].windows[0]
+                .scenes
+                .insert("match".into(), vec![root]);
+            let ctx = context(Language::English);
+            for expected in ["roshan", "farm"] {
+                app.overlay_editor.popup = false;
+                for _ in 0..4 {
+                    editor_frame(&ctx, &mut app, vec![]);
+                }
+                let output = editor_frame(&ctx, &mut app, vec![]);
+                let index = |label: &str| {
+                    output.shapes.iter().position(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == label)).unwrap()
+                };
+                assert_eq!(
+                    index("GPM 228") < index(crate::phosphor::glyph("skull")),
+                    expected == "roshan"
+                );
+                let at = app.overlay_editor.rects["farm"].center();
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                editor_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+                editor_frame(&ctx, &mut app, vec![button(true)]);
+                editor_frame(&ctx, &mut app, vec![button(false)]);
+                assert_eq!(
+                    app.overlay_editor.selected.as_deref(),
+                    Some(expected),
+                    "zoom={zoom}"
+                );
+                assert!(app.overlay_editor.popup);
+                if expected == "roshan" {
+                    let mut selected = Some("roshan".into());
+                    let nodes = app.overlay_editor.draft.as_mut().unwrap().profiles[0].windows[0]
+                        .scenes
+                        .get_mut("match")
+                        .unwrap();
+                    apply_operation(nodes, &mut selected, Operation::Order(isize::MIN));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn corner_drag_scales_text_and_icons_and_escape_restores_the_document() {
+        for cancel in [false, true] {
+            let (mut app, _, _dir) = super::super::review_layout_tests::archived_app();
+            app.open_overlay_editor();
+            app.prefs.scale_percent = [100, 100];
+            let mut canvas = Node::new("canvas", "canvas", serde_json::json!({"height":160.}));
+            let mut roshan = Node::new("roshan", "roshan", serde_json::json!({}));
+            roshan.placement = Some(doc::Placement {
+                position: [10., 10.],
+                size: [180., 32.],
+                content_size: Some([180., 32.]),
+            });
+            canvas.children.push(roshan);
+            app.overlay_editor.draft.as_mut().unwrap().profiles[0].windows[0]
+                .scenes
+                .insert("match".into(), vec![canvas]);
+            app.overlay_editor.selected = Some("roshan".into());
+            let ctx = context(Language::English);
+            for _ in 0..4 {
+                editor_frame(&ctx, &mut app, vec![]);
+            }
+            let saved = app.overlay_editor.draft.clone().unwrap();
+            let before = app.overlay_editor.rects["roshan"];
+            let source = before.right_bottom();
+            let target = before.min + before.size() * 0.5;
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            editor_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(source)]);
+            editor_frame(&ctx, &mut app, vec![button(source, true)]);
+            editor_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(target)]);
+            assert!(app.overlay_editor.free_resize.is_some());
+            if cancel {
+                editor_frame(
+                    &ctx,
+                    &mut app,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                );
+                editor_frame(&ctx, &mut app, vec![button(target, false)]);
+                assert_eq!(app.overlay_editor.draft.as_ref().unwrap(), &saved);
+            } else {
+                editor_frame(&ctx, &mut app, vec![button(target, false)]);
+                for _ in 0..3 {
+                    editor_frame(&ctx, &mut app, vec![]);
+                }
+                let after = app.overlay_editor.rects["roshan"];
+                assert!(
+                    (after.width() / before.width() - 0.5).abs() < 0.02,
+                    "{before:?} -> {after:?}"
+                );
+                assert!((after.height() / before.height() - 0.5).abs() < 0.02);
+                let output = editor_frame(&ctx, &mut app, vec![]);
+                let skull = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t)
+                            if t.galley.job.text == crate::phosphor::glyph("skull") =>
+                        {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(
+                    after.expand(1.).contains_rect(skull),
+                    "{after:?}, {skull:?}"
+                );
+                assert!(skull.height() <= 16., "Icon did not scale: {skull:?}");
+                // Picking the scaled block must use its visible coordinates.
+                let at = after.center();
+                editor_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+                editor_frame(&ctx, &mut app, vec![button(at, true)]);
+                editor_frame(&ctx, &mut app, vec![button(at, false)]);
+                assert_eq!(app.overlay_editor.selected.as_deref(), Some("roshan"));
+                assert!(app.overlay_editor.popup);
+                assert_eq!(app.overlay_editor.undo.last(), Some(&saved));
+            }
+        }
     }
 
     #[test]
@@ -2172,6 +2582,7 @@ mod tests {
                     let (mut app, _commands, _dir) =
                         super::super::review_layout_tests::archived_app();
                     app.snapshot = Some(std::sync::Arc::new(sample_snapshot()));
+                    app.prefs.shop_expanded = true;
                     app.prefs.compact = compact;
                     let legacy = context(language);
                     let composed = context(language);
@@ -2294,6 +2705,7 @@ mod tests {
         let mut second = workspace.profiles[0].clone();
         second.id = "second".into();
         second.name = "Second".into();
+        second.windows[0].scenes.get_mut("match").unwrap()[1].settings["expanded"] = true.into();
         second.windows.push(doc::Window {
             id: "future".into(),
             name: "Future".into(),
@@ -2361,6 +2773,7 @@ mod tests {
         let (mut app, commands, dir) = super::super::review_layout_tests::archived_app();
         let mut second = app.prefs.layouts.profiles[0].clone();
         second.id = "second".into();
+        second.windows[0].scenes.get_mut("match").unwrap()[1].settings["expanded"] = true.into();
         second.windows[0].scenes.get_mut("match").unwrap()[0].settings["compact_numbers"] =
             true.into();
         app.prefs.layouts.profiles.push(second);

@@ -24,6 +24,26 @@ try {
     if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
     $executable = Join-Path $directory 'dk2b.exe'
     if (!(Test-Path $executable)) { throw "Missing installed executable: $executable" }
+    $layer = Join-Path $directory "dk2b_vulkan_layer-$Version.dll"
+    if (!(Test-Path -LiteralPath $layer)) { throw "Missing versioned Vulkan layer: $layer" }
+    # Simulate both an old installation loaded by Dota and reinstalling a
+    # release whose versioned DLL is already in use. Neither may be overwritten.
+    $legacyLayer = Join-Path $directory 'dk2b_vulkan_layer.dll'
+    Copy-Item -LiteralPath $layer -Destination $legacyLayer
+    $layerHash = (Get-FileHash -LiteralPath $layer -Algorithm SHA256).Hash
+    $layerLock = $null
+    $legacyLock = $null
+    try {
+        $layerLock = [System.IO.File]::Open($layer, 'Open', 'Read', 'Read')
+        $legacyLock = [System.IO.File]::Open($legacyLayer, 'Open', 'Read', 'Read')
+        $upgrade = Start-Process -FilePath $installerPath -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+        if ($upgrade.ExitCode -ne 0) { throw "Upgrade with locked Vulkan DLLs failed: $($upgrade.ExitCode)" }
+        if ((Get-FileHash -LiteralPath $layer -Algorithm SHA256).Hash -ne $layerHash) { throw 'Upgrade changed an immutable Vulkan DLL' }
+    } finally {
+        if ($legacyLock) { $legacyLock.Dispose() }
+        if ($layerLock) { $layerLock.Dispose() }
+        if (Test-Path -LiteralPath $legacyLayer) { Remove-Item -LiteralPath $legacyLayer }
+    }
     if (!(Test-Path $shortcut)) { throw "Missing Start menu entry: $shortcut" }
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     if ($link.TargetPath -ne $executable -or $link.WorkingDirectory -ne $directory) { throw 'Start menu entry has the wrong target or working directory' }

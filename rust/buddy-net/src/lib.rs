@@ -90,6 +90,7 @@ pub struct IncomingRequest {
 
 #[derive(Clone)]
 pub struct Transport {
+    alpn: &'static [u8],
     endpoint: Endpoint,
     sessions: Arc<Sessions>,
     _lifetime: Arc<DropGuard>,
@@ -105,25 +106,41 @@ struct Sessions {
 
 impl Transport {
     pub async fn open(dir: &Path) -> Result<(Self, mpsc::Receiver<IncomingRequest>)> {
+        Self::open_protocol(dir, ALPN, "dk2b-party").await
+    }
+
+    pub async fn open_protocol(
+        dir: &Path,
+        alpn: &'static [u8],
+        service: &'static str,
+    ) -> Result<(Self, mpsc::Receiver<IncomingRequest>)> {
         let endpoint = Endpoint::builder(presets::N0)
             .secret_key(identity(dir)?)
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(vec![alpn.to_vec()])
             .bind()
             .await
             .context("Could not open party endpoint")?;
         // DNS lookup and public relays remain available when multicast is
         // disabled by the host/network. No startup wait for a public relay.
         match MdnsAddressLookup::builder()
-            .service_name("dk2b-party")
+            .service_name(service)
             .build(endpoint.id())
         {
             Ok(mdns) => endpoint.address_lookup()?.add(mdns),
             Err(e) => eprintln!("Party LAN discovery unavailable: {e}"),
         }
-        Ok(Self::serve(endpoint))
+        Ok(Self::serve_protocol(endpoint, alpn))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn serve(endpoint: Endpoint) -> (Self, mpsc::Receiver<IncomingRequest>) {
+        Self::serve_protocol(endpoint, ALPN)
+    }
+
+    fn serve_protocol(
+        endpoint: Endpoint,
+        alpn: &'static [u8],
+    ) -> (Self, mpsc::Receiver<IncomingRequest>) {
         let (send, recv) = mpsc::channel(32);
         let cancel = CancellationToken::new();
         let sessions = Arc::new(Sessions {
@@ -136,6 +153,7 @@ impl Transport {
         tokio::spawn(accept_connections(endpoint.clone(), sessions.clone()));
         (
             Self {
+                alpn,
                 endpoint,
                 sessions,
                 _lifetime: Arc::new(cancel.drop_guard()),
@@ -207,7 +225,7 @@ impl Transport {
         if let Some(conn) = self.sessions.cached(peer).await {
             return Ok(conn);
         }
-        let conn = self.endpoint.connect(peer, ALPN).await?;
+        let conn = self.endpoint.connect(peer, self.alpn).await?;
         self.sessions.register(conn.clone(), None).await;
         Ok(conn)
     }
@@ -328,7 +346,8 @@ impl Sessions {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod loopback;
 #[cfg(test)]
-pub(crate) mod loopback;
-#[cfg(test)]
-mod tests;
+#[path = "tests.rs"]
+mod party_transport_tests;

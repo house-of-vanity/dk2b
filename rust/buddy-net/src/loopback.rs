@@ -13,7 +13,7 @@ pub(super) async fn bind(key: SecretKey) -> Result<Endpoint> {
 
 /// Use real QUIC and replace only discovery: each fixture has an isolated
 /// route directory. A restarted identity advertises its new ephemeral port.
-pub(crate) async fn open(
+pub async fn open(
     key: SecretKey,
     routes: MemoryLookup,
 ) -> Result<(Transport, mpsc::Receiver<IncomingRequest>)> {

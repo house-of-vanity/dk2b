@@ -227,6 +227,15 @@ pub fn ensure_daemon(dir: &Path, config: &Config) -> Result<()> {
     }
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command.arg("--daemon").arg("--data-dir").arg(dir);
+    // Opening another game only needs the shared profile, contacts and AI.
+    if std::env::args()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|p| p[0] == "--game" && p[1] != "dota2")
+    {
+        command.arg("--defer-dota");
+    }
     command.stdin(std::process::Stdio::null());
     let log = std::fs::OpenOptions::new()
         .create(true)

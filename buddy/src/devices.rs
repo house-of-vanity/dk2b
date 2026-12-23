@@ -1,0 +1,459 @@
+//! Personal devices use a private allowlist and an endpoint distinct from
+//! public party contacts. No service starts before pairing or opening the panel.
+mod archives;
+use anyhow::{Result, ensure};
+use buddy_net::{Transport, canonical_id};
+use eframe::egui::*;
+use std::{collections::BTreeSet, fs, path::PathBuf, sync::mpsc, time::Duration};
+use tokio::sync::mpsc as channel;
+
+#[derive(Clone)]
+pub struct Library {
+    pub protocol: &'static [u8],
+    pub originals: PathBuf,
+    pub cache: PathBuf,
+    pub accept: fn(&str) -> bool,
+    pub validate: fn(&mut fs::File) -> Result<()>,
+}
+
+#[derive(Default, Clone)]
+struct Status {
+    id: String,
+    peers: BTreeSet<String>,
+    reachable: BTreeSet<String>,
+    last_sync: Option<std::time::Instant>,
+    message: String,
+}
+enum Action {
+    Open,
+    Add(String),
+    Remove(String),
+    Sync,
+}
+
+pub struct Devices {
+    started: bool,
+    input: String,
+    status: Status,
+    send: channel::UnboundedSender<Action>,
+    receive: mpsc::Receiver<Status>,
+}
+
+impl Devices {
+    #[cfg(test)]
+    pub fn fixture() -> Self {
+        let (send, _) = channel::unbounded_channel();
+        let (_, receive) = mpsc::channel();
+        Self {
+            started: false,
+            input: String::new(),
+            status: Status {
+                id: "a".repeat(64),
+                peers: ["b".repeat(64), "c".repeat(64)].into_iter().collect(),
+                ..Default::default()
+            },
+            send,
+            receive,
+        }
+    }
+
+    pub fn new(library: fn() -> Result<Library>) -> Self {
+        let (send, commands) = channel::unbounded_channel();
+        let (events, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .map_err(anyhow::Error::from)
+                .and_then(|rt| rt.block_on(service(library, commands, &events)));
+            if let Err(e) = result {
+                let _ = events.send(Status {
+                    message: e.to_string(),
+                    ..Default::default()
+                });
+            }
+        });
+        Self {
+            started: false,
+            input: String::new(),
+            status: Status::default(),
+            send,
+            receive,
+        }
+    }
+
+    fn action(&mut self, action: Action) {
+        self.status.message = if self.send.send(action).is_ok() {
+            "Connecting…".into()
+        } else {
+            "Service unavailable".into()
+        };
+    }
+
+    pub fn poll(&mut self) {
+        while let Ok(status) = self.receive.try_recv() {
+            self.status = status;
+        }
+    }
+
+    pub fn open(&mut self) {
+        if !self.started && self.status.id.is_empty() {
+            self.started = true;
+            self.action(Action::Open);
+        }
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        let total = self.status.peers.len();
+        let fresh = self
+            .status
+            .last_sync
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(130));
+        (
+            if fresh {
+                self.status.reachable.len()
+            } else {
+                0
+            },
+            total,
+        )
+    }
+
+    pub fn badge(&self, ui: &mut Ui, expanded: bool, ru: bool) -> Response {
+        let (online, total) = self.counts();
+        let color = Color32::from_rgb(235, 193, 118);
+        let title = if ru {
+            "Мои устройства"
+        } else {
+            "My devices"
+        };
+        let width = if expanded {
+            ui.available_width()
+        } else if ru {
+            169.
+        } else {
+            143.
+        };
+        let (rect, reply) = ui.allocate_exact_size(
+            vec2(width, if expanded { 31. } else { 24. }),
+            Sense::click(),
+        );
+        let p = ui.painter();
+        if expanded || reply.hovered() {
+            p.rect_filled(
+                rect,
+                5.,
+                color.gamma_multiply(if reply.hovered() { 0.16 } else { 0.06 }),
+            );
+        }
+        let center = rect.left_center() + vec2(12., -1.);
+        p.rect_stroke(
+            Rect::from_center_size(center, vec2(14., 10.)),
+            2.,
+            Stroke::new(1.4_f32, color),
+            StrokeKind::Inside,
+        );
+        p.hline(
+            center.x - 4. ..=center.x + 4.,
+            center.y + 7.,
+            Stroke::new(1.3_f32, color),
+        );
+        p.text(
+            rect.left_center() + vec2(25., 0.),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(13.),
+            color,
+        );
+        let summary = if expanded {
+            if ru {
+                format!("{online} в сети  ·  {total} всего")
+            } else {
+                format!("{online} online  ·  {total} paired")
+            }
+        } else {
+            format!("{online}/{total}")
+        };
+        let stats = p.text(
+            rect.right_center() - vec2(6., 0.),
+            Align2::RIGHT_CENTER,
+            &summary,
+            FontId::proportional(if expanded { 12. } else { 13. }),
+            if online > 0 {
+                Color32::from_rgb(115, 222, 178)
+            } else {
+                Color32::from_gray(181)
+            },
+        );
+        if expanded {
+            p.circle_filled(
+                stats.left_center() - vec2(7., 0.),
+                3.,
+                if online > 0 {
+                    Color32::from_rgb(115, 222, 178)
+                } else {
+                    Color32::GRAY
+                },
+            );
+        }
+        reply.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Button, true, format!("{title} {summary}"))
+        });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                Id::new(if expanded {
+                    "device-summary"
+                } else {
+                    "devices-rect"
+                }),
+                rect,
+            )
+        });
+        reply.on_hover_text(if ru {
+            "Другие устройства в сети / привязано. По последней синхронизации."
+        } else {
+            "Other devices online / paired, based on the last sync."
+        })
+    }
+
+    pub fn panel(&mut self, ui: &mut Ui, ru: bool) -> bool {
+        let tr = |en, rus| if ru { rus } else { en };
+        let (online, total) = self.counts();
+        let mut added = false;
+        let mint = Color32::from_rgb(113, 222, 181);
+        ui.horizontal(|ui| {
+            ui.strong(tr("My devices", "Мои устройства"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(total > 0, Button::new(tr("Sync", "Обновить")))
+                    .clicked()
+                {
+                    self.action(Action::Sync);
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            for (count, label, tint) in [
+                (online, tr("online", "в сети"), mint),
+                (
+                    total,
+                    tr("paired", "привязано"),
+                    Color32::from_rgb(235, 193, 118),
+                ),
+            ] {
+                ui.label(
+                    RichText::new(count.to_string())
+                        .size(21.)
+                        .strong()
+                        .color(tint),
+                );
+                ui.weak(label);
+                ui.add_space(5.);
+            }
+        })
+        .response
+        .on_hover_text(tr(
+            "Other computers at last sync",
+            "Другие компьютеры при последнем обмене",
+        ));
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(tr("This PC", "Этот ПК"));
+            ui.add_sized(
+                [68., 22.],
+                Label::new(
+                    RichText::new(self.status.id.get(..8).unwrap_or("…"))
+                        .monospace()
+                        .small(),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&self.status.id);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !self.status.id.is_empty(),
+                        Button::new(tr("Copy ID", "Копировать ID")),
+                    )
+                    .clicked()
+                {
+                    ui.ctx().copy_text(self.status.id.clone());
+                    crate::platform::toast(
+                        ui.ctx(),
+                        tr("Device ID copied", "ID устройства скопирован"),
+                        false,
+                    );
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                TextEdit::singleline(&mut self.input)
+                    .hint_text(tr("Other device ID", "ID устройства"))
+                    .desired_width((ui.available_width() - 94.).max(40.))
+                    .char_limit(128),
+            );
+            let valid = total < 16
+                && !self.status.id.is_empty()
+                && canonical_id(&self.input)
+                    .is_ok_and(|id| id != self.status.id && !self.status.peers.contains(&id));
+            if ui
+                .add_enabled(valid, Button::new(tr("Pair", "Привязать")))
+                .on_hover_text(tr(
+                    "Pair only your own devices. Shares completed runs and player names.",
+                    "Только свои устройства. Будут доступны записи забегов с именами игроков.",
+                ))
+                .clicked()
+                || (valid && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+            {
+                let input = std::mem::take(&mut self.input);
+                self.action(Action::Add(input));
+                added = true;
+            }
+        });
+        ui.small(tr(
+            "Exchange IDs on both of your computers.",
+            "Введи ID на обоих своих устройствах.",
+        ));
+        if total > 0 {
+            ScrollArea::vertical()
+                .id_salt("own-peer-list")
+                .max_height(90.)
+                .show(ui, |ui| {
+                    for peer in self.status.peers.clone() {
+                        let available = online > 0 && self.status.reachable.contains(&peer);
+                        ui.horizontal(|ui| {
+                            ui.colored_label(if available { mint } else { Color32::GRAY }, "●");
+                            ui.monospace(format!("{}…{}", &peer[..8], &peer[peer.len() - 4..]))
+                                .on_hover_text(&peer);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .small_button(tr("Unpair", "Отвязать"))
+                                    .on_hover_text(tr(
+                                        "Downloaded copies stay here",
+                                        "Скачанные записи сохранятся",
+                                    ))
+                                    .clicked()
+                                {
+                                    self.action(Action::Remove(peer));
+                                }
+                            });
+                        });
+                    }
+                });
+        }
+        let note = if !self.input.is_empty() && canonical_id(&self.input).is_err() {
+            tr("Enter the full ID", "Введи полный ID")
+        } else if self.status.message == "Ready" {
+            ""
+        } else {
+            &self.status.message
+        };
+        ui.add_sized(
+            [ui.available_width(), 17.],
+            Label::new(RichText::new(note).small().color(mint)).truncate(),
+        )
+        .on_hover_text(note);
+        added
+    }
+}
+
+async fn service(
+    library: fn() -> Result<Library>,
+    mut commands: channel::UnboundedReceiver<Action>,
+    events: &mpsc::Sender<Status>,
+) -> Result<()> {
+    let dir = directories::ProjectDirs::from("io", "Buddy", "Buddy")
+        .ok_or_else(|| anyhow::anyhow!("No local data directory"))?
+        .data_local_dir()
+        .join("devices-v1");
+    let lib = library()?;
+    let file = dir.join(format!(
+        "trusted-{}.json",
+        blake3::hash(lib.protocol).to_hex()
+    ));
+    let mut status = Status::default();
+    if file.exists() {
+        let saved: BTreeSet<String> = serde_json::from_slice(&fs::read(&file)?)?;
+        for id in saved {
+            status.peers.insert(canonical_id(&id)?);
+        }
+    }
+    if status.peers.is_empty() && commands.recv().await.is_none() {
+        return Ok(());
+    }
+    fs::create_dir_all(&dir)?;
+    let (net, mut incoming) = Transport::open_protocol(&dir, lib.protocol, "buddy-runs").await?;
+    status.id = net.local_id();
+    status.message = "Ready".into();
+    let _ = events.send(status.clone());
+    let mut interval = tokio::time::interval(Duration::from_secs(60));
+    let mut sync = tokio::task::JoinSet::<(String, Result<usize>)>::new();
+    let mut completed = 0;
+    let mut failed = 0;
+    loop {
+        tokio::select! {
+            command = commands.recv() => {
+                let Some(command) = command else {break};
+                let mut peers = status.peers.clone();
+                match command {
+                    Action::Add(id) => {
+                        let id = canonical_id(&id)?;
+                        ensure!(id != status.id, "Cannot pair this device with itself");
+                        peers.insert(id);
+                    }
+                    Action::Remove(id) => { peers.remove(&id); }
+                    Action::Sync => interval.reset_immediately(),
+                    Action::Open => {}
+                }
+                if peers != status.peers {
+                    ensure!(peers.len() <= 16, "Device limit reached");
+                    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+                    serde_json::to_writer(&mut tmp, &peers)?;
+                    tmp.as_file().sync_all()?;
+                    tmp.persist(&file)?;
+                    status.peers = peers;
+                    status.reachable.retain(|p|status.peers.contains(p));
+                    sync.abort_all();
+                    sync.detach_all();
+                    interval.reset_immediately();
+                    status.message = "Devices updated".into();
+                }
+            }
+            Some(request) = incoming.recv() => {
+                if !status.peers.contains(&request.peer) {continue}
+                let lib = lib.clone();
+                let bytes = tokio::task::spawn_blocking(move || archives::reply(&lib,&request.bytes)).await?;
+                if let Ok(bytes) = bytes { let _ = request.reply.send(bytes); }
+                continue;
+            }
+            _ = interval.tick(), if sync.is_empty() => {
+                if status.peers.is_empty() {continue}
+                completed = 0;
+                failed = 0;
+                status.message = "Syncing…".into();
+                for peer in &status.peers {
+                    let (lib,peer,net) = (lib.clone(),peer.clone(),net.clone());
+                    sync.spawn(async move {let result=archives::pull(&net,&peer,&lib).await; (peer,result)});
+                }
+            }
+            Some(result) = sync.join_next(), if !sync.is_empty() => {
+                match result {
+                    Ok((peer,Ok(count))) => {status.reachable.insert(peer); completed += count;},
+                    Ok((peer,Err(_))) => {status.reachable.remove(&peer);failed+=1;},
+                    _ => failed += 1,
+                }
+                if sync.is_empty(){status.last_sync=Some(std::time::Instant::now());}
+                status.message = format!("{completed} new · {failed} unavailable");
+            }
+        }
+        let _ = events.send(status.clone());
+    }
+    net.close().await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

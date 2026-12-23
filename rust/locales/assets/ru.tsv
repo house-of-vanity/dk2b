@@ -4621,3 +4621,46 @@ Main view	Основной экран
 Actual size	Реальный размер
 Drag preview to add	Перетащите для добавления
 AI block temporarily paused. Refresh to retry.	ИИ-блок временно приостановлен. Обновите для повторной попытки.
+No TP scroll	Нет свитка ТП
+Item effect	Эффект предмета
+Item enhancement	Улучшение предмета
+stat.item_spellslinger/mana_pct	Возврат потраченной маны
+stat.item_spellslinger/duration	Время восстановления маны
+20% of the mana used to cast abilities is recovered over 8 seconds.	Возвращает 20% маны, потраченной на способности, в течение 8 секунд.
+Last known items	Последние предметы
+Upper pit	Верхняя яма
+Lower pit	Нижняя яма
+Moving to upper pit	Идёт к верхней яме
+Moving to lower pit	Идёт к нижней яме
+Roshan defeated	Рошан убит
+Location unknown	Положение неизвестно
+Live example	Пример игры
+Updating recommendations	Обновление рекомендаций
+Roshan	Рошан
+No data	Нет данных
+Compact display	Компактный вид
+Layers	Слои
+Bring to front	На передний план
+Send to back	На задний план
+Alt-click to select a block underneath.	Alt + клик — выбрать блок под другим элементом.
+To upper pit	К верхней яме
+To lower pit	К нижней яме
+Expected Roshan pit	Расчётная яма Рошана
+Roshan alive	Рошан жив
+Roshan phase	Состояние Рошана
+Roshan phase countdown	Таймер Рошана
+Roshan data source	Источник данных Рошана
+Pit rules	Правила ям
+May have respawned	Возможно, уже жив
+Expected pit from the game clock. Roshan may be dead or moving.	Расчётная яма по игровому времени. Рошан может быть мёртв или находиться в пути.
+observation	Наблюдение
+game_state	Данные игры
+schedule	Расчёт по времени игры
+respawn_possible	Возможно, уже жив
+respawning	Возрождается
+Game clock estimate	Расчёт по времени игры
+Appearance	Внешний вид
+Wide	Широкий
+Square	Квадратный
+Icon	Иконка
+Next pit change	До смены ямы

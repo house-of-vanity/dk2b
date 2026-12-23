@@ -23,8 +23,8 @@ struct NativeTray {
 fn labels(language: Language) -> [String; 4] {
     [
         language.text("Open DK2B").into(),
-        format!("{}\tAlt+D", language.text("Overlay")),
-        format!("{}\tAlt+I", language.text("Overlay controls")),
+        language.text("Overlay").into(),
+        language.text("Overlay controls").into(),
         language.text("Exit DK2B").into(),
     ]
 }
