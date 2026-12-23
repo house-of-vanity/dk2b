@@ -52,6 +52,13 @@ beastmaster_summon_raptor cast 50
 beastmaster_summon_razorback cast 60
 beastmaster_summon_thunderhide cast 100
 beastmaster_wild_axes cast 65
+bex_cosmic_horrors cast 90,110,130,150
+bex_eldritch_grasp cast 80,90,100,110
+bex_engorge cast 100
+bex_howling_mass cast 200,275,350
+bex_madness passive 0
+bex_shriek cast 100,110,120,130
+bex_tendril cast 250
 bloodseeker_blood_bath cast 90,100,110,120
 bloodseeker_bloodrage cast 0
 bloodseeker_rupture cast 125,175,225

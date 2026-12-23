@@ -8,6 +8,9 @@ pub struct Entity {
     pub name: String,
 }
 pub fn hero_title(id: &str) -> String {
+    if id == "bex" {
+        return "Bex & Bogg".into();
+    }
     id.split('_')
         .filter_map(|word| {
             let mut chars = word.chars();
@@ -28,6 +31,7 @@ pub struct Mention {
     pub entity: Entity,
 }
 const COMMON: &[(&str, &str, &str)] = &[
+    ("heroes", "bex", "bex & bogg|bex|bogg|бекс|богг"),
     (
         "items",
         "desolator",

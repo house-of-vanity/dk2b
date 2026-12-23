@@ -150,7 +150,10 @@ pub fn observe(raw: &mut Value) {
                 continue;
             }
             let slot = player_slot(stats, Some(expected_team));
-            if let (Some(hero), Some(slot)) = (crate::observed_enemies::player_hero(&raw["hero"][team][&player]), slot) {
+            if let (Some(hero), Some(slot)) = (
+                crate::observed_enemies::player_hero(&raw["hero"][team][&player]),
+                slot,
+            ) {
                 add_observed(&mut slots, slot, hero);
             }
         }
@@ -278,6 +281,18 @@ pub fn enrich_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bex_and_bogg_are_pickable_offline_and_recognized_from_gsi() {
+        let mut raw = json!({});
+        assign(&mut raw, 6, Some("bex")).unwrap();
+        assert_eq!(raw["dk2b_draft"]["6"]["hero"], "bex");
+        assert_eq!(
+            crate::observed_enemies::player_hero(&json!({"id":150})),
+            Some("bex")
+        );
+        assert_eq!(crate::entities::hero_title("bex"), "Bex & Bogg");
+    }
+
     fn participant(id: &str) -> Value {
         json!({"player":{"steamid":id,"team_name":"dire","player_slot":128},
             "map":{"matchid":"787","clock_time":0,"game_state":"DOTA_GAMERULES_STATE_HERO_SELECTION"}})
@@ -392,8 +407,15 @@ mod persistence_tests {
         raw["map"]["clock_time"] = json!(1);
         store.append(&raw, 2)?;
         let old = store.detail_at(id, Some(1.))?;
-        assert!(crate::ai_tools::compact(&store.detail_at(id, Some(0.))?.latest)["player_slot_roster"]["5"].is_null());
-        assert_eq!(crate::ai_tools::compact(&old.latest)["player_slot_roster"]["5"]["hero"], "lion");
+        assert!(
+            crate::ai_tools::compact(&store.detail_at(id, Some(0.))?.latest)["player_slot_roster"]
+                ["5"]
+                .is_null()
+        );
+        assert_eq!(
+            crate::ai_tools::compact(&old.latest)["player_slot_roster"]["5"]["hero"],
+            "lion"
+        );
         assert_eq!(old.latest["dk2b_draft"]["5"]["hero"], "lion");
         assign(&mut raw, 5, Some("lina"))?;
         raw["map"]["clock_time"] = json!(2);

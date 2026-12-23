@@ -1,4 +1,4 @@
-# Hero name, base attack capability and Valve hero ID; OpenDota dotaconstants/build/heroes.json (November 2026).
+# Valve datafeed/herodata: hero, attack capability, hero ID.
 abaddon Melee 102
 abyssal_underlord Melee 108
 alchemist Melee 73
@@ -9,6 +9,7 @@ axe Melee 2
 bane Ranged 3
 batrider Ranged 65
 beastmaster Melee 38
+bex Ranged 150
 bloodseeker Melee 4
 bounty_hunter Melee 62
 brewmaster Melee 78
