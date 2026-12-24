@@ -84,12 +84,17 @@ explains optional RC destinations, allowed epochs, and limits.
 ## Outputs and installation
 
 Each GitHub Release contains a Windows installer (`dk2b-setup-VERSION-x86_64.exe`),
-a standalone EXE, portable ZIP, Arch `.pkg.tar.zst`, and SHA256SUMS.
-On Windows these ship the combined `buddy.exe` host. The installer offers the
-Dota 2 and Ravenswatch plugins as components (both by default) and writes the
-selection to `plugins.txt`; the portable build without that file loads both.
+a standalone EXE, portable ZIP, macOS Apple Silicon DMG (`buddy-VERSION-macos-arm64.dmg`),
+Arch `.pkg.tar.zst`, and SHA256SUMS.
+On Windows and macOS these ship the combined `buddy` host with both Dota 2 and
+Ravenswatch plugins. The Windows installer offers both plugins as components
+(enabled by default) and writes the selection to `plugins.txt`; the portable
+build and the macOS `.app` bundle without `plugins.txt` load both.
+The macOS DMG contains `Buddy.app` and an `Applications` symlink for drag-and-drop
+installation, and is also uploaded directly to the OpenArtifact `binaries` raw
+repository (`dk2b/TAG/macos-arm64/`).
 CI checks out `house-of-vanity/mod-ravenswatch-buddy` (`main`) next to this repository.
-The ZIP and installer include README and all embedded fonts' license notices.
+The ZIP, DMG and installer include README and all embedded fonts' license notices.
 There is no root application license yet; WinGet says `License not specified`.
 
 The Windows installer stores its Vulkan layer as

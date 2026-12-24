@@ -179,8 +179,63 @@ jobs:
           path: dist/*.pkg.tar.zst
           if-no-files-found: error
 
+  macos:
+    needs: prepare
+    runs-on: macos-15
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: doka2-buddy
+    env:
+      BINARIES_REPOSITORY_URL: ${{ vars.BINARIES_REPOSITORY_URL || 'https://repo.hexor.cy/repos/raw/binaries' }}
+      BINARIES_OIDC_POLICY: ${{ vars.BINARIES_OIDC_POLICY || 'github-dk2b-binaries-publish' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: doka2-buddy
+      - uses: actions/checkout@v4
+        with:
+          repository: house-of-vanity/mod-ravenswatch-buddy
+          ref: main
+          path: mod-ravenswatch-buddy
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            doka2-buddy
+            doka2-buddy/buddy
+      - name: Set embedded release version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 scripts/release.py prepare "$RELEASE_TAG"
+      - name: Build macOS arm64 Buddy host
+        run: cargo build --release --locked --manifest-path buddy/Cargo.toml --target aarch64-apple-darwin
+      - name: Package drag-to-Applications DMG
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python3 packaging/macos/package-dmg.py package \
+            --binary buddy/target/aarch64-apple-darwin/release/buddy \
+            --version "$RELEASE_VERSION" \
+            --output-dir dist \
+            --raven-dir ../mod-ravenswatch-buddy
+      - name: Publish DMG to OpenArtifact binaries repository
+        if: github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/dk2b'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 packaging/macos/package-dmg.py publish --tag "$RELEASE_TAG" --dist-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: doka2-buddy/dist/*.dmg
+          if-no-files-found: error
+
   release:
-    needs: [prepare, windows, arch]
+    needs: [prepare, windows, arch, macos]
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.publish.outputs.release_id }}
@@ -219,8 +274,8 @@ jobs:
             if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease --latest=false); fi
             gh release create "$RELEASE_TAG" --target "$RELEASE_SHA" --title "dk2b $RELEASE_TAG" --generate-notes --draft "${flags[@]}"
           fi
-          sha256sum ./*.exe ./*.zip ./*.pkg.tar.zst > SHA256SUMS
-          for file in ./*.exe ./*.zip ./*.pkg.tar.zst; do
+          sha256sum ./*.exe ./*.zip ./*.pkg.tar.zst ./*.dmg > SHA256SUMS
+          for file in ./*.exe ./*.zip ./*.pkg.tar.zst ./*.dmg; do
             if [[ ! -f "existing/$(basename "$file")" ]]; then missing+=("$file"); fi
           done
           if (( ${#missing[@]} )); then gh release upload "$RELEASE_TAG" "${missing[@]}"; fi
