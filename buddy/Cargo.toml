@@ -7,6 +7,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[build-dependencies]
+winresource = "0.1.34"
+
 [dependencies]
 global-hotkey = "0.7"
 buddy-widgets = { path = "../rust/buddy-widgets" }

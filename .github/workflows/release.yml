@@ -54,31 +54,58 @@ jobs:
     runs-on: windows-latest
     env:
       RUSTFLAGS: -C target-feature=+crt-static
+    defaults:
+      run:
+        working-directory: doka2-buddy
     steps:
+      # buddy/Cargo.toml links the Ravenswatch plugin from ../../mod-ravenswatch-buddy.
       - uses: actions/checkout@v4
+        with:
+          path: doka2-buddy
+      - uses: actions/checkout@v4
+        with:
+          repository: house-of-vanity/mod-ravenswatch-buddy
+          ref: main
+          path: mod-ravenswatch-buddy
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            doka2-buddy
+            doka2-buddy/buddy
       - name: Set embedded release version
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: python scripts/release.py prepare $env:RELEASE_TAG
       - name: Test desktop application before packaging
-        run: cargo test --locked -p dk2b -p dk2b-overlay-wire -p dk2b-vulkan-layer --target x86_64-pc-windows-msvc
+        run: |
+          cargo test --locked -p dk2b -p dk2b-overlay-wire -p dk2b-vulkan-layer --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'dk2b tests failed' }
+          cargo test --locked --manifest-path buddy/Cargo.toml --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Buddy host tests failed' }
       - name: Build Windows x64
-        run: cargo build --release --locked -p dk2b -p dk2b-vulkan-layer --target x86_64-pc-windows-msvc
+        run: |
+          cargo build --release --locked -p dk2b-vulkan-layer --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Vulkan layer build failed' }
+          cargo build --release --locked --manifest-path buddy/Cargo.toml --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Buddy host build failed' }
       - name: Package executable and portable archive
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Path dist,portable | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/dk2b.exe portable/dk2b.exe
+          $raven = '../mod-ravenswatch-buddy'
+          New-Item -ItemType Directory -Path dist,portable,portable/licenses | Out-Null
+          Copy-Item buddy/target/x86_64-pc-windows-msvc/release/buddy.exe portable/buddy.exe
           Copy-Item target/x86_64-pc-windows-msvc/release/dk2b_vulkan_layer.dll portable/dk2b_vulkan_layer.dll
           Copy-Item README.md portable/README.md
-          Copy-Item rust/app/assets/phosphor/LICENSE portable/phosphor-LICENSE
-          Copy-Item rust/app/assets/noto-sans-jp/OFL.txt portable/NotoSansJP-OFL.txt
-          Copy-Item portable/dk2b.exe "dist/dk2b-windows-x86_64-$env:RELEASE_VERSION.exe"
+          Copy-Item rust/app/assets/phosphor/LICENSE portable/licenses/phosphor-LICENSE
+          Copy-Item rust/app/assets/noto-sans-jp/OFL.txt portable/licenses/NotoSansJP-OFL.txt
+          Copy-Item "$raven/data/germania-one/OFL.txt" portable/licenses/GermaniaOne-OFL.txt
+          Get-ChildItem "$raven/packaging/licenses" -File -ErrorAction SilentlyContinue | Copy-Item -Destination portable/licenses
+          # Asset names are registered in the shared WinGet/OpenArtifact publisher.
+          Copy-Item portable/buddy.exe "dist/dk2b-windows-x86_64-$env:RELEASE_VERSION.exe"
           Compress-Archive -Path portable/* -DestinationPath "dist/dk2b-windows-x86_64-$env:RELEASE_VERSION.zip"
       - name: Build per-user Windows installer
         env:
@@ -92,9 +119,9 @@ jobs:
             if ($LASTEXITCODE) { throw 'Inno Setup installation failed' }
           }
           $numericVersion = ($env:RELEASE_VERSION -split '-')[0] + '.0'
-          & $compiler "/DAppVersion=$env:RELEASE_VERSION" "/DNumericVersion=$numericVersion" "/DBinaryDir=$PWD/portable" "/O$PWD/dist" packaging/windows/dk2b.iss
+          & $compiler "/DAppVersion=$env:RELEASE_VERSION" "/DNumericVersion=$numericVersion" "/DBinaryDir=$PWD/portable" "/O$PWD/dist" packaging/windows/buddy.iss
           if ($LASTEXITCODE) { throw 'Inno Setup compilation failed' }
-      - name: Verify Start menu registration, metadata and uninstall
+      - name: Verify components, Start menu registration, metadata and uninstall
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         shell: pwsh
@@ -102,7 +129,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
-          path: dist/*
+          path: doka2-buddy/dist/*
           if-no-files-found: error
 
   arch:

@@ -1,4 +1,5 @@
 /target/
+/buddy/target/
 /reports-data/
 __pycache__/
 *.pyc
