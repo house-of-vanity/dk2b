@@ -3,7 +3,7 @@ use crate::{chat_text::ChatText, icons::Icons, model::MatchSummary, phosphor::gl
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Ui};
 
 pub const HEIGHT: f32 = 40.0;
-const SECONDARY: Color32 = Color32::from_rgb(159, 178, 195);
+const SECONDARY: Color32 = Color32::from_rgb(184, 164, 146);
 const ACTIVE: Color32 = Color32::from_rgb(116, 229, 190);
 
 pub fn hero_name(hero: &str, catalog: &ChatText, language: Language) -> String {
@@ -85,9 +85,9 @@ pub fn show(
     let (row, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), HEIGHT), Sense::click());
     let fill = match (selected, response.hovered()) {
-        (true, _) => Color32::from_rgb(30, 61, 62),
-        (_, true) => Color32::from_rgb(35, 47, 61),
-        _ => Color32::from_rgb(32, 36, 44),
+        (true, _) => Color32::from_rgb(85, 39, 35),
+        (_, true) => Color32::from_rgb(61, 43, 36),
+        _ => Color32::from_rgb(39, 32, 32),
     };
     let p = ui.painter_at(row);
     p.rect_filled(row, 5.0, fill);
@@ -95,7 +95,7 @@ pub fn show(
         p.rect_filled(
             Rect::from_min_size(row.min, egui::vec2(3.0, row.height())),
             2.0,
-            ACTIVE,
+            Color32::from_rgb(233, 190, 129),
         );
     }
     let left = row.left() + 9.0;
@@ -110,7 +110,7 @@ pub fn show(
             Color32::WHITE,
         );
     } else {
-        p.rect_filled(art, 3.0, Color32::from_rgb(38, 51, 62));
+        p.rect_filled(art, 3.0, Color32::from_rgb(59, 45, 37));
         p.text(
             art.center(),
             Align2::CENTER_CENTER,

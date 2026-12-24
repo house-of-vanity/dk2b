@@ -60,6 +60,7 @@ def copy_licenses(resources: Path, raven_dir: Path | None) -> None:
     shutil.copy2(ROOT / "README.md", resources / "README.md")
     shutil.copy2(ROOT / "rust/app/assets/phosphor/LICENSE", licenses / "phosphor-LICENSE")
     shutil.copy2(ROOT / "rust/app/assets/noto-sans-jp/OFL.txt", licenses / "NotoSansJP-OFL.txt")
+    shutil.copy2(ROOT / "rust/app/assets/cormorant-sc/OFL.txt", licenses / "CormorantSC-OFL.txt")
     if raven_dir and raven_dir.is_dir():
         germania = raven_dir / "data/germania-one/OFL.txt"
         if germania.is_file():
@@ -108,7 +109,7 @@ def verify_image(dmg: Path, version: str, has_ravenswatch: bool) -> None:
                 raise ValueError("Unexpected Buddy bundle metadata in DMG")
             resources = contents / "Resources"
             required = ["AppIcon.icns", "README.md", "licenses/phosphor-LICENSE",
-                        "licenses/NotoSansJP-OFL.txt"]
+                        "licenses/NotoSansJP-OFL.txt", "licenses/CormorantSC-OFL.txt"]
             if has_ravenswatch:
                 required.append("licenses/GermaniaOne-OFL.txt")
             for name in required:

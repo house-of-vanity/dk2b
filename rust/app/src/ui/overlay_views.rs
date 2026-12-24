@@ -520,7 +520,7 @@ pub(super) fn hero_tile(
     hovered: bool,
 ) {
     ui.painter()
-        .rect_filled(rect, 1., Color32::from_rgb(25, 32, 42));
+        .rect_filled(rect, 1., Color32::from_rgb(39, 32, 32));
     if let Some(texture) = hero.and_then(|id| icons.get(ui.ctx(), "heroes", id)) {
         let size = texture.size_vec2();
         let aspect = rect.aspect_ratio() / (size.x / size.y);

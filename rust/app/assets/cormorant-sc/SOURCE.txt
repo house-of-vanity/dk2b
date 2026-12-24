@@ -1,0 +1,4 @@
+Source: https://github.com/google/fonts/tree/main/ofl/cormorantsc
+Font: CormorantSC-SemiBold.ttf (unmodified, static weight 600)
+License: SIL Open Font License 1.1 (OFL.txt)
+SHA256: 648cd1c932871e4e8e1d147b593315409e8ea82282f88e9397e2cceae83d065b

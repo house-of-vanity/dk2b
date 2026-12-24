@@ -1,41 +1,136 @@
 use super::*;
 use crate::phosphor::glyph;
+use buddy_widgets::shell;
 use egui::{Align, Button, Frame, Layout, Stroke, Ui};
 
-const CANVAS: Color32 = Color32::from_rgb(23, 26, 32);
-pub(super) const SURFACE: Color32 = Color32::from_rgb(32, 36, 44);
-const EDGE: Color32 = Color32::from_rgb(55, 62, 70);
+// Dota's visual identity is separate from semantic status colors and from
+// the shared Buddy host. Use the same library/header geometry as Ravenswatch.
+const CANVAS: Color32 = Color32::from_rgb(20, 19, 20);
+const INK: Color32 = Color32::from_rgb(29, 24, 24);
+pub(super) const SURFACE: Color32 = Color32::from_rgb(39, 32, 32);
+const EDGE: Color32 = Color32::from_rgb(101, 75, 58);
+const GOLD: Color32 = Color32::from_rgb(233, 190, 129);
+const PAPER: Color32 = Color32::from_rgb(240, 223, 199);
+const CRIMSON: Color32 = Color32::from_rgb(92, 40, 35);
 const MINT: Color32 = Color32::from_rgb(143, 224, 188);
+pub(super) const TITLE_FAMILY: &str = "Dota Chronicle";
+
+pub(super) fn display(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(TITLE_FAMILY.into()))
+}
+
+pub(super) fn add_display_font(fonts: &mut egui::FontDefinitions) {
+    const NAME: &str = "cormorant_sc_semibold";
+    fonts.font_data.insert(
+        NAME.into(),
+        egui::FontData::from_static(include_bytes!(
+            "../../assets/cormorant-sc/CormorantSC-SemiBold.ttf"
+        ))
+        .into(),
+    );
+    let mut family = vec![NAME.into()];
+    family.extend(fonts.families[&egui::FontFamily::Proportional].clone());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(TITLE_FAMILY.into()), family);
+}
 
 pub(super) fn theme(style: &mut egui::Style) {
     style.spacing.item_spacing = egui::vec2(6., 3.);
     style.spacing.button_padding = egui::vec2(7., 3.);
     style.spacing.interact_size.y = 22.;
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, display(23.));
     style.visuals.panel_fill = CANVAS;
-    style.visuals.window_fill = SURFACE;
-    style.visuals.extreme_bg_color = Color32::from_rgb(18, 21, 26);
-    style.visuals.selection.bg_fill = Color32::from_rgb(43, 80, 68);
-    style.visuals.selection.stroke = Stroke::new(1.0_f32, MINT);
-    style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(42, 47, 55);
-    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(53, 65, 65);
-    style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(47, 90, 74);
+    style.visuals.window_fill = INK;
+    style.visuals.window_stroke = Stroke::new(1.0_f32, EDGE);
+    style.visuals.window_corner_radius = 4.into();
+    style.visuals.extreme_bg_color = Color32::from_rgb(17, 15, 16);
+    style.visuals.selection.bg_fill = CRIMSON;
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, GOLD);
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1_f32, PAPER);
+    for (widget, fill, border) in [
+        (&mut style.visuals.widgets.inactive, SURFACE, EDGE),
+        (
+            &mut style.visuals.widgets.hovered,
+            Color32::from_rgb(65, 44, 37),
+            GOLD,
+        ),
+        (&mut style.visuals.widgets.active, CRIMSON, GOLD),
+    ] {
+        widget.weak_bg_fill = fill;
+        widget.bg_fill = fill;
+        widget.bg_stroke = Stroke::new(1_f32, border);
+        widget.fg_stroke = Stroke::new(1_f32, PAPER);
+        widget.corner_radius = 3.into();
+    }
+}
+
+pub(super) fn header_frame(ctx: &egui::Context) -> Frame {
+    Frame::new().fill(INK).inner_margin(egui::Margin::symmetric(
+        shell::HEADER_MARGIN_X,
+        shell::header_margin_y(ctx.content_rect().height()),
+    ))
+}
+pub(super) fn content_frame(ctx: &egui::Context) -> Frame {
+    Frame::new()
+        .fill(CANVAS)
+        .inner_margin(shell::content_margin(ctx.content_rect().height()))
+}
+
+// A narrow double-edged bronze frame with angular, braided corner accents.
+// This is artwork only: the painter never creates interaction hit targets.
+pub(super) fn ornamental_border(p: &egui::Painter, rect: egui::Rect) {
+    if rect.width() < 38. || rect.height() < 38. {
+        return;
+    }
+    let rect = rect.shrink(2.);
+    p.rect_stroke(rect, 2., Stroke::new(1_f32, EDGE), egui::StrokeKind::Inside);
+    for (corner, dx, dy) in [
+        (rect.left_top(), 1., 1.),
+        (rect.right_top(), -1., 1.),
+        (rect.left_bottom(), 1., -1.),
+        (rect.right_bottom(), -1., -1.),
+    ] {
+        let at = |x: f32, y: f32| corner + egui::vec2(x * dx, y * dy);
+        p.add(egui::Shape::line(
+            vec![
+                at(0., 18.),
+                at(6., 12.),
+                at(6., 6.),
+                at(12., 6.),
+                at(18., 0.),
+            ],
+            Stroke::new(1.5_f32, GOLD),
+        ));
+        p.add(egui::Shape::line(
+            vec![at(0., 10.), at(10., 0.)],
+            Stroke::new(1_f32, EDGE),
+        ));
+        p.add(egui::Shape::closed_line(
+            vec![at(4., 8.), at(8., 4.), at(12., 8.), at(8., 12.)],
+            Stroke::new(1_f32, GOLD),
+        ));
+    }
 }
 
 pub(super) fn surface() -> Frame {
     Frame::new()
         .fill(SURFACE)
         .stroke(Stroke::new(1.0_f32, EDGE))
-        .corner_radius(5)
+        .corner_radius(3)
         .inner_margin(6)
 }
 
 pub(super) fn primary(text: &str) -> Button<'_> {
-    Button::new(RichText::new(text).strong().color(CANVAS)).fill(MINT)
+    Button::new(RichText::new(text).strong().color(CANVAS)).fill(GOLD)
 }
 
 pub(super) fn match_columns(ui: &mut Ui, mut render: impl FnMut(&mut Ui, bool)) {
     let height = ui.available_height();
-    let sidebar = 288.0_f32.min(ui.available_width() * 0.32);
+    let size = ui.ctx().content_rect().size();
+    let sidebar = shell::library_width(size.x, size.y).min(ui.available_width() * 0.34);
     let layout = Layout::top_down(Align::Min);
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(egui::vec2(sidebar, height), layout, |ui| {
@@ -148,22 +243,13 @@ impl BuddyApp {
         ui: &mut Ui,
         switcher: Option<&mut dyn FnMut(&mut Ui)>,
     ) {
+        if let Some(switcher) = switcher {
+            self.game_header(ui, switcher);
+            return;
+        }
         let l = lang(ui);
-        let hosted = switcher.is_some();
-        let narrow = hosted && ui.available_width() < 850.;
         ui.horizontal(|ui| {
-            if hosted {
-                ui.set_min_height(38.);
-                if !narrow {
-                    ui.label(
-                        RichText::new("BUDDY")
-                            .strong()
-                            .size(17.)
-                            .color(Color32::from_rgb(232, 191, 131)),
-                    );
-                    ui.separator();
-                }
-            } else {
+            {
                 ui.label(RichText::new("DK2B").strong().size(16.).color(MINT));
                 ui.label(
                     RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
@@ -176,11 +262,7 @@ impl BuddyApp {
                 (Tab::Live, "lightning", "Game"),
                 (Tab::History, "clock-counter-clockwise", "History"),
             ] {
-                let label = if narrow {
-                    l.text(key).to_owned()
-                } else {
-                    format!("{}  {}", glyph(icon), l.text(key))
-                };
+                let label = format!("{}  {}", glyph(icon), l.text(key));
                 let resp = ui.selectable_value(&mut self.tab, tab, label);
                 if resp.clicked() && tab == Tab::History {
                     self.browsing_matches = true;
@@ -189,16 +271,12 @@ impl BuddyApp {
                     ui.painter().hline(
                         resp.rect.x_range(),
                         resp.rect.bottom(),
-                        Stroke::new(2.0_f32, MINT),
+                        Stroke::new(2.0_f32, GOLD),
                     );
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(switcher) = switcher {
-                    switcher(ui);
-                    ui.separator();
-                }
-                if !hosted && icon_action(ui, "gear", l.text("Settings"), true).clicked() {
+                if icon_action(ui, "gear", l.text("Settings"), true).clicked() {
                     self.tab = Tab::Settings;
                 }
                 ui.menu_button("⋯", |ui| {
@@ -216,6 +294,143 @@ impl BuddyApp {
                     crate::plugin::controls(ui.ctx())
                         .map_or_else(|| "Alt+D".to_owned(), |(n, _)| n[0].clone()),
                 );
+            });
+        });
+    }
+
+    fn game_header(&mut self, ui: &mut Ui, switcher: &mut dyn FnMut(&mut Ui)) {
+        let l = lang(ui);
+        // Match Raven's crown margins, gap, tab group and 36-point tool targets.
+        ui.spacing_mut().item_spacing = shell::HEADER_GAP.into();
+        ui.spacing_mut().button_padding = egui::vec2(11., 6.);
+        ui.horizontal(|ui| {
+            if ui.available_width() >= shell::CREST_MIN_WIDTH {
+                let (r, _) =
+                    ui.allocate_exact_size(shell::HEADER_CREST.into(), egui::Sense::hover());
+                let c = r.center();
+                let p = ui.painter();
+                let stone = egui::Rect::from_center_size(c, egui::vec2(27., 27.));
+                p.rect(
+                    stone,
+                    2.,
+                    CRIMSON,
+                    Stroke::new(1.2_f32, GOLD),
+                    egui::StrokeKind::Inside,
+                );
+                for (a, b) in [
+                    ((-8., 9.), (8., -9.)),
+                    ((-9., -7.), (-3., -4.)),
+                    ((3., 4.), (9., 7.)),
+                ] {
+                    p.line_segment(
+                        [c + egui::vec2(a.0, a.1), c + egui::vec2(b.0, b.1)],
+                        Stroke::new(2.5_f32, GOLD),
+                    );
+                }
+            }
+            let (tabs, _) =
+                ui.allocate_exact_size(shell::HEADER_TAB_GROUP.into(), egui::Sense::hover());
+            ui.painter().rect(
+                tabs,
+                5.,
+                CANVAS,
+                Stroke::new(1_f32, EDGE),
+                egui::StrokeKind::Inside,
+            );
+            for (i, (tab, key)) in [(Tab::Live, "Game"), (Tab::History, "History")]
+                .into_iter()
+                .enumerate()
+            {
+                let active = self.tab == tab;
+                let rect = egui::Rect::from_min_size(
+                    tabs.min + egui::vec2(3. + i as f32 * 120., 3.),
+                    egui::vec2(118., 36.),
+                );
+                let button = Button::new(
+                    RichText::new(l.text(key))
+                        .font(display(18.))
+                        .color(if active { GOLD } else { PAPER }),
+                )
+                .fill(if active {
+                    CRIMSON
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .stroke(if active {
+                    Stroke::new(1_f32, EDGE)
+                } else {
+                    Stroke::NONE
+                })
+                .corner_radius(3);
+                if ui
+                    .put(rect, button)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.tab = tab;
+                    if tab == Tab::History {
+                        self.browsing_matches = true;
+                    }
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                switcher(ui);
+                let menu = ui.add_sized(
+                    shell::HEADER_TOOL,
+                    Button::new(RichText::new(glyph("dots-three")).size(20.)).frame(false),
+                );
+                menu.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, l.text("Overlay"))
+                });
+                let menu = menu.on_hover_text(l.text("Overlay"));
+                egui::Popup::menu(&menu).show(|ui| {
+                    self.overlay_profile_menu(ui);
+                    ui.separator();
+                    if ui
+                        .button(format!("{}  {}", glyph("sign-out"), l.text("Exit DK2B")))
+                        .clicked()
+                    {
+                        self.quit(ui.ctx());
+                        ui.close();
+                    }
+                });
+                let toggle = ui.add_sized(
+                    shell::HEADER_TOOL,
+                    Button::new(
+                        RichText::new(glyph("eye"))
+                            .size(20.)
+                            .color(if self.overlay { GOLD } else { MUTED }),
+                    )
+                    .selected(self.overlay),
+                );
+                toggle.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::Checkbox,
+                        true,
+                        self.overlay,
+                        l.text("Overlay"),
+                    )
+                });
+                if toggle.on_hover_text(l.text("Overlay")).clicked() {
+                    self.overlay = !self.overlay;
+                }
+                let drop = ui.add_sized(
+                    shell::HEADER_TOOL,
+                    Button::new(RichText::new(glyph("drop")).size(20.)).frame(false),
+                );
+                drop.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        true,
+                        l.text("Transparency"),
+                    )
+                });
+                egui::Popup::from_toggle_button_response(
+                    &drop.on_hover_text(l.text("Transparency")),
+                )
+                .show(|ui| {
+                    Self::opacity_control(ui, &mut self.prefs.opacity);
+                });
             });
         });
     }
@@ -252,6 +467,24 @@ impl BuddyApp {
             return;
         };
         let Some((raw, id)) = s.live.as_ref().zip(s.live_match_id) else {
+            if ui.available_width() >= 760. {
+                match_columns(ui, |ui, sidebar| {
+                    if sidebar {
+                        self.match_list(ui, &s);
+                    } else {
+                        ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                            ui.add_space(ui.available_height() * 0.30);
+                            ui.heading(tr(ui, "Waiting for a match"));
+                            ui.label(tr(ui, "Select a recording to review or discuss it."));
+                            if ui.button(tr(ui, "History")).clicked() {
+                                self.tab = Tab::History;
+                                self.browsing_matches = true;
+                            }
+                        });
+                    }
+                });
+                return;
+            }
             ui.strong(tr(ui, "Waiting for a match"));
             if let Some(game) = s.matches.first() {
                 ui.small(tr(ui, "Last match"));

@@ -141,7 +141,7 @@ try {
     $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($executable)
     if (!$icon) { throw 'Executable has no associated icon' }
     $icon.Dispose()
-    foreach ($license in @('phosphor-LICENSE', 'NotoSansJP-OFL.txt', 'GermaniaOne-OFL.txt')) {
+    foreach ($license in @('phosphor-LICENSE', 'NotoSansJP-OFL.txt', 'CormorantSC-OFL.txt', 'GermaniaOne-OFL.txt')) {
         if (!(Test-Path (Join-Path $directory "licenses/$license"))) { throw "Missing font license $license" }
     }
 } catch {

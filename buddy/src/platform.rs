@@ -149,6 +149,7 @@ impl Registry {
                 }
                 let mut host = Host::new(&cc.egui_ctx, self, active, deck);
                 host.stop = stop.clone();
+                host.gamescope = gamescope;
                 Ok(Box::new(host))
             }),
         )?;
@@ -200,7 +201,6 @@ struct Entry {
     state: State,
     activated: bool,
     renderer_applied: Option<Mode>,
-    zoom: f32,
 }
 
 impl Entry {
@@ -292,6 +292,36 @@ fn picker(
     selected
 }
 
+// Window scaling is a platform service. Hosted games never rescale the root
+// viewport; their standalone applications can still use their native policy.
+fn fit_desktop(ctx: &Context, gamescope: bool) {
+    use buddy_widgets::shell::{fit_scale, viewer_zoom};
+    let native = if gamescope {
+        ctx.native_pixels_per_point().unwrap_or(1.)
+    } else {
+        1.
+    };
+    let size = ctx.content_rect().size() * (ctx.zoom_factor() * native);
+    if !size.is_finite() || size.min_elem() <= 0. {
+        return;
+    }
+    let zoom = if gamescope || cfg!(target_os = "linux") {
+        viewer_zoom(size.x, size.y) / native
+    } else {
+        let fit = fit_scale(size.x, size.y);
+        let previous = ctx.data_mut(|d| {
+            let id = Id::new("buddy-desktop-fit");
+            let previous = d.get_temp::<f32>(id).unwrap_or(1.);
+            d.insert_temp(id, fit);
+            previous
+        });
+        ctx.zoom_factor() / previous * fit
+    };
+    if (ctx.zoom_factor() - zoom).abs() > 0.0001 {
+        ctx.set_zoom_factor(zoom);
+    }
+}
+
 struct Host {
     entries: Vec<Entry>,
     logos: Vec<Logo>,
@@ -300,6 +330,7 @@ struct Host {
     devices: Option<crate::devices::Devices>,
     services: Option<usize>,
     opaque: bool,
+    gamescope: bool,
     stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     settings: Option<Page>,
     renderer: Mode,
@@ -340,7 +371,6 @@ impl Host {
                     renderer_applied: None,
                     plugin,
                     state: State::Idle,
-                    zoom: ctx.zoom_factor(),
                 }
             })
             .collect();
@@ -367,6 +397,7 @@ impl Host {
             editor: None,
             services,
             opaque,
+            gamescope: false,
             stop: None,
             devices,
             keys,
@@ -392,7 +423,6 @@ impl Host {
             }
             game.suspend_game(ctx);
         }
-        old.zoom = ctx.zoom_factor();
         self.current = next;
         self.settings = None;
         self.keys.cancel();
@@ -400,7 +430,6 @@ impl Host {
         ctx.memory_mut(|m| m.stop_text_input());
         Popup::close_all(ctx);
         ctx.set_style(self.base.clone());
-        ctx.set_zoom_factor(entry.zoom);
         (entry.plugin.theme)(ctx);
         ctx.send_viewport_cmd(ViewportCommand::Title(if self.opaque {
             "Ravenswatch Buddy".into()
@@ -483,6 +512,7 @@ impl Host {
         }
         let current = self.current;
         self.entries[current].poll(ctx);
+        fit_desktop(ctx, self.gamescope);
         self.update_renderers();
         if let Some(index) = self.services
             && let State::Ready(game) = &mut self.entries[index].state

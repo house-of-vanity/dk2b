@@ -1,4 +1,6 @@
 //! Shared serializable widget tree. Each game owns its block keys, scenes and data.
+pub mod shell;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;

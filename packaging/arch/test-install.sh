@@ -23,6 +23,7 @@ plugins() { runuser -u builder -- buddy --list-plugins; }
 pacman -U --noconfirm "$base"
 [[ $(plugins) == '' ]]
 test -e /usr/share/buddy/plugins/.managed
+test -s /usr/share/licenses/dk2b-buddy/CormorantSC-OFL.txt
 test ! -e /usr/share/buddy/plugins/dota2
 test ! -e /usr/share/buddy/plugins/ravenswatch
 test ! -e /usr/bin/buddy-ravenswatch-deck

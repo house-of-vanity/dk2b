@@ -1,0 +1,66 @@
+name: Plugin UI contract
+
+on:
+  pull_request:
+    paths:
+      - 'buddy/**'
+      - 'rust/app/**'
+      - 'rust/buddy-widgets/**'
+      - 'rust/locales/**'
+      - 'Cargo.*'
+      - '.github/workflows/ui-contract.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'buddy/**'
+      - 'rust/app/**'
+      - 'rust/buddy-widgets/**'
+      - 'rust/locales/**'
+      - 'Cargo.*'
+      - '.github/workflows/ui-contract.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: doka2-buddy
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: doka2-buddy
+          persist-credentials: false
+      - name: Read pinned Ravenswatch revision
+        id: raven
+        shell: bash
+        run: |
+          revision=$(tr -d '\r' < buddy/ravenswatch-revision.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: house-of-vanity/mod-ravenswatch-buddy
+          ref: ${{ steps.raven.outputs.revision }}
+          path: mod-ravenswatch-buddy
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            doka2-buddy
+            doka2-buddy/buddy
+      - name: Shared geometry and Dota layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p buddy-widgets shell::tests
+          cargo test --locked -p dk2b --lib ui::review_layout_tests
+      - name: Cross-plugin desktop and Gamescope scale
+        run: cargo test --locked --manifest-path buddy/Cargo.toml --bin buddy platform::tests

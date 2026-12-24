@@ -21,6 +21,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      raven_revision: ${{ steps.meta.outputs.raven_revision }}
       repository: ${{ steps.meta.outputs.repository }}
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +37,9 @@ jobs:
         run: |
           set -euo pipefail
           version=$(python3 scripts/release.py validate "$RELEASE_TAG")
+          raven_revision=$(tr -d '\r' < buddy/ravenswatch-revision.txt)
+          [[ "$raven_revision" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Invalid Ravenswatch revision'; exit 1; }
+          echo "raven_revision=$raven_revision" >> "$GITHUB_OUTPUT"
           git fetch origin "refs/heads/$MAIN_BRANCH:refs/remotes/origin/$MAIN_BRANCH"
           git merge-base --is-ancestor "${GITHUB_SHA}^{commit}" "origin/$MAIN_BRANCH" || {
             echo '::error::Release tag must point to a commit on the default branch'; exit 1;
@@ -66,7 +70,7 @@ jobs:
         with:
           repository: house-of-vanity/mod-ravenswatch-buddy
           # Integration fork containing upstream Ravenswatch v0.4.1.
-          ref: b400bdf4e15f3a5fef41e314b39c5e189744b0e1
+          ref: ${{ needs.prepare.outputs.raven_revision }}
           path: mod-ravenswatch-buddy
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -80,7 +84,7 @@ jobs:
         run: python scripts/release.py prepare $env:RELEASE_TAG
       - name: Test desktop application before packaging
         run: |
-          cargo test --locked -p dk2b -p dk2b-overlay-wire -p dk2b-vulkan-layer --target x86_64-pc-windows-msvc
+          cargo test --locked -p dk2b -p buddy-widgets -p dk2b-overlay-wire -p dk2b-vulkan-layer --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { throw 'dk2b tests failed' }
           cargo test --locked --manifest-path buddy/Cargo.toml --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { throw 'Buddy host tests failed' }
@@ -103,6 +107,7 @@ jobs:
           Copy-Item README.md portable/README.md
           Copy-Item rust/app/assets/phosphor/LICENSE portable/licenses/phosphor-LICENSE
           Copy-Item rust/app/assets/noto-sans-jp/OFL.txt portable/licenses/NotoSansJP-OFL.txt
+          Copy-Item rust/app/assets/cormorant-sc/OFL.txt portable/licenses/CormorantSC-OFL.txt
           Copy-Item "$raven/data/germania-one/OFL.txt" portable/licenses/GermaniaOne-OFL.txt
           Get-ChildItem "$raven/packaging/licenses" -File -ErrorAction SilentlyContinue | Copy-Item -Destination portable/licenses
           # Asset names are registered in the shared WinGet/OpenArtifact publisher.
@@ -151,7 +156,7 @@ jobs:
         with:
           repository: house-of-vanity/mod-ravenswatch-buddy
           # Integration fork containing upstream Ravenswatch v0.4.1.
-          ref: b400bdf4e15f3a5fef41e314b39c5e189744b0e1
+          ref: ${{ needs.prepare.outputs.raven_revision }}
           path: mod-ravenswatch-buddy
       - name: Build Arch x86_64 split packages as unprivileged user
         env:
@@ -205,7 +210,7 @@ jobs:
         with:
           repository: house-of-vanity/mod-ravenswatch-buddy
           # Integration fork containing upstream Ravenswatch v0.4.1.
-          ref: b400bdf4e15f3a5fef41e314b39c5e189744b0e1
+          ref: ${{ needs.prepare.outputs.raven_revision }}
           path: mod-ravenswatch-buddy
       - uses: dtolnay/rust-toolchain@stable
         with:

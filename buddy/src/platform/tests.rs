@@ -137,6 +137,27 @@ fn switch_both_games_at_minimum_and_wide_sizes() {
                 let target = ctx.data(|d| d.get_temp::<Rect>(Id::new(("choice", next))).unwrap());
                 click(&mut host, &ctx, size, target);
                 assert_eq!(host.current, next);
+                let expected_fill = if next == 0 {
+                    Color32::from_rgb(20, 19, 20)
+                } else {
+                    Color32::from_rgb(19, 19, 25)
+                };
+                assert_eq!(ctx.style().visuals.panel_fill, expected_fill);
+                for _ in 0..3 {
+                    frame(&mut host, &ctx, size, vec![]);
+                }
+                let after = anchor();
+                assert!(
+                    (start.center() - after.center()).length() <= 2.,
+                    "{code} {size:?}: picker jumped from {start:?} to {after:?}, viewport {:?}, zoom {}",
+                    ctx.content_rect(),
+                    ctx.zoom_factor()
+                );
+                let after_gear = rect(Id::new("gear-rect"));
+                assert!(
+                    (gear.center() - after_gear.center()).length() <= 2.,
+                    "{code} {size:?}: gear jumped from {gear:?} to {after_gear:?}"
+                );
                 assert!(
                     host.entries
                         .iter()
@@ -180,6 +201,30 @@ fn ravenswatch_host_does_not_require_or_start_dota_services() {
             if with_dota {
                 assert!(matches!(host.entries[0].state, State::Idle));
             }
+        }
+    }
+}
+
+#[test]
+fn shared_viewport_fits_gamescope_physical_pixels() {
+    let screen = vec2(1280., 800.);
+    for native in [1., 26. / 12.] {
+        let ctx = Context::default();
+        for pass in 0..3 {
+            let mut input = RawInput::default();
+            input
+                .viewports
+                .get_mut(&ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(native);
+            let size = screen / (native * ctx.zoom_factor());
+            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
+            let _ = ctx.run(input, |ctx| {
+                fit_desktop(ctx, true);
+                if pass > 0 {
+                    assert!((ctx.content_rect().size() - vec2(1200., 750.)).length() < 0.1);
+                }
+            });
         }
     }
 }

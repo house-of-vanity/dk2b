@@ -21,15 +21,7 @@ pub fn dota() -> Plugin {
             fonts.font_data.extend(dota.font_data);
             fonts.families.extend(dota.families);
         },
-        theme: |ctx| {
-            dota::Desktop::apply_theme(ctx);
-            ctx.style_mut(|s| {
-                s.visuals.panel_fill = egui::Color32::from_rgb(25, 29, 34);
-                s.visuals.selection.bg_fill = egui::Color32::from_rgb(106, 49, 45);
-                s.visuals.selection.stroke =
-                    egui::Stroke::new(1_f32, egui::Color32::from_rgb(237, 191, 131));
-            });
-        },
+        theme: dota::Desktop::apply_theme,
         prepare: || {
             let prepared = dota::prepare().map_err(|e| format!("{e:#}"))?;
             Ok(Box::new(move |ctx| Box::new(prepared.open(ctx))))

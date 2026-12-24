@@ -42,6 +42,7 @@ package_dk2b-buddy() {
     # Their licenses therefore belong in the base even when a plugin is disabled.
     install -Dm644 "$startdir/source/rust/app/assets/phosphor/LICENSE" "$pkgdir/usr/share/licenses/dk2b-buddy/phosphor-LICENSE"
     install -Dm644 "$startdir/source/rust/app/assets/noto-sans-jp/OFL.txt" "$pkgdir/usr/share/licenses/dk2b-buddy/noto-sans-jp-OFL.txt"
+    install -Dm644 "$startdir/source/rust/app/assets/cormorant-sc/OFL.txt" "$pkgdir/usr/share/licenses/dk2b-buddy/CormorantSC-OFL.txt"
     install -Dm644 "$startdir/mod-ravenswatch-buddy/data/germania-one/OFL.txt" "$pkgdir/usr/share/licenses/dk2b-buddy/GermaniaOne-OFL.txt"
     if [[ -d "$startdir/mod-ravenswatch-buddy/packaging/licenses" ]]; then
         for license in "$startdir/mod-ravenswatch-buddy/packaging/licenses/"*; do

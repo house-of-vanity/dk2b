@@ -22,7 +22,7 @@ impl PartyUi {
             .frame(
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(8, 2))
-                    .fill(Color32::from_rgb(14, 21, 30)),
+                    .fill(ctx.style().visuals.panel_fill),
             )
             .show(ctx, |ui| {
                 let l = lang(ui);

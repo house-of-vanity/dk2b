@@ -2397,3 +2397,59 @@ fn compact_friend_invite_is_opt_in_and_displays_only_short_code() {
     visible(&popup, "AB7K-2M9Q", size);
     assert!(!popup.iter().any(|label| label.text.contains(&full_id)));
 }
+
+#[test]
+fn dota_theme_keeps_hosted_navigation_and_history_search_readable() {
+    let (mut app, _commands, _dir) = archived_app();
+    let ctx = egui::Context::default();
+    install_font(&ctx);
+    BuddyApp::apply_theme(&ctx);
+    for language in [Language::English, Language::Russian, Language::Japanese] {
+        app.apply_language(&ctx, language);
+        for size in [egui::vec2(640., 480.), egui::vec2(1400., 950.)] {
+            let mut labels = Vec::new();
+            for _ in 0..2 {
+                labels = frame_labels(ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        ctx.fonts_mut(|f| {
+                            for c in language.text("History").chars() {
+                                assert!(
+                                    f.has_glyph(&desktop::display(18.), c),
+                                    "Missing glyph {c}"
+                                );
+                            }
+                        });
+                        egui::TopBottomPanel::top("test-game-header")
+                            .frame(desktop::header_frame(ctx))
+                            .show(ctx, |ui| {
+                                app.hosted_top_bar(
+                                    ui,
+                                    Some(&mut |ui| {
+                                        ui.allocate_exact_size(
+                                            egui::vec2(44., 34.),
+                                            egui::Sense::hover(),
+                                        );
+                                    }),
+                                );
+                            });
+                    },
+                ));
+            }
+            let a = visible(&labels, language.text("Game"), size);
+            let b = visible(&labels, language.text("History"), size);
+            assert!(a.rect.right() < b.rect.left());
+        }
+    }
+    app.apply_language(&ctx, Language::English);
+    app.browsing_matches = true;
+    let size = egui::vec2(640., 480.);
+    for (term, expected) in [("not_a_hero", false), ("sniper", true)] {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("history_hero_search"), term.to_owned()));
+        let labels = frame(&ctx, &mut app, size, vec![]);
+        assert_eq!(labels.iter().any(|label| label.text == "Sniper"), expected);
+    }
+}

@@ -130,9 +130,9 @@ fn card(
         rect,
         4,
         if primary {
-            Color32::from_rgb(35, 46, 47)
+            Color32::from_rgb(62, 42, 33)
         } else {
-            Color32::from_rgb(32, 36, 44)
+            Color32::from_rgb(39, 32, 32)
         },
     );
     let inner = rect.shrink(5.);

@@ -1056,7 +1056,19 @@ impl BuddyApp {
             return;
         };
         if snapshot.matches.is_empty() {
-            ui.label(tr(ui, "No recorded matches yet."));
+            if ui.available_width() >= 760. {
+                desktop::match_columns(ui, |ui, sidebar| {
+                    if sidebar {
+                        self.match_list(ui, &snapshot);
+                    } else {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(tr(ui, "No recorded matches yet."))
+                        });
+                    }
+                });
+            } else {
+                ui.label(tr(ui, "No recorded matches yet."));
+            }
             return;
         }
         let narrow = ui.available_width() < 760.;
@@ -1112,6 +1124,19 @@ impl BuddyApp {
             .data(|d| d.get_temp::<usize>(egui::Id::new("history_result")))
             .unwrap_or(0);
         let filters = ["All matches", "Victory", "Defeat"];
+        let search_key = egui::Id::new("history_hero_search");
+        let mut search = ui
+            .ctx()
+            .data(|d| d.get_temp::<String>(search_key))
+            .unwrap_or_default();
+        let hint = tr(ui, "Search heroes");
+        ui.add_sized(
+            [ui.available_width(), 26.],
+            egui::TextEdit::singleline(&mut search).hint_text(hint),
+        );
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(search_key, search.clone()));
+        let needle = search.trim().to_lowercase();
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("history_filter")
                 .selected_text(lang(ui).text(filters[filter]))
@@ -1140,6 +1165,14 @@ impl BuddyApp {
                 1 => m.result == "Win",
                 2 => m.result == "Loss",
                 _ => true,
+            })
+            .filter(|m| {
+                needle.is_empty()
+                    || m.hero.to_lowercase().contains(&needle)
+                    || crate::history_row::hero_name(&m.hero, &self.chat_text, lang(ui))
+                        .to_lowercase()
+                        .contains(&needle)
+                    || m.dota_match_id.contains(&needle)
             })
             .collect();
         let selected = self
@@ -1170,6 +1203,7 @@ impl BuddyApp {
                             self.review_target = Some(target);
                             self.seek_pending = false;
                             self.browsing_matches = false;
+                            self.tab = Tab::History;
                             self.send(target.command());
                         }
                         if let Some(status) = snapshot.report_uploads.get(&game.id) {
@@ -1599,20 +1633,26 @@ impl BuddyApp {
     pub fn draw(&mut self, ctx: &egui::Context, switcher: Option<&mut dyn FnMut(&mut egui::Ui)>) {
         self.poll_services(ctx);
         let hosted = switcher.is_some();
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            if self.visual_proof {
-                ui.horizontal(|ui| {
-                    ui.heading(tr(ui, "dk2b · native transparency proof"));
-                    if ui.button(tr(ui, "Quit preview")).clicked() {
-                        self.quit(ui.ctx());
-                    }
-                });
-            } else if let Some(switcher) = switcher {
-                self.hosted_top_bar(ui, Some(switcher));
+        egui::TopBottomPanel::top("header")
+            .frame(if hosted {
+                desktop::header_frame(ctx)
             } else {
-                self.top_bar(ui);
-            }
-        });
+                egui::Frame::side_top_panel(&ctx.style())
+            })
+            .show(ctx, |ui| {
+                if self.visual_proof {
+                    ui.horizontal(|ui| {
+                        ui.heading(tr(ui, "dk2b · native transparency proof"));
+                        if ui.button(tr(ui, "Quit preview")).clicked() {
+                            self.quit(ui.ctx());
+                        }
+                    });
+                } else if let Some(switcher) = switcher {
+                    self.hosted_top_bar(ui, Some(switcher));
+                } else {
+                    self.top_bar(ui);
+                }
+            });
         if !self.visual_proof {
             self.status_bar(ctx);
         }
@@ -1623,7 +1663,13 @@ impl BuddyApp {
         {
             self.send(ClientCommand::Party(command));
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let panel = egui::CentralPanel::default();
+        let panel = if hosted {
+            panel.frame(desktop::content_frame(ctx))
+        } else {
+            panel
+        };
+        panel.show(ctx, |ui| {
             if self.visual_proof {
                 let rect = ui.max_rect();
                 for row in 0..40 {
@@ -1651,6 +1697,9 @@ impl BuddyApp {
                 );
                 return;
             }
+            // The inset frame leaves the layout and every hit target intact.
+            let chrome = ui.max_rect().expand(5.);
+            let painter = ctx.layer_painter(ui.layer_id()).with_clip_rect(chrome);
             match self.tab {
                 Tab::Live => self.shared_live(ui),
                 Tab::History => self.history(ui),
@@ -1659,6 +1708,7 @@ impl BuddyApp {
                     self.settings(ui);
                 }
             }
+            desktop::ornamental_border(&painter, chrome);
         });
         self.chat_text.show_active_card(ctx, &mut self.icons);
         if self.archive_overlay.is_some() && !self.quitting {
@@ -2003,6 +2053,7 @@ pub fn font_definitions() -> egui::FontDefinitions {
         break;
     }
     i18n::fonts::append(&mut fonts);
+    desktop::add_display_font(&mut fonts);
     fonts
 }
 

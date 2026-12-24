@@ -14,6 +14,12 @@ spec.loader.exec_module(package)
 
 
 class MacosPackageTests(unittest.TestCase):
+    def test_bundled_dota_theme_font_license(self):
+        with tempfile.TemporaryDirectory() as temp:
+            package.copy_licenses(Path(temp), None)
+            self.assertEqual((Path(temp) / "licenses/CormorantSC-OFL.txt").read_bytes(),
+                             (ROOT / "rust/app/assets/cormorant-sc/OFL.txt").read_bytes())
+
     def test_release_and_candidate_bundle_versions(self):
         self.assertEqual(package.bundle_versions("0.1.1"), ("0.1.1", "0.1.1"))
         self.assertEqual(package.bundle_versions("0.1.1-rc1"), ("0.1.1", "0.1.1fc1"))

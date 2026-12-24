@@ -444,8 +444,8 @@ impl BuddyApp {
                             data,
                         };
                         let _frame = egui::Frame::new()
-                            .fill(Color32::from_rgb(12, 19, 28))
-                            .stroke(egui::Stroke::new(0.7_f32, Color32::from_rgb(82, 112, 137)))
+                            .fill(Color32::from_rgb(25, 20, 20))
+                            .stroke(egui::Stroke::new(0.7_f32, Color32::from_rgb(101, 75, 58)))
                             .corner_radius(crate::native_overlay::CORNER_RADIUS)
                             .inner_margin(margin)
                             .show(ui, |ui| {
@@ -1251,7 +1251,7 @@ fn library(ui: &mut egui::Ui, app: &mut BuddyApp, editor: &mut State, window: &d
         data,
     };
     ui.painter()
-        .rect_filled(rect, 4., Color32::from_rgb(12, 19, 28));
+        .rect_filled(rect, 4., Color32::from_rgb(25, 20, 20));
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("library_render").max_rect(
         egui::Rect::from_min_size(
             rect.min + egui::vec2(5., 5.),
