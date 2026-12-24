@@ -28,8 +28,9 @@ function Wait-Removed($directory) {
 
 # Component-only installs: plugins.txt and per-plugin files must follow the selection.
 foreach ($case in @(
+        @{ Components = 'buddy'; Plugins = @(); Layer = $false; Raven = $false },
         @{ Components = 'dota2'; Plugins = @('dota2'); Layer = $true; Raven = $false },
-        @{ Components = 'ravenswatch'; Plugins = @('ravenswatch'); Layer = $false; Raven = $true })) {
+        @{ Components = 'ravenswatch'; Plugins = @('ravenswatch'); Layer = $true; Raven = $true })) {
     $directory = Join-Path $env:RUNNER_TEMP "buddy-$($case.Components)-$([guid]::NewGuid().ToString('N'))"
     $log = Join-Path $env:RUNNER_TEMP "buddy-install-$($case.Components).log"
     try {
@@ -39,10 +40,17 @@ foreach ($case in @(
         if ($process.ExitCode -ne 0) { throw "Installer ($($case.Components)) failed: $($process.ExitCode)" }
         if (!(Test-Path (Join-Path $directory 'buddy.exe'))) { throw 'Missing buddy.exe' }
         $plugins = @(Get-Content -LiteralPath (Join-Path $directory 'plugins.txt') | Where-Object { $_ })
-        if (Compare-Object $plugins $case.Plugins) { throw "Wrong plugins.txt for $($case.Components): $plugins" }
+        if (($plugins -join ",") -ne ($case.Plugins -join ",")) { throw "Wrong plugins.txt for $($case.Components): $plugins" }
         $hasLayer = Test-Path -LiteralPath (Join-Path $directory "dk2b_vulkan_layer-$Version.dll")
         if ($hasLayer -ne $case.Layer) { throw "Unexpected Dota Vulkan layer state for $($case.Components)" }
         if ((Test-Path $ravenShortcut) -ne $case.Raven) { throw "Unexpected Ravenswatch shortcut state for $($case.Components)" }
+        # A silent update with no explicit component switch retains the previous
+        # component selection, including an intentionally empty plugin manifest.
+        $previous = @($arguments | Where-Object { $_ -notlike '/COMPONENTS=*' })
+        $upgrade = Start-Process -FilePath $installerPath -ArgumentList $previous -Wait -PassThru -WindowStyle Hidden
+        if ($upgrade.ExitCode -ne 0) { throw "Silent update ($($case.Components)) failed: $($upgrade.ExitCode)" }
+        $plugins = @(Get-Content -LiteralPath (Join-Path $directory 'plugins.txt') | Where-Object { $_ })
+        if (($plugins -join ",") -ne ($case.Plugins -join ",")) { throw "Silent update changed selected plugins: $plugins" }
     } catch {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Out-Host }
         throw
@@ -88,6 +96,31 @@ try {
         if ($layerLock) { $layerLock.Dispose() }
         if (Test-Path -LiteralPath $legacyLayer) { Remove-Item -LiteralPath $legacyLayer }
     }
+    # Simulate a stale host executable with the SAME PE version and a newer
+    # filesystem timestamp. If it is locked, setup must refuse before changing
+    # the component manifest. After closing it, the same installer must replace
+    # the stale bytes (IgnoreVersion, plus installed image SHA256 validation).
+    $hostHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash
+    [System.IO.File]::AppendAllText($executable, 'stale synthetic executable bytes')
+    (Get-Item -LiteralPath $executable).LastWriteTimeUtc = [DateTime]::UtcNow.AddDays(1)
+    $staleHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash
+    $manifest = Join-Path $directory 'plugins.txt'
+    $manifestHash = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
+    $hostLock = [System.IO.File]::Open($executable, 'Open', 'Read', 'Read')
+    try {
+        $blocked = Start-Process -FilePath $installerPath -ArgumentList ($arguments + '/COMPONENTS=buddy') -Wait -PassThru -WindowStyle Hidden
+        if ($blocked.ExitCode -eq 0) { throw 'Setup accepted a locked stale host executable' }
+        if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -ne $manifestHash) { throw 'Failed update changed the component manifest' }
+        if ((Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash -ne $staleHash) { throw 'Failed update changed the locked host' }
+    } finally { $hostLock.Dispose() }
+    Set-Content -LiteralPath (Join-Path $directory 'game.txt') -Value 'synthetic old marker'
+    $upgrade = Start-Process -FilePath $installerPath -ArgumentList ($arguments + '/COMPONENTS=dota2') -Wait -PassThru -WindowStyle Hidden
+    if ($upgrade.ExitCode -ne 0) { throw "Dota-only upgrade failed: $($upgrade.ExitCode)" }
+    if ((Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash -ne $hostHash) { throw 'Setup did not replace the stale host executable' }
+    $plugins = @(Get-Content -LiteralPath $manifest | Where-Object { $_ })
+    if (($plugins -join ',') -ne 'dota2') { throw "Dota-only upgrade left stale component markers: $plugins" }
+    if (Test-Path $ravenShortcut) { throw 'Dota-only upgrade left Ravenswatch shortcut' }
+    if (Test-Path (Join-Path $directory 'game.txt')) { throw 'Dota-only upgrade left Ravenswatch game marker' }
     if (!(Test-Path $shortcut)) { throw "Missing Start menu entry: $shortcut" }
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     if ($link.TargetPath -ne $executable -or $link.WorkingDirectory -ne $directory) { throw 'Start menu entry has the wrong target or working directory' }
