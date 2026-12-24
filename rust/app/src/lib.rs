@@ -146,6 +146,7 @@ fn run() -> Result<()> {
 /// recorder protocol and all Dota commands stay private to this crate.
 pub mod plugin {
     use super::*;
+    pub use crate::ui::settings::general::GeneralSettings;
     pub use crate::ui::{BuddyApp as Desktop, font_definitions};
     pub use crate::vulkan_overlay::{Bridge, Mode, register_raven};
     use eframe::egui;

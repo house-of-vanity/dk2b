@@ -1,4 +1,5 @@
 //! Static registration, independent game lifetimes and one native window.
+use crate::overlay_renderer::{Capabilities, Mode};
 use crate::shortcuts::{Action, Keys};
 use eframe::egui::*;
 mod settings;
@@ -53,6 +54,8 @@ pub trait Game: eframe::App {
     fn open_editor(&mut self) {}
     fn overlay_action(&mut self, action: Action);
     fn game_settings(&mut self, ui: &mut Ui);
+    fn apply_renderer(&mut self, _mode: Mode) {}
+    fn overlay_controls(&mut self, _ui: &mut Ui) {}
     fn library_settings(&mut self, _: &mut Ui) {}
     fn activate_game(&mut self) {}
     fn resume_game(&mut self) {}
@@ -71,7 +74,7 @@ pub trait Game: eframe::App {
 
 pub trait SharedUi {
     fn agents(&mut self, ctx: &Context, devices: &mut dyn FnMut(&mut Ui, bool));
-    fn general(&mut self, ui: &mut Ui, assistant: bool);
+    fn sync_general(&mut self, general: &dk2b::plugin::GeneralSettings, ctx: &Context);
     fn profile(&mut self, ui: &mut Ui);
     fn notifications(&mut self, ctx: &Context);
 }
@@ -82,6 +85,7 @@ type Prepared = Result<Factory, String>;
 
 pub struct Plugin {
     pub services: bool,
+    pub renderer_caps: fn() -> Capabilities,
     pub id: &'static str,
     pub name: &'static str,
     pub icon: fn() -> IconData,
@@ -152,6 +156,36 @@ impl Registry {
     }
 }
 
+/// A mandatory core-only installation is valid, including on Windows.
+pub fn run_core_only() -> Result<(), Box<dyn std::error::Error>> {
+    struct Core;
+    impl eframe::App for Core {
+        fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+            CentralPanel::default().show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(24.);
+                    ui.heading("Buddy");
+                    ui.add_space(12.);
+                    ui.label("No game plugins installed.");
+                    ui.label(if cfg!(windows) {
+                        "Run the installer again and select Dota 2 or Ravenswatch."
+                    } else {
+                        "Install dk2b-dota2 or dk2b-ravenswatch to add a game."
+                    });
+                });
+            });
+        }
+    }
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_inner_size([480., 220.])
+            .with_icon(dk2b::plugin::icon()),
+        ..Default::default()
+    };
+    eframe::run_native("Buddy", options, Box::new(|_| Ok(Box::new(Core))))?;
+    Ok(())
+}
+
 #[derive(Default)]
 enum State {
     #[default]
@@ -165,6 +199,7 @@ struct Entry {
     plugin: Plugin,
     state: State,
     activated: bool,
+    renderer_applied: Option<Mode>,
     zoom: f32,
 }
 
@@ -267,6 +302,8 @@ struct Host {
     opaque: bool,
     stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     settings: Option<Page>,
+    renderer: Mode,
+    general: dk2b::plugin::GeneralSettings,
     keys: Keys,
     open_library: bool,
     base: std::sync::Arc<Style>,
@@ -300,6 +337,7 @@ impl Host {
                 });
                 Entry {
                     activated: false,
+                    renderer_applied: None,
                     plugin,
                     state: State::Idle,
                     zoom: ctx.zoom_factor(),
@@ -333,6 +371,12 @@ impl Host {
             devices,
             keys,
             settings: None,
+            renderer: Mode::load(),
+            general: if cfg!(test) {
+                dk2b::plugin::GeneralSettings::in_memory(ctx)
+            } else {
+                dk2b::plugin::GeneralSettings::load(ctx)
+            },
             open_library: false,
             base: ctx.style(),
         };
@@ -371,6 +415,53 @@ impl Host {
         ctx.request_repaint();
     }
 
+    fn update_renderers(&mut self) {
+        for entry in &mut self.entries {
+            if let State::Ready(game) = &mut entry.state {
+                if entry.renderer_applied != Some(self.renderer) {
+                    game.apply_renderer(self.renderer);
+                    entry.renderer_applied = Some(self.renderer);
+                }
+            } else {
+                entry.renderer_applied = None;
+            }
+        }
+    }
+
+    fn overlay_settings(&mut self, ui: &mut Ui, ru: bool) {
+        let tr = |en, rus| if ru { rus } else { en };
+        ui.strong(tr("Overlay", "Оверлей"));
+        let caps = self
+            .entries
+            .iter()
+            .map(|e| (e.plugin.renderer_caps)())
+            .reduce(Capabilities::union)
+            .expect("registered games");
+        let before = self.renderer;
+        let width = ui.available_width();
+        self.renderer.picker(ui, width, caps);
+        if self.renderer != before {
+            if let Err(error) = self.renderer.save() {
+                self.renderer = before;
+                toast(ui.ctx(), error.to_string(), true);
+            } else {
+                self.update_renderers();
+            }
+        }
+        let current = &mut self.entries[self.current];
+        let resolved = self.renderer.resolve((current.plugin.renderer_caps)());
+        ui.small(format!(
+            "{}: {}",
+            current.plugin.name,
+            resolved
+                .map(Mode::label)
+                .unwrap_or(tr("Unavailable", "Недоступно"))
+        ));
+        if let State::Ready(game) = &mut current.state {
+            game.overlay_controls(ui);
+        }
+    }
+
     fn show(&mut self, ctx: &Context) {
         let ru = dk2b::plugin::russian(ctx);
         // The Dota daemon is only started by selecting Dota or explicitly
@@ -392,6 +483,13 @@ impl Host {
         }
         let current = self.current;
         self.entries[current].poll(ctx);
+        self.update_renderers();
+        if let Some(index) = self.services
+            && let State::Ready(game) = &mut self.entries[index].state
+            && let Some(shared) = game.shared_ui()
+        {
+            shared.sync_general(&self.general, ctx);
+        }
         let actions = self.keys.poll(ctx, ru);
         let mut selected = None;
         let mut edit = false;
@@ -438,7 +536,7 @@ impl Host {
         if let State::Ready(game) = &mut entry.state
             && game.settings_requested()
         {
-            self.settings = Some(Page::Game);
+            self.settings = Some(Page::Game(current));
         }
         edit |= self.settings_window(ctx, ru);
         show_toast(ctx);

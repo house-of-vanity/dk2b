@@ -22,6 +22,18 @@ use tokio::{
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 pub mod invites;
+pub mod recordings;
+
+/// Typed JSON RPC for game adapters; authorization remains with each protocol.
+pub async fn request_json<Q: serde::Serialize, R: serde::de::DeserializeOwned>(
+    net: &Transport,
+    peer: &str,
+    request: &Q,
+) -> Result<R> {
+    Ok(serde_json::from_slice(
+        &net.request(peer, serde_json::to_vec(request)?).await?,
+    )?)
+}
 
 const ALPN: &[u8] = b"dk2b/party/1";
 const MAX_BYTES: usize = 32 * 1024;

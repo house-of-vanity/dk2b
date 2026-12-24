@@ -77,7 +77,7 @@ fn switch_both_games_at_minimum_and_wide_sizes() {
                 click(&mut host, &ctx, size, gear);
                 assert_eq!(host.settings, Some(Page::General));
                 assert_eq!(start, anchor());
-                for page in [Page::Network, Page::Game, Page::General] {
+                for page in [Page::Game(0), Page::Game(1), Page::General] {
                     click(
                         &mut host,
                         &ctx,
@@ -96,13 +96,6 @@ fn switch_both_games_at_minimum_and_wide_sizes() {
                             rect.size()
                         );
                         assert!(ctx.content_rect().contains_rect(rect));
-                        if page != Page::Game {
-                            assert!(
-                                content.y <= rect.height() + 1.,
-                                "{page:?} {content:?} / {:?}",
-                                rect.size()
-                            );
-                        }
                     }
                     assert_eq!(gear, rect(Id::new("gear-rect")));
                 }
@@ -131,10 +124,10 @@ fn switch_both_games_at_minimum_and_wide_sizes() {
                 let summary = rect(Id::new("device-summary"));
                 assert!(summary.width() <= 291.);
                 click(&mut host, &ctx, size, summary);
-                assert_eq!(host.settings, Some(Page::Network));
+                assert_eq!(host.settings, Some(Page::General));
                 click(&mut host, &ctx, size, rect(Id::new("settings-close")));
                 click(&mut host, &ctx, size, device);
-                assert_eq!(host.settings, Some(Page::Network));
+                assert_eq!(host.settings, Some(Page::General));
                 assert_eq!(device, rect(Id::new("devices-rect")));
                 click(&mut host, &ctx, size, rect(Id::new("settings-close")));
                 assert_eq!(host.settings, None);
@@ -179,12 +172,7 @@ fn ravenswatch_host_does_not_require_or_start_dota_services() {
             ravenswatch_buddy::plugin::from_library(tmp.path().join("rw")).open(&ctx),
             Default::default(),
         )));
-        for page in [
-            None,
-            Some(Page::General),
-            Some(Page::Network),
-            Some(Page::Game),
-        ] {
+        for page in [None, Some(Page::General), Some(Page::Game(index))] {
             host.settings = page;
             for _ in 0..3 {
                 frame(&mut host, &ctx, vec2(1280., 800.), vec![]);

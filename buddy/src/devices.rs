@@ -4,17 +4,15 @@ mod archives;
 use anyhow::{Result, ensure};
 use buddy_net::{Transport, canonical_id, invites};
 use eframe::egui::*;
-use std::{collections::BTreeSet, fs, path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    sync::mpsc,
+    time::Duration,
+};
 use tokio::sync::mpsc as channel;
 
-#[derive(Clone)]
-pub struct Library {
-    pub protocol: &'static [u8],
-    pub originals: PathBuf,
-    pub cache: PathBuf,
-    pub accept: fn(&str) -> bool,
-    pub validate: fn(&mut fs::File) -> Result<()>,
-}
+pub use buddy_net::recordings::{Library, Live};
 
 #[derive(Default, Clone)]
 struct Status {
@@ -428,8 +426,11 @@ async fn service(
     status.id = net.local_id();
     status.message = "Ready".into();
     let _ = events.send(status.clone());
-    let mut interval = tokio::time::interval(Duration::from_secs(60));
-    let mut sync = tokio::task::JoinSet::<(String, Result<usize>)>::new();
+    let mut interval = tokio::time::interval(Duration::from_secs(3));
+    let mut last_history = HashMap::<String, std::time::Instant>::new();
+    let mut live_backoff = HashMap::<String, std::time::Instant>::new();
+    let mut in_flight = BTreeSet::<String>::new();
+    let mut sync = tokio::task::JoinSet::<(String, Result<usize>, bool, bool)>::new();
     let mut invite_tasks = tokio::task::JoinSet::<InviteResult>::new();
     let mut completed = 0;
     let mut failed = 0;
@@ -462,11 +463,11 @@ async fn service(
                         }
                     }
                     Action::Remove(id) => { peers.remove(&id); }
-                    Action::Sync => interval.reset_immediately(),
+                    Action::Sync => { last_history.clear(); live_backoff.clear(); interval.reset_immediately(); },
                     Action::Open => {}
                 }
                 match save_peers(&dir, &file, &mut status, peers) {
-                    Ok(true) => { sync.abort_all(); sync.detach_all(); interval.reset_immediately(); }
+                    Ok(true) => { last_history.clear(); live_backoff.clear(); in_flight.clear(); sync.abort_all(); sync.detach_all(); interval.reset_immediately(); }
                     Ok(false) => {}
                     Err(error) => status.invite_error = Some(error.to_string()),
                 }
@@ -483,7 +484,7 @@ async fn service(
                     Err(error) => Err(error.into()),
                 };
                 match result {
-                    Ok(true) => { sync.abort_all(); sync.detach_all(); interval.reset_immediately(); }
+                    Ok(true) => { last_history.clear(); live_backoff.clear(); in_flight.clear(); sync.abort_all(); sync.detach_all(); interval.reset_immediately(); }
                     Ok(false) => {}
                     Err(error) => status.invite_error = Some(error.to_string()),
                 }
@@ -491,27 +492,54 @@ async fn service(
             Some(request) = incoming.recv() => {
                 if !status.peers.contains(&request.peer) {continue}
                 let lib = lib.clone();
-                let bytes = tokio::task::spawn_blocking(move || archives::reply(&lib,&request.bytes)).await?;
+                let peers = status.peers.clone();
+                let bytes = tokio::task::spawn_blocking(move || archives::reply_authorized(&lib,&request.peer,&peers,&request.bytes)).await?;
                 if let Ok(bytes) = bytes { let _ = request.reply.send(bytes); }
                 continue;
             }
-            _ = interval.tick(), if sync.is_empty() => {
+            _ = interval.tick() => {
                 if status.peers.is_empty() {continue}
-                completed = 0;
-                failed = 0;
-                status.message = "Syncing…".into();
+                if sync.is_empty() { completed=0; failed=0; }
                 for peer in &status.peers {
+                    if in_flight.contains(peer) { continue; }
+                    let history = last_history.get(peer).is_none_or(|last| last.elapsed() >= Duration::from_secs(60));
+                    if !history && live_backoff.get(peer).is_some_and(|last| last.elapsed()<Duration::from_secs(15)) { continue; }
+                    if history { last_history.insert(peer.clone(), std::time::Instant::now()); }
+                    in_flight.insert(peer.clone());
+                    status.message = "Syncing.".into();
                     let (lib,peer,net) = (lib.clone(),peer.clone(),net.clone());
-                    sync.spawn(async move {let result=archives::pull(&net,&peer,&lib).await; (peer,result)});
+                    sync.spawn(async move {
+                        let live_result=archives::pull_live(&net,&peer,&lib).await;
+                        let live_failed=live_result.is_err();
+                        let result = if history {
+                            let history_result = archives::pull(&net,&peer,&lib).await;
+                            match (history_result,live_result) {
+                                (Ok(n), Ok(m)) => Ok(n+m),
+                                (Ok(n), Err(_)) => Ok(n),
+                                (Err(_), Ok(n)) => Ok(n),
+                                (Err(e), Err(_)) => Err(e),
+                            }
+                        } else { live_result };
+                        (peer,result,history,live_failed)
+                    });
                 }
             }
             Some(result) = sync.join_next(), if !sync.is_empty() => {
                 match result {
-                    Ok((peer,Ok(count))) => {status.reachable.insert(peer); completed += count;},
-                    Ok((peer,Err(_))) => {status.reachable.remove(&peer);failed+=1;},
-                    _ => failed += 1,
+                    Ok((peer,result,history,live_failed)) => {
+                        in_flight.remove(&peer);
+                        if live_failed {live_backoff.insert(peer.clone(),std::time::Instant::now());}
+                        else {live_backoff.remove(&peer);}
+                        match result {
+                            Ok(count) => {status.reachable.insert(peer);completed+=count;status.last_sync=Some(std::time::Instant::now());}
+                            Err(_) if history => {status.reachable.remove(&peer);failed+=1;}
+                            // A legacy peer has no LiveList RPC. Its regular
+                            // history sync remains authoritative for presence.
+                            Err(_) => {},
+                        }
+                    }
+                    Err(_) => { in_flight.clear(); failed+=1; }
                 }
-                if sync.is_empty(){status.last_sync=Some(std::time::Instant::now());}
                 status.message = format!("{completed} new · {failed} unavailable");
             }
         }

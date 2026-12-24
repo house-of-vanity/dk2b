@@ -3,8 +3,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Page {
     General,
-    Network,
-    Game,
+    Game(usize),
 }
 
 const GOLD: Color32 = Color32::from_rgb(235, 193, 118);
@@ -106,7 +105,7 @@ impl Host {
         }
         if open || friend_open {
             Popup::close_all(ctx);
-            self.settings = Some(Page::Network);
+            self.settings = Some(Page::General);
         }
     }
 
@@ -136,7 +135,6 @@ impl Host {
                 ui.spacing_mut().button_padding = vec2(6., 3.);
                 ui.spacing_mut().interact_size.y = 22.;
                 let current = self.current;
-                let name = self.entries[current].plugin.name;
                 let narrow = width < 528.;
                 ui.horizontal(|ui| {
                     if !narrow {
@@ -148,12 +146,13 @@ impl Host {
                         );
                         ui.add_space(6.);
                     }
-                    let space = ((ui.available_width() - 54.) / 3.).clamp(78., 145.);
-                    for (tab, label, icon) in [
-                        (Page::General, tr("General", "Общие"), "gear"),
-                        (Page::Network, tr("Connections", "Подключения"), "users"),
-                        (Page::Game, name, "game-controller"),
-                    ] {
+                    let tabs = std::iter::once((Page::General, tr("General", "Общие"), "gear"))
+                        .chain(self.entries.iter().enumerate().map(|(index, entry)| {
+                            (Page::Game(index), entry.plugin.name, "game-controller")
+                        }));
+                    let space = ((ui.available_width() - 54.) / (self.entries.len() + 1) as f32)
+                        .clamp(63., 145.);
+                    for (tab, label, icon) in tabs {
                         let chosen = page == tab;
                         let label = if space > 119. {
                             format!("{}  {label}", dk2b::plugin::glyph(icon))
@@ -205,38 +204,27 @@ impl Host {
                     });
                 });
                 ui.separator();
-                let library = self.entries[current].plugin.library.is_some();
+                // Opening a plugin's settings is an explicit request to prepare it.
+                // Merely opening General never starts a different game.
+                if let Page::Game(index) = page {
+                    self.entries[index].poll(ctx);
+                }
                 let mut paint = |ui: &mut Ui, right: bool| match (page, right) {
-                    (Page::General, side) => {
-                        if !side {
-                            self.keys.panel(ui, ru);
-                        }
-                        if let Some(index) = self.services {
-                            if let State::Ready(game) = &mut self.entries[index].state
-                                && let Some(shared) = game.shared_ui()
-                            {
-                                shared.general(ui, side);
-                            } else if matches!(
-                                self.entries[index].state,
-                                State::Idle | State::Failed(_)
-                            ) {
-                                start |= ui
-                                    .button(tr("Open Dota settings", "Настройки Dota"))
-                                    .clicked();
-                            } else {
-                                ui.spinner();
-                            }
-                        }
+                    (Page::General, false) => {
+                        self.keys.panel(ui, ru);
+                        ui.separator();
+                        self.overlay_settings(ui, ru);
+                        self.general.language_ui(ui);
+                        edit = editor_button(ui, ru);
                     }
-                    (Page::Network, false) => {
+                    (Page::General, true) => {
+                        ui.strong(tr("Connections", "Подключения"));
                         if let Some(devices) = &mut self.devices {
                             devices.open();
                             if devices.panel(ui, ru) {
                                 self.open_library = true;
                             }
                         }
-                    }
-                    (Page::Network, true) => {
                         if let Some(index) = self.services {
                             if let State::Ready(game) = &mut self.entries[index].state
                                 && let Some(shared) = game.shared_ui()
@@ -255,50 +243,54 @@ impl Host {
                                 ui.spinner();
                             }
                         }
-                        ui.add_space(4.);
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                Image::new((
-                                    self.logos
-                                        .iter()
-                                        .zip(&self.entries)
-                                        .find(|(_, e)| e.plugin.library.is_some())
-                                        .map(|(logo, _)| logo.texture.id())
-                                        .unwrap_or(self.logos[current].texture.id()),
-                                    vec2(28., 28.),
-                                ))
-                                .corner_radius(5.),
-                            );
-                            ui.vertical(|ui| {
-                                ui.strong(tr("Shared history", "Общая история"));
-                                ui.small(tr("Private devices only", "Только свои устройства"));
+                        if self
+                            .entries
+                            .iter()
+                            .any(|entry| entry.plugin.library.is_some())
+                        {
+                            ui.add_space(4.);
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    Image::new((
+                                        self.logos
+                                            .iter()
+                                            .zip(&self.entries)
+                                            .find(|(_, e)| e.plugin.library.is_some())
+                                            .map(|(logo, _)| logo.texture.id())
+                                            .unwrap_or(self.logos[current].texture.id()),
+                                        vec2(28., 28.),
+                                    ))
+                                    .corner_radius(5.),
+                                );
+                                ui.vertical(|ui| {
+                                    ui.strong(tr("Shared history", "Общая история"));
+                                    ui.small(tr("Private devices only", "Только свои устройства"));
+                                });
                             });
-                        });
-                        all = ui
-                            .add_sized(
-                                [ui.available_width(), 27.],
-                                Button::new(tr("All recordings   ›", "Все записи   ›"))
-                                    .corner_radius(6.),
-                            )
-                            .clicked();
-                    }
-                    (Page::Game, false) => {
-                        if let State::Ready(game) = &mut self.entries[current].state {
-                            game.game_settings(ui);
+                            all = ui
+                                .add_sized(
+                                    [ui.available_width(), 27.],
+                                    Button::new(tr("All recordings   >", "Все записи   >"))
+                                        .corner_radius(6.),
+                                )
+                                .clicked();
                         }
-                        if library {
-                            edit = editor_button(ui, ru);
-                        }
+                        ui.separator();
+                        self.general.assistant_ui(ui);
                     }
-                    (Page::Game, true) => {
-                        if library {
-                            if let State::Ready(game) = &mut self.entries[current].state {
-                                game.library_settings(ui);
-                            }
-                        } else {
-                            self.keys.panel(ui, ru);
-                            edit = editor_button(ui, ru);
+                    (Page::Game(index), false) => match &mut self.entries[index].state {
+                        State::Ready(game) => game.game_settings(ui),
+                        State::Failed(error) => {
+                            ui.label(error.as_str());
+                        }
+                        _ => {
+                            ui.spinner();
+                        }
+                    },
+                    (Page::Game(index), true) => {
+                        if let State::Ready(game) = &mut self.entries[index].state {
+                            game.library_settings(ui);
                         }
                     }
                 };

@@ -2,6 +2,7 @@
 
 mod devices;
 mod games;
+mod overlay_renderer;
 mod platform;
 mod raven;
 mod shortcuts;
@@ -63,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut registry = platform::Registry::default();
     if enabled.as_ref().is_some_and(|ids| ids.is_empty()) {
-        return Err("No game plugins installed. Install dk2b-dota2 or dk2b-ravenswatch.".into());
+        return platform::run_core_only();
     }
     if !deck && allowed("dota2") {
         registry.register(games::dota());
@@ -137,7 +138,7 @@ fn parse_plugins(text: &str) -> Option<Vec<String>> {
         .map(|l| l.trim().trim_start_matches('\u{feff}').to_ascii_lowercase())
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    (!ids.is_empty()).then_some(ids)
+    Some(ids)
 }
 
 #[test]
@@ -146,7 +147,7 @@ fn plugin_list_ignores_blank_lines_and_bom() {
         parse_plugins("\u{feff}Ravenswatch\r\n\r\n# comment\n"),
         Some(vec!["ravenswatch".to_owned()])
     );
-    assert_eq!(parse_plugins("\n  \n"), None);
+    assert_eq!(parse_plugins("\n  \n"), Some(vec![]));
 }
 
 #[test]

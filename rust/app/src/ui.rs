@@ -5,7 +5,7 @@ mod hotkeys;
 mod kill_feed;
 mod party;
 mod review_draft;
-mod settings;
+pub(crate) mod settings;
 mod timeline;
 mod toasts;
 mod tray;
@@ -344,11 +344,12 @@ impl BuddyApp {
         let test_preview = offline || std::env::var_os("DOKA_UI_PREVIEW").is_some();
         let hotkeys = (!test_preview && crate::plugin::controls(ctx).is_none())
             .then(|| hotkeys::Global::new(ctx, &mut toasts));
-        i18n::install(ctx, config.language);
+        let language = settings::general::hosted_language(ctx).unwrap_or(config.language);
+        i18n::install(ctx, language);
         let tray = if offline {
             None
         } else {
-            match create_tray(config.language) {
+            match create_tray(language) {
                 Ok(tray) => Some(tray),
                 Err(error) => {
                     toasts.warning(format!(
@@ -528,7 +529,10 @@ impl BuddyApp {
                     self.pending_language = None;
                 }
                 if self.pending_language.is_none() {
-                    self.apply_language(ctx, snapshot.language);
+                    self.apply_language(
+                        ctx,
+                        settings::general::hosted_language(ctx).unwrap_or(snapshot.language),
+                    );
                 }
             }
             if snapshot.protocol_version < crate::model::PROTOCOL_VERSION

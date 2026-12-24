@@ -1,7 +1,7 @@
 //! Adapter for the out-of-process recorder. The game supplies RGBA pixels,
 //! the host publishes them via the same Vulkan bridge as the Dota HUD.
 use crate::{platform::Game, shortcuts::Action};
-use dk2b::plugin::{Bridge, Mode, register_raven};
+use dk2b::plugin::{Bridge, register_raven};
 use eframe::egui::*;
 use ravenswatch_buddy::plugin::{Control, Desktop, Paint};
 use std::{
@@ -70,7 +70,37 @@ impl Raven {
             ..self.control
         });
     }
-    fn render_settings(&mut self, ui: &mut Ui) {
+    pub fn apply_renderer(&mut self, mode: crate::overlay_renderer::Mode) {
+        use crate::overlay_renderer::{Capabilities, Mode};
+        let before = self.control;
+        match if mode == Mode::Auto {
+            Some(Mode::Auto)
+        } else {
+            mode.resolve(Capabilities::raven())
+        } {
+            Some(Mode::Vulkan) => {
+                self.control.vulkan = true;
+                self.control.gamescope = Some(false);
+            }
+            Some(Mode::Gamescope) => {
+                self.control.vulkan = false;
+                self.control.gamescope = Some(true);
+            }
+            Some(Mode::Window) | None => {
+                self.control.vulkan = false;
+                self.control.gamescope = Some(false);
+            }
+            Some(Mode::Auto) => {
+                self.control.vulkan = false;
+                self.control.gamescope = None;
+            }
+        }
+        if before != self.control {
+            self.sync();
+        }
+    }
+
+    pub fn overlay_controls_hosted(&mut self, ui: &mut Ui) {
         let ru = dk2b::plugin::russian(ui.ctx());
         let tr = |en, rus| if ru { rus } else { en };
         let before = self.control;
@@ -81,47 +111,6 @@ impl Raven {
             });
         });
         ui.separator();
-        let mut mode = if self.control.vulkan {
-            Mode::Vulkan
-        } else {
-            Mode::Window
-        };
-        ui.horizontal(|ui| {
-            ui.label(tr("Renderer", "Рендер"));
-            let width = ui.available_width().min(204.);
-            mode.picker(ui, width);
-        });
-        self.control.vulkan = mode == Mode::Vulkan;
-        if self.control.vulkan && !before.vulkan {
-            crate::platform::toast(
-                ui.ctx(),
-                tr(
-                    "Restart the game in Vulkan mode",
-                    "Перезапусти игру в режиме Vulkan",
-                ),
-                false,
-            );
-        }
-        #[cfg(target_os = "linux")]
-        if !self.control.vulkan {
-            let options = [
-                (None, tr("Auto", "Авто")),
-                (Some(false), "X11"),
-                (Some(true), "Gamescope"),
-            ];
-            let available = std::env::var_os("STEAM_GAME_DISPLAY_0").is_some()
-                || ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP"]
-                    .iter()
-                    .any(|key| std::env::var(key).as_deref() == Ok("gamescope"));
-            ui.horizontal(|ui| {
-                ui.label(tr("Output", "Вывод"));
-                for (value, label) in options {
-                    ui.add_enabled_ui(value != Some(true) || available, |ui| {
-                        ui.selectable_value(&mut self.control.gamescope, value, label);
-                    });
-                }
-            });
-        }
         let mut opacity = self.control.opacity;
         ui.horizontal(|ui| {
             ui.label(tr("Opacity", "Непрозрачность"));
@@ -213,6 +202,12 @@ impl eframe::App for Raven {
     }
 }
 impl Game for Raven {
+    fn apply_renderer(&mut self, mode: crate::overlay_renderer::Mode) {
+        Raven::apply_renderer(self, mode);
+    }
+    fn overlay_controls(&mut self, ui: &mut Ui) {
+        self.overlay_controls_hosted(ui);
+    }
     fn draw_game(&mut self, ctx: &Context, switch: &mut dyn FnMut(&mut Ui)) {
         while let Ok(result) = self.results.try_recv() {
             if let Err(e) = result {
@@ -238,7 +233,7 @@ impl Game for Raven {
         self.app.background();
     }
     fn game_settings(&mut self, ui: &mut Ui) {
-        self.render_settings(ui);
+        let _ = ui; // Overlay controls are presented by the shared host.
     }
     fn library_settings(&mut self, ui: &mut Ui) {
         self.app.game_settings(ui, dk2b::plugin::russian(ui.ctx()));

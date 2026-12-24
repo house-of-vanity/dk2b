@@ -458,10 +458,7 @@ impl TeamSync {
             peer.pending = Some(token);
             let (transport, peer) = (transport.clone(), id.clone());
             self.calls.spawn(async move {
-                let send = async {
-                    let response = transport.request(&peer, serde_json::to_vec(&call)?).await?;
-                    Ok::<Answer, anyhow::Error>(serde_json::from_slice(&response)?)
-                };
+                let send = crate::party_transport::request_json::<_, Answer>(&transport, &peer, &call);
                 let reply = match send.await {
                     Ok(Answer::Team(r)) => Some(r),
                     _ => None,

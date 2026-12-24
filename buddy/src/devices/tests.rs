@@ -92,3 +92,60 @@ fn pairing_persists_only_resolved_endpoint_ids() -> Result<()> {
     assert_eq!(saved, BTreeSet::from([peer]));
     Ok(())
 }
+
+#[tokio::test]
+async fn ravenswatch_adapter_replicates_live_rows_and_final_zstd_without_duplicates() -> Result<()>
+{
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let mut lib = (crate::games::ravenswatch().library.unwrap())()?;
+    lib.originals = dir.path().join("originals");
+    lib.cache = dir.path().join("paired");
+    fs::create_dir_all(&lib.originals)?;
+    let name = "run-20261223-013000-123456.jsonl";
+    let path = lib.originals.join(name);
+    let row = |i| {
+        serde_json::to_vec(&serde_json::json!({"version":1,"elapsed_ms":i,"snapshot":{"status":"fresh","data":{"sample":i}}})).unwrap()
+    };
+    let mut all = row(1);
+    all.push(b'\n');
+    fs::write(&path, &all)?;
+    let routes = MemoryLookup::new();
+    let (a, mut incoming) =
+        buddy_net::loopback::open(SecretKey::generate(), routes.clone()).await?;
+    let (b, _) = buddy_net::loopback::open(SecretKey::generate(), routes).await?;
+    let origin = a.local_id();
+    let peer = b.local_id();
+    let source = lib.clone();
+    let server = tokio::spawn(async move {
+        let allowed = BTreeSet::from([peer]);
+        while let Some(req) = incoming.recv().await {
+            if let Ok(data) = archives::reply_authorized(&source, &req.peer, &allowed, &req.bytes) {
+                let _ = req.reply.send(data);
+            }
+        }
+    });
+    assert_eq!(archives::pull_live(&b, &origin, &lib).await?, 1);
+    let cache = lib.cache.join(&origin).join("recordings");
+    assert_eq!(fs::read(cache.join(name))?, all);
+    let mut tail = row(2);
+    tail.push(b'\n');
+    all.extend(&tail);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(&tail)?;
+    assert_eq!(archives::pull_live(&b, &origin, &lib).await?, 1);
+    assert_eq!(fs::read(cache.join(name))?, all);
+    let archive = format!("{name}.zst");
+    let compressed = zstd::encode_all(all.as_slice(), 1)?;
+    fs::write(lib.originals.join(&archive), &compressed)?;
+    fs::remove_file(path)?;
+    assert_eq!(archives::pull_live(&b, &origin, &lib).await?, 1);
+    assert!(!cache.join(name).exists());
+    assert_eq!(fs::read(cache.join(archive))?, compressed);
+    assert_eq!(fs::read_dir(&cache)?.count(), 1);
+    server.abort();
+    tokio::join!(a.close(), b.close());
+    Ok(())
+}

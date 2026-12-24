@@ -1,4 +1,5 @@
 //! Composition root. Only this application links both games.
+use crate::overlay_renderer::{Capabilities, Mode};
 use crate::platform::{Game, Plugin};
 use dk2b::plugin as dota;
 use eframe::egui;
@@ -8,6 +9,7 @@ pub fn dota() -> Plugin {
     Plugin {
         id: "dota2",
         services: true,
+        renderer_caps: Capabilities::dota,
         name: "Dota 2",
         icon: dota::icon,
         library: None,
@@ -39,8 +41,8 @@ impl crate::platform::SharedUi for dota::Desktop {
     fn agents(&mut self, ctx: &egui::Context, devices: &mut dyn FnMut(&mut egui::Ui, bool)) {
         self.agents(ctx, devices);
     }
-    fn general(&mut self, ui: &mut egui::Ui, assistant: bool) {
-        self.general_settings(ui, assistant);
+    fn sync_general(&mut self, general: &dota::GeneralSettings, ctx: &egui::Context) {
+        general.sync_dota(self, ctx);
     }
     fn profile(&mut self, ui: &mut egui::Ui) {
         self.party_settings_card(ui);
@@ -55,7 +57,22 @@ impl Game for dota::Desktop {
         Some(self)
     }
     fn game_settings(&mut self, ui: &mut egui::Ui) {
-        self.game_settings(ui);
+        self.game_settings_hosted(ui);
+    }
+    fn library_settings(&mut self, ui: &mut egui::Ui) {
+        self.match_settings(ui);
+    }
+    fn apply_renderer(&mut self, mode: Mode) {
+        if let Some(resolved) = mode.resolve(Capabilities::dota()) {
+            self.apply_hosted_renderer(if resolved == Mode::Vulkan {
+                dota::Mode::Vulkan
+            } else {
+                dota::Mode::Window
+            });
+        }
+    }
+    fn overlay_controls(&mut self, ui: &mut egui::Ui) {
+        self.overlay_controls_hosted(ui);
     }
     fn activate_game(&mut self) {
         if std::env::args()
@@ -92,6 +109,7 @@ pub fn ravenswatch() -> Plugin {
     Plugin {
         id: "ravenswatch",
         services: false,
+        renderer_caps: Capabilities::raven,
         name: "Ravenswatch",
         icon: rw::icon,
         preset: Some(|| {
@@ -107,6 +125,13 @@ pub fn ravenswatch() -> Plugin {
                 originals: root.join("library/recordings"),
                 cache: root.join("paired"),
                 accept: rw::archive_name,
+                live: Some(crate::devices::Live {
+                    accept: |name| {
+                        name.ends_with(".jsonl") && rw::archive_name(&format!("{name}.zst"))
+                    },
+                    completed_name: |name| name.ends_with(".jsonl").then(|| format!("{name}.zst")),
+                    validate: |file| rw::verify_live(file).map_err(|e| anyhow::anyhow!("{e}")),
+                }),
                 validate: |file| rw::verify_archive(file).map_err(|e| anyhow::anyhow!("{e}")),
             })
         }),

@@ -3,6 +3,7 @@ use crate::vulkan_overlay::{Bridge, Mode};
 
 pub(super) struct State {
     pub mode_draft: Option<Mode>,
+    hosted_renderer: Option<Mode>,
     pub setup: Option<std::thread::JoinHandle<anyhow::Result<(Mode, &'static str)>>>,
     config: crate::config::Config,
     context: Option<egui::Context>,
@@ -26,6 +27,7 @@ impl State {
         Self {
             config,
             mode_draft: None,
+            hosted_renderer: None,
             setup: None,
             context: None,
             icons: None,
@@ -85,6 +87,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hosted_selection_only_stages_explicit_setup() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::plugin::offline(&ctx, dir.path().to_path_buf());
+        assert_eq!(app.prefs.mode, Mode::Window);
+        app.apply_hosted_renderer(Mode::Vulkan);
+        assert_eq!(app.vulkan.mode_draft, Some(Mode::Vulkan));
+        assert_eq!(app.prefs.mode, Mode::Window);
+        assert!(app.vulkan.setup.is_none());
+        app.apply_hosted_renderer(Mode::Window);
+        assert!(app.vulkan.mode_draft.is_none());
+        assert!(app.vulkan.setup.is_none());
+        app.vulkan.setup = Some(std::thread::spawn(|| Ok((Mode::Vulkan, "test"))));
+        while !app.vulkan.setup.as_ref().unwrap().is_finished() {
+            std::thread::yield_now();
+        }
+        app.poll_dota_setup();
+        assert_eq!(app.prefs.mode, Mode::Vulkan);
+        assert_eq!(app.vulkan.mode_draft, Some(Mode::Window));
+    }
+
+    #[test]
     fn drag_round_trips_between_game_pixels_and_desktop_points() {
         let game = egui::Rect::from_min_size(egui::pos2(-1440., 80.), egui::vec2(1440., 900.));
         let surface = SurfaceMapping::new(game, [1920, 1080]).unwrap();
@@ -116,6 +140,13 @@ impl SurfaceMapping {
     }
 }
 impl BuddyApp {
+    /// Stage the shared host selection. Actual Steam/GSI changes remain opt-in
+    /// through the existing Apply setup button.
+    pub fn apply_hosted_renderer(&mut self, mode: Mode) {
+        self.vulkan.hosted_renderer = Some(mode);
+        self.vulkan.mode_draft = (self.prefs.mode != mode).then_some(mode);
+    }
+
     pub(super) fn save_dota_setup(&mut self, mode: Mode) {
         if self.vulkan.setup.is_some() {
             return;
@@ -143,7 +174,10 @@ impl BuddyApp {
             match task.join() {
                 Ok(Ok((mode, notice))) => {
                     self.prefs.mode = mode;
-                    self.vulkan.mode_draft = None;
+                    self.vulkan.mode_draft = self
+                        .vulkan
+                        .hosted_renderer
+                        .filter(|desired| *desired != mode);
                     self.vulkan.error = None;
                     self.vulkan.retry_after = Instant::now();
                     self.persist_prefs(false);

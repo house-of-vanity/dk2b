@@ -782,9 +782,8 @@ impl Actor {
             let transport = self.transport.clone();
             out.spawn(async move {
                 for _ in 0..4 {
-                    let call = serde_json::to_vec(&Call::Sync(book.frame(&id, now_ms())))?;
-                    let response = transport.request(&id, call).await?;
-                    if let Answer::Sync(frame) = serde_json::from_slice(&response)? {
+                    let call = Call::Sync(book.frame(&id, now_ms()));
+                    if let Answer::Sync(frame) = crate::party_transport::request_json(&transport, &id, &call).await? {
                         book.receive(&id, frame, now_ms())?;
                     }
                     if !book.queued(&id) {
@@ -802,10 +801,7 @@ impl Actor {
     fn spawn(&mut self, peer: String, call: Call, ping: Option<(String, i64, Instant)>) {
         let transport = self.transport.clone();
         self.calls.spawn(async move {
-            let run = async {
-                let bytes = transport.request(&peer, serde_json::to_vec(&call)?).await?;
-                Ok(serde_json::from_slice(&bytes)?)
-            };
+            let run = crate::party_transport::request_json(&transport, &peer, &call);
             let result = if ping.is_some() {
                 tokio::time::timeout(PING_TIMEOUT, run)
                     .await

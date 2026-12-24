@@ -1,9 +1,8 @@
 mod discovery;
+pub(crate) mod general;
+
 use super::{AiConfig, BuddyApp, ClientCommand, GREEN, MUTED, desktop, diagnostic, lang};
-use crate::{
-    model::{AiProvider, PartyCommand},
-    phosphor::glyph,
-};
+use crate::{model::PartyCommand, phosphor::glyph};
 use eframe::egui::{self, Align, Button, Layout, RichText, TextEdit, Ui, vec2};
 
 #[derive(Default)]
@@ -181,234 +180,25 @@ impl BuddyApp {
     }
 
     fn assistant_settings(&mut self, ui: &mut Ui) {
-        let l = lang(ui);
-        card(ui, |ui| {
-            heading(
-                ui,
-                "brain",
-                l.text("AI coach"),
-                Some((&mut self.config.enabled, l.text("Enable AI coach"))),
-            );
-            ui.horizontal(|ui| {
-                let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
-                for (provider, name) in [
-                    (AiProvider::Openai, "OpenAI API"),
-                    (AiProvider::Claude, "Claude CLI"),
-                    (AiProvider::Codex, "Codex CLI"),
-                ] {
-                    if ui
-                        .add_sized(
-                            [width, 22.],
-                            Button::selectable(self.config.provider == provider, name),
-                        )
-                        .clicked()
-                    {
-                        self.config.provider = provider;
-                    }
-                }
-            });
-            if self.config.provider == AiProvider::Openai {
-                self.openai_fields(ui);
+        let request = general::assistant_form(
+            ui,
+            &mut self.config,
+            &mut self.settings_ui.models,
+            &self.settings_ui.saved_ai,
+            self.settings_ui.saving_ai.is_some(),
+            &mut |notice| match notice {
+                general::Notice::Error(message) => self.toasts.error(message),
+                general::Notice::Warning(message) => self.toasts.warning(message),
+                general::Notice::Success(label) => self.toasts.success(label),
+            },
+        );
+        if let Some(draft) = request {
+            if self.tx.send(ClientCommand::SaveAi(draft.clone())).is_ok() {
+                self.settings_ui.saving_ai = Some(draft);
             } else {
-                let (path, model, hint) = match self.config.provider {
-                    AiProvider::Claude => (
-                        &mut self.config.claude_path,
-                        &mut self.config.claude_model,
-                        "claude",
-                    ),
-                    _ => (
-                        &mut self.config.codex_path,
-                        &mut self.config.codex_model,
-                        "codex",
-                    ),
-                };
-                property(ui, l.text("CLI executable"), |ui| {
-                    edit(ui, hint, path, hint, false, 0.);
-                });
-                property(ui, l.text("Model"), |ui| {
-                    edit(
-                        ui,
-                        &format!("{hint}_model"),
-                        model,
-                        l.text("CLI default"),
-                        false,
-                        0.,
-                    );
-                });
-            }
-            ui.checkbox(
-                &mut self.config.tools_enabled,
-                l.text("History and reference"),
-            )
-            .on_hover_text(l.text("Match history and game reference"));
-            self.ai_save(ui);
-        });
-    }
-    fn openai_fields(&mut self, ui: &mut Ui) {
-        let l = lang(ui);
-        let cfg = &mut self.config;
-        let models = &mut self.settings_ui.models;
-        let gap = ui.spacing().item_spacing.x;
-        let mut check = false;
-        property(ui, l.text("API endpoint"), |ui| {
-            edit(
-                ui,
-                "api_endpoint",
-                &mut cfg.base_url,
-                "https://…/v1",
-                false,
-                26. + gap,
-            );
-            check = action(
-                ui,
-                if models.busy() {
-                    "hourglass"
-                } else {
-                    "arrow-clockwise"
-                },
-                l.text(if models.busy() {
-                    "Checking…"
-                } else {
-                    "Connect and list available models"
-                }),
-                !models.busy() && !cfg.base_url.trim().is_empty(),
-            )
-            .clicked();
-        });
-        property(ui, l.text("API key"), |ui| {
-            // Render the reveal button first so the secret is visible only while held.
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let held =
-                    action(ui, "eye", l.text("Hold to show key"), true).is_pointer_button_down_on();
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    edit(
-                        ui,
-                        "api_key",
-                        &mut cfg.api_key,
-                        l.text("Optional"),
-                        !held,
-                        0.,
-                    );
-                });
-            });
-        });
-        let was_busy = models.busy();
-        models.sync(&cfg.base_url, &cfg.api_key);
-        if was_busy && !models.busy() {
-            match &models.result {
-                Some(Err(error)) => self.toasts.error(error.label(l)),
-                Some(Ok(list)) if list.is_empty() => self.toasts.warning(
-                    l.text("The server lists no models. Enter an ID above.")
-                        .into(),
-                ),
-                Some(Ok(_)) => self.toasts.success("Model list updated"),
-                None => {}
+                self.toasts.error("Daemon connection worker stopped".into());
             }
         }
-        if check {
-            models.start(cfg.base_url.clone(), cfg.api_key.clone(), ui.ctx().clone());
-        }
-        property(ui, l.text("Model"), |ui| {
-            let list = models
-                .result
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            edit(
-                ui,
-                "openai_model",
-                &mut cfg.model,
-                l.text("Enter a model ID"),
-                false,
-                26. + gap,
-            );
-            let picker = ui
-                .add_enabled_ui(!list.is_empty(), |ui| {
-                    ui.spacing_mut().icon_spacing = 0.;
-                    ui.spacing_mut().icon_width = 14.;
-                    egui::ComboBox::from_id_salt("available_models")
-                        .width(26.)
-                        .height(200.)
-                        .show_ui(ui, |ui| {
-                            ui.set_width(240.);
-                            for name in list {
-                                if ui
-                                    .add(Button::selectable(cfg.model == *name, name).truncate())
-                                    .on_hover_text(name)
-                                    .clicked()
-                                {
-                                    cfg.model.clone_from(name);
-                                }
-                            }
-                        })
-                        .response
-                })
-                .inner;
-            picker.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::ComboBox,
-                    !list.is_empty(),
-                    l.text("Choose from list"),
-                )
-            });
-            picker.on_hover_text(if list.is_empty() {
-                l.text("Connect and list available models").to_owned()
-            } else {
-                l.format("Models available: {0}", &[list.len().to_string()])
-            });
-        });
-        property(ui, l.text("Token limit"), |ui| {
-            ui.add_sized(
-                [68., 22.],
-                egui::DragValue::new(&mut cfg.max_tokens)
-                    .range(1024..=32768)
-                    .speed(128.),
-            )
-            .on_hover_text(l.text("Output token limit"));
-        });
-        // Display the feature in its positive form; the provider stores its inverse.
-        let mut thinking = !cfg.disable_thinking;
-        if ui
-            .checkbox(&mut thinking, l.text("Thinking"))
-            .on_hover_text(l.text("Requires server support."))
-            .changed()
-        {
-            cfg.disable_thinking = !thinking;
-        }
-    }
-
-    fn ai_save(&mut self, ui: &mut Ui) {
-        let l = lang(ui);
-        let pending = self.settings_ui.saving_ai.is_some();
-        let dirty = self.config != self.settings_ui.saved_ai;
-        ui.scope(|ui| {
-            if !dirty {
-                ui.set_invisible();
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add_enabled(
-                            !pending,
-                            desktop::primary(l.text(if pending { "Saving…" } else { "Save" }))
-                                .min_size(vec2(80., 22.)),
-                        )
-                        .clicked()
-                    {
-                        self.config.base_url = self.config.base_url.trim().to_owned();
-                        self.config.api_key = self.config.api_key.trim().to_owned();
-                        let draft = self.config.clone();
-                        if self.tx.send(ClientCommand::SaveAi(draft.clone())).is_ok() {
-                            self.settings_ui.saving_ai = Some(draft);
-                        } else {
-                            self.toasts.error("Daemon connection worker stopped".into());
-                        }
-                    }
-                })
-            });
-        });
     }
 
     fn interface_settings(&mut self, ui: &mut Ui) {
@@ -427,30 +217,26 @@ impl BuddyApp {
 
     fn language_settings(&mut self, ui: &mut Ui) {
         let l = lang(ui);
-        card(ui, |ui| {
-            heading(ui, "gear", l.text("Interface"), None);
-            property(ui, l.text("Language"), |ui| {
-                egui::ComboBox::from_id_salt("interface_language")
-                    .width(ui.available_width())
-                    .truncate()
-                    .selected_text(l.locale().name)
-                    .show_ui(ui, |ui| {
-                        for locale in crate::i18n::LOCALES {
-                            let choice = locale.language();
-                            if ui.selectable_label(l == choice, locale.name).clicked()
-                                && l != choice
-                            {
-                                self.apply_language(ui.ctx(), choice);
-                                self.pending_language = Some(choice);
-                                self.send(ClientCommand::SetLanguage(choice));
-                            }
-                        }
-                    });
-            });
-        });
+        if let Some(choice) = general::language_choice(ui, l) {
+            self.apply_language(ui.ctx(), choice);
+            self.pending_language = Some(choice);
+            self.send(ClientCommand::SetLanguage(choice));
+        }
+    }
+
+    pub fn match_settings_hosted(&mut self, ui: &mut Ui) {
+        self.match_settings(ui);
     }
 
     pub fn game_settings(&mut self, ui: &mut Ui) {
+        self.dota_game_settings(ui, false);
+    }
+
+    pub fn game_settings_hosted(&mut self, ui: &mut Ui) {
+        self.dota_game_settings(ui, true);
+    }
+
+    fn dota_game_settings(&mut self, ui: &mut Ui, hosted: bool) {
         let controls = crate::plugin::controls(ui.ctx());
         let keys = controls
             .as_ref()
@@ -463,7 +249,11 @@ impl BuddyApp {
                 ui,
                 "eye",
                 l.text("Dota 2 connection and overlay"),
-                Some((&mut self.overlay, keys[0])),
+                if hosted {
+                    None
+                } else {
+                    Some((&mut self.overlay, keys[0]))
+                },
             );
             let recent = self
                 .snapshot
@@ -507,7 +297,20 @@ impl BuddyApp {
                         .sense(egui::Sense::hover()),
                 )
                 .on_hover_text(&details);
-                draft.picker(ui, ui.available_width());
+                if hosted {
+                    if draft != self.prefs.mode {
+                        ui.label(format!(
+                            "{} -> {}",
+                            l.text(self.prefs.mode.label()),
+                            l.text(draft.label())
+                        ))
+                        .on_hover_text(l.text("Apply setup"));
+                    } else {
+                        ui.label(l.text(draft.label()));
+                    }
+                } else {
+                    draft.picker(ui, ui.available_width());
+                }
             });
             ui.horizontal_wrapped(|ui| {
                 if desktop::text_action(ui, "floppy-disk", l.text("Apply setup"), self.vulkan.setup.is_none())
@@ -529,45 +332,66 @@ impl BuddyApp {
             if before != draft {
                 self.vulkan.mode_draft = Some(draft);
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                desktop::switch(ui, &mut self.interactive, l.text("Use mouse in overlay"))
-                    .on_hover_text(l.text(
-                        "Turn off to use the mouse in Dota. Alt+I switches between game and overlay."
-                    ).replace("Alt+I", keys[1]));
-                ui.small(keys[1]);
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.horizontal(|ui| {
-                    ui.small(l.text("Transparency"));
-                    Self::opacity_control(ui, &mut self.prefs.opacity);
-                });
-                ui.horizontal(|ui| {
-                    ui.small(l.text("Scale"));
-                    let index = self.prefs.compact as usize;
-                    Self::percent_input(
-                        ui,
-                        "arrows-out",
-                        "Scale",
-                        &mut self.prefs.scale_percent[index],
-                        60..=250,
-                    );
-                });
-            });
-            if desktop::text_action(ui, "crosshair", l.text("Reset position"), true).clicked() {
-                self.prefs.position = [30., 70.];
-                self.prefs.vulkan_position = [30., 70.];
-                if let Some(viewport) = self.overlay_viewport {
-                    ui.ctx().send_viewport_cmd_to(
-                        viewport,
-                        egui::ViewportCommand::OuterPosition(egui::pos2(30., 70.)),
-                    );
-                }
-                self.toasts.success("Overlay position reset");
+            if !hosted {
+                self.draw_overlay_controls(ui, keys);
             }
         });
     }
-    fn match_settings(&mut self, ui: &mut Ui) {
+
+    pub fn overlay_controls_hosted(&mut self, ui: &mut Ui) {
+        let controls = crate::plugin::controls(ui.ctx());
+        let keys = controls
+            .as_ref()
+            .map(|(n, _)| [n[0].as_str(), n[1].as_str()])
+            .unwrap_or(["Alt+D", "Alt+I"]);
+        let language = lang(ui);
+        ui.checkbox(&mut self.overlay, language.text("Show overlay"));
+        self.draw_overlay_controls(ui, keys);
+    }
+
+    fn draw_overlay_controls(&mut self, ui: &mut Ui, keys: [&str; 2]) {
+        let l = lang(ui);
+        ui.separator();
+        ui.horizontal(|ui| {
+            desktop::switch(ui, &mut self.interactive, l.text("Use mouse in overlay"))
+                .on_hover_text(
+                l.text(
+                    "Turn off to use the mouse in Dota. Alt+I switches between game and overlay.",
+                )
+                .replace("Alt+I", keys[1]),
+            );
+            ui.small(keys[1]);
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
+                ui.small(l.text("Transparency"));
+                Self::opacity_control(ui, &mut self.prefs.opacity);
+            });
+            ui.horizontal(|ui| {
+                ui.small(l.text("Scale"));
+                let index = self.prefs.compact as usize;
+                Self::percent_input(
+                    ui,
+                    "arrows-out",
+                    "Scale",
+                    &mut self.prefs.scale_percent[index],
+                    60..=250,
+                );
+            });
+        });
+        if desktop::text_action(ui, "crosshair", l.text("Reset position"), true).clicked() {
+            self.prefs.position = [30., 70.];
+            self.prefs.vulkan_position = [30., 70.];
+            if let Some(viewport) = self.overlay_viewport {
+                ui.ctx().send_viewport_cmd_to(
+                    viewport,
+                    egui::ViewportCommand::OuterPosition(egui::pos2(30., 70.)),
+                );
+            }
+            self.toasts.success("Overlay position reset");
+        }
+    }
+    pub fn match_settings(&mut self, ui: &mut Ui) {
         let l = lang(ui);
         card(ui, |ui| {
             let Some(snapshot) = self.snapshot.clone() else {

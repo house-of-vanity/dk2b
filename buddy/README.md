@@ -30,17 +30,17 @@ a matching dk2b layer beside the executable as described in
 
 The gold gear opens the same settings window from either game.
 
-* **General** contains language, AI, diagnostics and the two global shortcuts.
-  Click a binding, press the new chord, or press Escape to cancel. A failed
-  registration leaves the old binding in place. If another application owns
-  a startup shortcut, Buddy retries and can still use it in the foreground.
+* **General** contains language, AI, diagnostics, overlay rendering, global
+  shortcuts and Connections (private devices and, where the Dota Party service
+  is available, the friend profile). The shared renderer selection is persisted
+  once for Buddy; each plugin resolves supported native outputs. Dota needs its
+  explicit **Apply setup** action to change Steam launch options.
+* Every installed game has its own tab with only game-specific setup and library
+  controls. Ravenswatch retains its original recording format and library.
+* Click a shortcut binding, press the new chord, or press Escape to cancel.
+  A failed registration leaves the old binding in place. If another application
+  owns a startup shortcut, Buddy retries and can still use it in the foreground.
   Shortcuts are saved under the Buddy local data directory in `shortcuts.json`.
-* **Connections** links personal devices and manages the public friend profile.
-  Open **Friends** on the bottom bar to manage requests, presence and live
-  matches. A profile ID and a private device ID are separate.
-* The game tab includes the widget editor and renderer. Dota setup keeps its
-  Steam launch option and GSI checks. The Ravenswatch controls also cover
-  recording and library selection.
 
 Alt+D toggles visibility. Alt+I shows the active HUD and toggles mouse control.
 Drag the HUD and press the shortcut again to return input to the game. Keep
@@ -103,18 +103,19 @@ Codes expire after five minutes; the Mainline DHT resolves the signed public
 Iroh ID. Verify each code on your own screen before pairing. Both devices must
 still explicitly pair with each other. Full endpoint IDs remain supported via
 the code button's context menu.
-This grants read access to completed recordings including recorded player names.
+This grants read access to active and completed Ravenswatch recordings including recorded player names.
 Both computers need to be online together to exchange files. Select **All recordings**
 to open the Ravenswatch feed. Former remote libraries are local caches only.
 No SSH client, account or key is used.
 
 The two-way allowlist is separate from Dota contacts. The service uses a persistent
-local endpoint key and a dedicated iroh protocol. It polls once a minute and when
+local endpoint key and a dedicated iroh protocol. It checks live records approximately every three seconds, completed history once a minute and when
 **Sync** is pressed. The footer shows responding devices over paired devices,
 excluding this computer. The count uses the most recent sync and expires after
-130 seconds without a completed check. It transfers only original completed
-`run-YYYYMMDD-HHMMSS-ffffff.jsonl.zst` recordings. Active runs, save profiles,
-credentials, and other devices' cached copies are excluded. The initial limits
+130 seconds without a completed check. It transfers original completed
+`run-YYYYMMDD-HHMMSS-ffffff.jsonl.zst` recordings and validated complete lines from active
+`run-YYYYMMDD-HHMMSS-ffffff.jsonl` recordings. Active prefixes resume on reconnect and are replaced
+by the final archive without a duplicate. Save profiles, credentials and other devices' cached copies are excluded. The initial limits
 are 64 MiB compressed, 256 MiB expanded per recording, 128 new files per pass,
 8 GiB cached per peer and 16 peers. Completed files are treated as immutable.
 Unpairing stops transfers. Downloaded files remain in `paired/<device>/recordings`
@@ -145,3 +146,5 @@ python scripts/update_ability_readiness.py --cache-dir target/new-patch
 python scripts/update_combat_mechanics.py --cache-dir target/new-patch
 python scripts/update_hero_roster.py --cache-dir target/new-patch
 ```
+
+See [plugin sync boundaries](../docs/plugin-sync.md) for the shared API and remaining Dota history and headless-service boundaries.
