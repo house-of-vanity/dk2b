@@ -4685,3 +4685,39 @@ Invalid invite identity signature	Подпись кода недействите
 Invalid invite record	Недействительная запись кода
 Invalid invite expiry	Недействительный срок действия кода
 Show overlay	Показывать оверлей
+Observed kills and deaths may be incomplete	Убийства и смерти могут быть записаны неполно
+No observed data	Нет данных
+Match graphs	Графики матча
+Team gold lead	Разница в золоте
+Team kill lead	Разница по убийствам
+First observed in inventory	Впервые замечено в инвентаре
+Item acquisitions	Появление предметов
+Spell status at death	Спеллы в момент смерти
+Observed ready for {0}	Готов наблюдался {0}
+Movement and item timings	Маршрут и предметы
+No observed hero positions	Нет координат героя
+Observed-position map (normalized, not game terrain)	Карта наблюдаемых позиций (схема, не ландшафт)
+Observed death position	Место смерти
+Observed hero position	Позиция героя
+Observed alive time by location	Время в живых по зонам
+Insufficient continuous observations	Недостаточно данных
+Top lane	Верхняя линия
+Mid lane	Средняя линия
+Bottom lane	Нижняя линия
+Location not classified	Зона не определена
+Unknown location	Неизвестное место
+First observed item appearances	Первые появления предметов
+Not confirmed purchase times; starting inventory excluded	Время покупки не подтверждено; стартовый инвентарь исключён
+No new durable items observed	Новых постоянных предметов не замечено
+Heat: observed position time through selected snapshot (15 s buckets)	Тепловая карта: время присутствия до снимка (15 с)
+Earlier heat samples omitted (sample limit)	Ранние точки опущены (лимит)
+Totals across recorded match	Всего за матч
+Last observed alive at {0}	Последний снимок живого {0}
+First observed dead at {0}	Первый снимок мёртвого {0}
+Cooldown ended {0} ago (observed)	Кулдаун окончился {0} назад (наблюдение)
+World-coordinate schematic (+/- 10000, not game terrain)	Схема мировых координат (+/- 10000, не ландшафт)
+Heat intensity (relative dwell)	Плотность присутствия
+Observed minimum	Минимум по логу
+Total gold	Всего золота
+Final recorded stats	Итоговые записанные данные
+Last observed at {0}	Последнее наблюдение {0}

@@ -78,13 +78,101 @@ pub fn packet(
                 });
             });
             if inline_slots {
-                ui.vertical(|ui| archive_slots(ui, v, icons, knowledge, focus));
+                ui.vertical(|ui| archive_slots(ui, v, icons, knowledge, focus, false));
             }
         });
         if !inline_slots {
-            archive_slots(ui, v, icons, knowledge, focus);
+            archive_slots(ui, v, icons, knowledge, focus, false);
         }
     });
+}
+
+/// Larger desktop card for both current and archived game reviews; tactical HUD
+/// widgets keep their existing compact geometry and readiness semantics.
+pub(crate) fn review_packet(
+    ui: &mut egui::Ui,
+    v: &Value,
+    icons: &mut Icons,
+    knowledge: &ChatText,
+    _archive: bool,
+) {
+    let hero = v["hero"]["name"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches("npc_dota_hero_");
+    ui.horizontal_top(|ui| {
+        portrait(ui, icons, knowledge, hero, egui::vec2(50., 33.), 1.);
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(crate::history_row::hero_name(hero, knowledge, lang(ui)))
+                        .size(15.)
+                        .strong(),
+                );
+                ui.label(
+                    RichText::new(format!("{} {}", tr(ui, "Lv"), num(v, "/hero/level")))
+                        .color(GOLD),
+                );
+                respawn(ui, v);
+                effects(ui, v);
+                if v.pointer("/map/paused").and_then(Value::as_bool) == Some(true) {
+                    ui.label(RichText::new(tr(ui, "PAUSED")).color(GOLD));
+                }
+                if let Some(bb) = v
+                    .pointer("/hero/buyback_cost")
+                    .and_then(Value::as_u64)
+                    .filter(|n| *n > 0)
+                {
+                    let cd = v
+                        .pointer("/hero/buyback_cooldown")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    ui.label(
+                        RichText::new(if cd > 0 {
+                            format!("{} {cd}{}", tr(ui, "BB"), tr(ui, "s"))
+                        } else {
+                            format!("{} {bb}{}", tr(ui, "BB"), tr(ui, "g"))
+                        })
+                        .color(GOLD),
+                    )
+                    .hud_hover(tr(ui, "Buyback cost / remaining cooldown"));
+                }
+            });
+            bars(ui, v, 1., 11.);
+        });
+    });
+    ui.add_space(2.);
+    let label_width = ui.available_width();
+    let mut stats = combat_stats(v, lang(ui)).to_vec();
+    stats.push((tr(ui, "XPM"), num(v, "/player/xpm"), Color32::WHITE));
+    let cols = if label_width >= 420. { 5 } else { 3 };
+    for row in stats.chunks(cols) {
+        ui.horizontal(|ui| {
+            let width =
+                (label_width - (cols - 1) as f32 * ui.spacing().item_spacing.x) / cols as f32;
+            for (label, value, color) in row {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(width, 27.), egui::Sense::hover());
+                let p = ui.painter_at(r);
+                p.rect_filled(r, 3., Color32::from_rgb(46, 37, 35));
+                p.text(
+                    r.left_top() + egui::vec2(4., 1.),
+                    Align2::LEFT_TOP,
+                    *label,
+                    FontId::proportional(9.),
+                    MUTED,
+                );
+                p.text(
+                    r.left_bottom() + egui::vec2(4., -1.),
+                    Align2::LEFT_BOTTOM,
+                    value,
+                    FontId::proportional(14.),
+                    *color,
+                );
+            }
+        });
+    }
+    ui.add_space(2.);
+    archive_slots(ui, v, icons, knowledge, 0., true);
 }
 
 fn hero_vitals(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &ChatText, focus: f32) {
@@ -154,6 +242,7 @@ fn archive_slots(
     icons: &mut Icons,
     knowledge: &ChatText,
     focus: f32,
+    historical: bool,
 ) {
     let abilities = ability_slots(v);
     // Each row has a label and up to eight slots. Size them together so the last
@@ -169,8 +258,14 @@ fn archive_slots(
         })
         .fold(38., f32::max);
     let width = ui.available_width();
-    let tile_width = ((width - label_width) / 8.0 - ui.spacing().item_spacing.x)
-        .clamp(17.0, egui::lerp(32.0..=27.0, focus));
+    let tile_width = ((width - label_width) / 8.0 - ui.spacing().item_spacing.x).clamp(
+        17.0,
+        if historical {
+            34.
+        } else {
+            egui::lerp(32.0..=27.0, focus)
+        },
+    );
     let tile_height = tile_width * 0.78;
     let mut tiles = TileContext {
         icons,
@@ -178,6 +273,7 @@ fn archive_slots(
         hero: &v["hero"],
         opacity: 1.0,
         size: egui::vec2(tile_width, tile_height),
+        historical,
     };
     let label = |ui: &mut egui::Ui, text: &str| {
         let (rect, _) =
@@ -205,16 +301,17 @@ fn archive_slots(
 }
 
 pub(crate) fn kda(v: &Value) -> String {
-    format!("{}/{}/{}", num(v, "/player/kills"), num(v, "/player/deaths"), num(v, "/player/assists"))
+    format!(
+        "{}/{}/{}",
+        num(v, "/player/kills"),
+        num(v, "/player/deaths"),
+        num(v, "/player/assists")
+    )
 }
 
 fn combat_stats(v: &Value, language: Language) -> [(&'static str, String, Color32); 4] {
     [
-        (
-            language.text("K / D / A"),
-            kda(v),
-            Color32::WHITE,
-        ),
+        (language.text("K / D / A"), kda(v), Color32::WHITE),
         (language.text("GOLD"), num(v, "/player/gold"), GOLD),
         (
             language.text("LH / DN"),
@@ -346,8 +443,7 @@ pub(crate) fn ability_slots(v: &Value) -> Vec<(&String, &Value)> {
     let mut abilities: Vec<_> = abilities
         .iter()
         .filter(|(slot, a)| {
-            slot.starts_with("ability")
-                && crate::readiness::spell_timing::visible_ability(a)
+            slot.starts_with("ability") && crate::readiness::spell_timing::visible_ability(a)
         })
         .collect();
     abilities.sort_by_key(|(slot, _)| {
@@ -483,6 +579,7 @@ struct TileContext<'a> {
     hero: &'a Value,
     opacity: f32,
     size: egui::Vec2,
+    historical: bool,
 }
 fn tile(
     ui: &mut egui::Ui,
@@ -494,7 +591,11 @@ fn tile(
 ) {
     let opacity = context.opacity;
     let status = context.knowledge.with_definition(kind, name, |definition| {
-        crate::readiness::state(kind, value, context.hero, definition)
+        if context.historical {
+            crate::readiness::overview_state(kind, value, context.hero, definition)
+        } else {
+            crate::readiness::state(kind, value, context.hero, definition)
+        }
     });
     let icons = &mut *context.icons;
     let ultimate =
@@ -611,6 +712,13 @@ fn tile(
         rect,
         kind,
         name,
-        Some((status.text(lang(ui)), color)),
+        Some((
+            if context.historical && context.hero["alive"] == false && status == State::Ready {
+                format!("{}: 0 {}", tr(ui, "Cooldown"), tr(ui, "s"))
+            } else {
+                status.text(lang(ui))
+            },
+            color,
+        )),
     );
 }

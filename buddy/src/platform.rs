@@ -55,6 +55,8 @@ pub trait Game: eframe::App {
     fn overlay_action(&mut self, action: Action);
     fn game_settings(&mut self, ui: &mut Ui);
     fn apply_renderer(&mut self, _mode: Mode) {}
+    /// Retain a clone if the game needs optional AI-assisted features.
+    fn sync_ai(&mut self, _service: &dk2b::plugin::ai::AiAccess) {}
     fn overlay_controls(&mut self, _ui: &mut Ui) {}
     fn library_settings(&mut self, _: &mut Ui) {}
     fn activate_game(&mut self) {}
@@ -335,6 +337,7 @@ struct Host {
     settings: Option<Page>,
     renderer: Mode,
     general: dk2b::plugin::GeneralSettings,
+    ai: dk2b::plugin::ai::AiAccess,
     keys: Keys,
     open_library: bool,
     base: std::sync::Arc<Style>,
@@ -403,6 +406,7 @@ impl Host {
             keys,
             settings: None,
             renderer: Mode::load(),
+            ai: Default::default(),
             general: if cfg!(test) {
                 dk2b::plugin::GeneralSettings::in_memory(ctx)
             } else {
@@ -512,6 +516,12 @@ impl Host {
         }
         let current = self.current;
         self.entries[current].poll(ctx);
+        self.ai.update(self.general.ai_config());
+        for entry in &mut self.entries {
+            if let State::Ready(game) = &mut entry.state {
+                game.sync_ai(&self.ai);
+            }
+        }
         fit_desktop(ctx, self.gamescope);
         self.update_renderers();
         if let Some(index) = self.services

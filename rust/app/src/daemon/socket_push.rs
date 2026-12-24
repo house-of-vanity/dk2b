@@ -28,6 +28,15 @@ impl Full {
         if !same_update(&self.before, live)
             && let Some(update) = live
         {
+            if snapshot.live_match_id != update.match_id {
+                // A fast GSI push can supersede an in-flight full snapshot.
+                // Never associate the previous game's analytics with the new game.
+                snapshot.live_graphs.clear();
+                snapshot.live_activity = Default::default();
+                snapshot.live_death_analytics = Default::default();
+                snapshot.live_combat = None;
+                snapshot.live_timeline = Default::default();
+            }
             snapshot.live_match_id = update.match_id;
             snapshot.health.last_received = update.last_received;
             snapshot.live.clone_from(&update.live);

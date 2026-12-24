@@ -65,6 +65,9 @@ pub(super) fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::Te
         ai_requests: vec![job],
         matches: vec![summary.clone()],
         selected: Some(MatchDetail {
+            activity: Default::default(),
+            death_analytics: Default::default(),
+            graphs: Default::default(),
             combat: Default::default(),
             snapshot_bytes: Some(12_300_000),
             summary,
@@ -232,7 +235,7 @@ fn frame_at(
 }
 
 #[test]
-fn live_chat_grows_over_the_shop_with_visible_margins_and_an_anchored_composer() {
+fn live_overview_has_full_width_input_and_expands_only_on_focus() {
     use crate::model::{OverlayPlan, PurchaseOption};
     for size in [egui::vec2(640., 480.), egui::vec2(1200., 760.)] {
         let (mut app, _commands, _dir) = archived_app();
@@ -254,55 +257,45 @@ fn live_chat_grows_over_the_shop_with_visible_margins_and_an_anchored_composer()
             ..Default::default()
         });
         let ctx = egui::Context::default();
-        let draw = |app: &mut BuddyApp, time, events| frame_at(&ctx, app, size, events, Some(time));
-        draw(&mut app, 0., vec![]);
-        let base = draw(&mut app, 0.01, vec![]);
-        let piece = |labels: &[Label], name: &str| visible(labels, name, size).rect;
-        assert!(piece(&base, "Sniper").bottom() < piece(&base, "Assistant").top());
-        let composer = piece(&base, "Ask about this match…");
-        let initial = piece(&base, "Assistant").top();
-        let picks = ["Blink", "Black King Bar", "Refresher", "Force Staff"];
-        for name in picks {
-            assert!(piece(&base, name).bottom() < initial);
+        frame(&ctx, &mut app, size, vec![]);
+        let base = frame(&ctx, &mut app, size, vec![]);
+        let input = visible(&base, "Ask about this match…", size).rect;
+        visible(&base, "Sniper", size);
+        assert!(input.left() < 30.);
+        assert!(!base.iter().any(|label| label.text == "Assistant"));
+        if size.x > 1000. {
+            for name in ["Blink", "Black King Bar", "Refresher", "Force Staff"] {
+                visible(&base, name, size);
+            }
         }
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        let press = |app: &mut BuddyApp, pos, time| {
-            draw(
-                app,
-                time,
-                vec![egui::Event::PointerMoved(pos), button(pos, true)],
-            );
-            draw(app, time + 0.01, vec![button(pos, false)]);
-        };
-        press(&mut app, piece(&base, "Assistant").center(), 1.);
-        let mid = draw(&mut app, 1.11, vec![egui::Event::Text("live draft".into())]);
+        click(&ctx, &mut app, size, input.center());
+        let open = frame(&ctx, &mut app, size, vec![]);
+        visible(&open, "Assistant", size);
+        assert_eq!(visible(&open, "Ask about this match…", size).rect, input);
+        frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::Text("live draft".into())],
+        );
         assert_eq!(app.question, "live draft");
         app.question.clear();
-        let open = draw(&mut app, 1.211, vec![]);
-        let expanded = piece(&open, "Assistant").top();
-        assert!(
-            initial > piece(&mid, "Assistant").top() && piece(&mid, "Assistant").top() > expanded
+        frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
         );
-        assert!(initial - expanded > 100.);
-        assert!(piece(&open, "Sniper").center().y < expanded);
-        assert!(composer.left() > size.x * 0.05);
-        assert!(piece(&open, "Assistant").left() > size.x * 0.05);
-        assert_eq!(piece(&open, "Ask about this match…"), composer);
-        press(&mut app, piece(&open, "Sniper").center(), 2.);
-        let mid = draw(&mut app, 2.06, vec![]);
-        assert!(
-            expanded < piece(&mid, "Assistant").top() && piece(&mid, "Assistant").top() < initial
-        );
-        let closed = draw(&mut app, 2.111, vec![]);
-        assert_eq!(piece(&closed, "Assistant").top(), initial);
-        for name in picks {
-            assert_eq!(piece(&closed, name), piece(&base, name));
-        }
+        let closed = frame(&ctx, &mut app, size, vec![]);
+        assert!(!closed.iter().any(|l| l.text == "Assistant"));
+        assert_eq!(visible(&closed, "Ask about this match…", size).rect, input);
+        visible(&closed, "Sniper", size);
     }
 }
 
@@ -1688,151 +1681,102 @@ fn toast_does_not_reflow_settings_and_can_be_dismissed() {
 }
 
 #[test]
-fn archive_snapshot_stays_above_scrollable_chat_and_sends_at_selected_time() {
-    let (mut app, commands, _directory) = archived_app();
+fn archive_overview_collapses_chat_and_sends_at_selected_time() {
+    let (mut app, commands, _dir) = archived_app();
     let ctx = egui::Context::default();
     install_font(&ctx);
-    ctx.style_mut(|s| s.spacing.item_spacing = egui::vec2(10.0, 8.0));
-    let mut chat_heights = vec![];
     let mut send = Pos2::ZERO;
     for (width, height) in [(640., 480.), (1100., 820.), (1600., 960.)] {
         let size = egui::vec2(width, height);
-        // Scroll areas and text edit resolve their geometry over successive passes.
         frame(&ctx, &mut app, size, vec![]);
         let labels = frame(&ctx, &mut app, size, vec![]);
         let badge = visible(&labels, "805 · 12.3 MB", size);
         let title = visible(&labels, &format!("Match #{MATCH}"), size);
         assert!(badge.rect.left() >= title.rect.right());
-        assert!((badge.rect.center().y - title.rect.center().y).abs() < 3.);
-        let chat = visible(&labels, "Assistant", size);
-        for name in [
-            "HP", "MP", "3/0/2", "796", "382", "A1 · 2", "A8 · 2", "1", "6", "N", "XPM 667",
-        ] {
-            assert!(
-                visible(&labels, name, size).rect.bottom() < chat.rect.top(),
-                "{name:?} must be above the chat, {size:?}"
-            );
+        assert!(!labels.iter().any(|l| l.text == "Assistant"));
+        for name in ["HP", "MP", "3/0/2", "796", "382", "667"] {
+            visible(&labels, name, size);
         }
-        let composer = visible(&labels, "Ask about this match…", size);
-        let footer = visible(&labels, "0/0", size);
-        assert!(
-            composer.rect.bottom() >= footer.rect.top() - 30.
-                && composer.rect.bottom() <= footer.rect.top(),
-            "Unused space below input at {size:?}"
-        );
-        let answer = labels
+        let composer = visible(&labels, "Ask about this match…", size).rect;
+        let footer = visible(&labels, "0/0", size).rect;
+        assert!(composer.bottom() >= footer.top() - 30. && composer.bottom() <= footer.top());
+        click(&ctx, &mut app, size, composer.center());
+        let open = frame(&ctx, &mut app, size, vec![]);
+        let chat = visible(&open, "Assistant", size);
+        assert_eq!(visible(&open, "Ask about this match…", size).rect, composer);
+        let answer = open
             .iter()
             .find(|l| l.text.contains("Observation from the recording."))
             .unwrap();
         assert!(answer.clip.top() >= chat.rect.bottom() - 2.);
-        assert!(answer.clip.bottom() <= composer.rect.top() + 2.);
-        chat_heights.push(answer.clip.height());
-        send = visible(&labels, crate::phosphor::glyph("arrow-up"), size)
+        assert!(answer.clip.bottom() <= composer.top() + 2.);
+        assert!(answer.clip.height() > 24.);
+        send = visible(&open, crate::phosphor::glyph("arrow-up"), size)
             .rect
             .center();
-        assert!(
-            !labels.iter().any(|l| l.text.ends_with("Retry")),
-            "A completed reply offered Retry"
+        assert!(!open.iter().any(|l| l.text.ends_with("Retry")));
+        frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
         );
+        frame(&ctx, &mut app, size, vec![]);
     }
-    assert!(
-        chat_heights[0] >= 24.,
-        "No readable message at minimum size: {chat_heights:?}"
-    );
-    assert!(
-        chat_heights[1] > chat_heights[0] + 170. && chat_heights[2] > chat_heights[1] + 80.,
-        "Unused space did not reach the transcript: {chat_heights:?}"
-    );
-
-    app.question = "What happened here?".into();
     let size = egui::vec2(1600., 960.);
+    let labels = frame(&ctx, &mut app, size, vec![]);
+    click(
+        &ctx,
+        &mut app,
+        size,
+        visible(&labels, "Ask about this match…", size)
+            .rect
+            .center(),
+    );
+    app.question = "What happened here?".into();
     frame(&ctx, &mut app, size, vec![]);
     click(&ctx, &mut app, size, send);
-    assert!(commands.try_iter().any(|cmd| matches!(cmd, ClientCommand::AskAi {
-        match_id: Some(MATCH), cursor: Some(ReviewCursor { packet_id: 25, requested_clock: Some(t) }),
-        question, ..
-    } if t == REQUESTED && question == "What happened here?")));
-    app.pending_questions[0].question = "Unacknowledged question line\n".repeat(100);
-    let size = egui::vec2(640., 480.);
-    frame(&ctx, &mut app, size, vec![]);
-    let labels = frame(&ctx, &mut app, size, vec![]);
-    visible(&labels, "Ask about this match…", size);
-    visible(&labels, "N", size);
+    assert!(commands.try_iter().any(|cmd|matches!(cmd,ClientCommand::AskAi{match_id:Some(MATCH),cursor:Some(ReviewCursor{packet_id:25,requested_clock:Some(t)}),question,..} if t==REQUESTED && question=="What happened here?")));
 }
-
 #[test]
-fn archive_discussion_keeps_the_rail_sidebar_and_composer_anchored() {
+fn archive_discussion_keeps_rail_and_full_width_composer_anchored() {
     for size in [egui::vec2(640., 480.), egui::vec2(1280., 780.)] {
-        let (mut app, commands, _dir) = archived_app();
+        let (mut app, _commands, _dir) = archived_app();
         let ctx = egui::Context::default();
-        let draw = |app: &mut BuddyApp, t, events| frame_at(&ctx, app, size, events, Some(t));
-        draw(&mut app, 0., vec![]);
-        let before = draw(&mut app, 0.1, vec![]);
-        let rect = |labels: &[Label], name| visible(labels, name, size).rect;
-        let composer = rect(&before, "Ask about this match…");
-        let detail_left = if size.x < 760. {
-            rect(&before, "‹  Saved matches").left()
-        } else {
-            rect(&before, "Match #15").left()
-        };
-        let gutter = (composer.left() - detail_left) / (size.x - detail_left);
-        assert!((0.05..0.10).contains(&gutter));
-        let answer = before
-            .iter()
-            .find(|label| label.text.contains("Observation from the recording."))
-            .unwrap();
-        let pos = answer.rect.intersect(answer.clip).center();
-        for (time, pressed) in [(1., true), (1.01, false)] {
-            draw(
-                &mut app,
-                time,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ],
+        frame(&ctx, &mut app, size, vec![]);
+        let before = frame(&ctx, &mut app, size, vec![]);
+        let composer = visible(&before, "Ask about this match…", size).rect;
+        let left = visible(&before, "Match #15", size).rect.left();
+        assert!(composer.left() <= left + 8.);
+        assert!(!before.iter().any(|l| l.text == "Assistant"));
+        click(&ctx, &mut app, size, composer.center());
+        let open = frame(&ctx, &mut app, size, vec![]);
+        visible(&open, "Assistant", size);
+        for label in ["Ask about this match…", "0:06", "14:40"] {
+            assert_eq!(
+                visible(&open, label, size).rect,
+                visible(&before, label, size).rect
             );
         }
-        let mid = draw(
+        click(
+            &ctx,
             &mut app,
-            1.1,
-            vec![egui::Event::Text("archive draft".into())],
+            size,
+            visible(&open, "Match #15", size).rect.center(),
         );
-        assert_eq!(app.question, "archive draft");
-        app.question.clear();
-        let open = draw(&mut app, 1.3, vec![]);
-        assert!(rect(&open, "Assistant").top() < rect(&mid, "Assistant").top());
-        assert!(rect(&mid, "Assistant").top() < rect(&before, "Assistant").top());
-        for label in ["Ask about this match…", "0:06", "14:40"] {
-            assert_eq!(rect(&open, label), rect(&before, label));
-        }
-        for label in ["HP", "MP", "3/0/2", "A8 · 2", "N"] {
-            assert!(rect(&open, label).bottom() <= rect(&open, "Assistant").top());
-        }
-        let hero_name = open
-            .iter()
-            .find(|label| label.text == "Sniper" && label.rect.left() >= detail_left)
-            .unwrap();
-        assert!(rect(&open, "MP").bottom() - hero_name.rect.top() < 50.);
-        assert!(rect(&open, "3/0/2").center().x > rect(&open, "HP").right());
-        if size.x > 1000. {
-            assert_eq!(rect(&before, "Victory"), rect(&open, "Victory"));
-        }
-        let close = egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        };
-        draw(&mut app, 1.4, vec![close]);
-        let closed = draw(&mut app, 1.6, vec![]);
-        assert_eq!(rect(&closed, "Assistant"), rect(&before, "Assistant"));
-        assert!(commands.try_recv().is_err());
+        let closed = frame(&ctx, &mut app, size, vec![]);
+        assert_eq!(
+            visible(&closed, "Ask about this match…", size).rect,
+            composer
+        );
+        assert!(!closed.iter().any(|l| l.text == "Assistant"));
+        visible(&closed, "HP", size);
     }
 }
 
@@ -1957,7 +1901,7 @@ fn history_kill_feed_labels_both_players_and_seeks_from_the_list() {
         assert!(
             visible(&labels, "Axe", size).rect.right() < visible(&labels, "Lion", size).rect.left()
         );
-        let button = format!("{}  Kill feed  3", crate::phosphor::glyph("sword"));
+        let button = format!("{}  3", crate::phosphor::glyph("sword"));
         click(
             &ctx,
             &mut app,
@@ -1972,7 +1916,12 @@ fn history_kill_feed_labels_both_players_and_seeks_from_the_list() {
             &ctx,
             &mut app,
             size,
-            visible(&menu, "Radiant 2", size).rect.center(),
+            menu.iter()
+                .rev()
+                .find(|l| l.text == "Radiant 2" && l.clip.expand(1.).contains_rect(l.rect))
+                .unwrap()
+                .rect
+                .center(),
         );
         assert!(commands.try_iter().any(|c| matches!(c,ClientCommand::SeekMatch { match_id:MATCH, clock_seconds } if clock_seconds==511.)));
         let menu = frame(&ctx, &mut app, size, vec![]);
@@ -1980,12 +1929,18 @@ fn history_kill_feed_labels_both_players_and_seeks_from_the_list() {
             &ctx,
             &mut app,
             size,
-            visible(&menu, "Dire 5", size).rect.center(),
+            menu.iter()
+                .rev()
+                .find(|l| l.text == "Dire 5" && l.clip.expand(1.).contains_rect(l.rect))
+                .unwrap()
+                .rect
+                .center(),
         );
         let menu = frame(&ctx, &mut app, size, vec![]);
-        assert_eq!(
-            menu.iter().filter(|label| label.text == "Dire 5").count(),
-            2,
+        let feed_y = visible(&menu, &button, size).rect.center().y;
+        assert!(
+            menu.iter()
+                .any(|l| l.text == "Dire 5" && (l.rect.center().y - feed_y).abs() < 6.),
             "The summary must follow the chosen kill even at the same timestamp"
         );
         let selected = visible(&menu, &clock_label(715.), size);
@@ -2107,6 +2062,15 @@ fn failed_reply_keeps_partial_text_error_and_retry_when_raw_snapshot_is_opened()
     let ctx = egui::Context::default();
     let size = egui::vec2(1100., 820.);
     frame(&ctx, &mut app, size, vec![]);
+    let collapsed = frame(&ctx, &mut app, size, vec![]);
+    click(
+        &ctx,
+        &mut app,
+        size,
+        visible(&collapsed, "Ask about this match…", size)
+            .rect
+            .center(),
+    );
     let before = frame(&ctx, &mut app, size, vec![]);
     visible(&before, "Partial response", size);
     visible(&before, "Connection interrupted", size);
@@ -2452,4 +2416,56 @@ fn dota_theme_keeps_hosted_navigation_and_history_search_readable() {
         let labels = frame(&ctx, &mut app, size, vec![]);
         assert_eq!(labels.iter().any(|label| label.text == "Sniper"), expected);
     }
+}
+
+#[test]
+fn desktop_match_dashboard_fits_without_scrolling() {
+    let (mut app, _commands, _dir) = archived_app();
+    let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
+    let detail = snapshot.selected.as_mut().unwrap();
+    detail.graphs = vec![
+        crate::model::GraphSample {
+            clock: 0.,
+            gpm: Some(100.),
+            ..Default::default()
+        },
+        crate::model::GraphSample {
+            clock: 760.,
+            gpm: Some(382.),
+            ..Default::default()
+        },
+    ];
+    detail.activity = serde_json::from_value(json!({
+        "route": [{"clock": 100., "x": 400., "y": -400., "alive":true, "death":false, "connected":true}],
+        "zones": [{"zone":"mid","seconds": 300.}],
+        "items": (0..12).map(|i| json!({"clock": 60. * i as f64, "item":"item_blink"})).collect::<Vec<_>>(),
+        "presence": [{"x":0,"y":0,"until":120.,"seconds":10.}]
+    })).unwrap();
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1398., 950.);
+    frame(&ctx, &mut app, size, vec![]);
+    let labels = frame(&ctx, &mut app, size, vec![]);
+    let input = visible(&labels, "Ask about this match…", size);
+    for label in [
+        "Radiant",
+        "Dire",
+        "Match graphs",
+        "Team kill lead",
+        "Movement and item timings",
+        "First observed item appearances",
+        "Observed alive time by location",
+    ] {
+        let widget = visible(&labels, label, size);
+        assert!(
+            widget.rect.bottom() <= input.rect.top(),
+            "{label} below composer: {:?}",
+            widget.rect
+        );
+    }
+    assert!(
+        visible(&labels, "Movement and item timings", size)
+            .rect
+            .left()
+            > visible(&labels, "Match graphs", size).rect.left() + 200.
+    );
 }

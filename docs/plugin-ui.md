@@ -9,3 +9,31 @@ A plugin supplies its own theme, display font, game controls, metrics, history/d
 When introducing a plugin, extend the cross-plugin test in `buddy/src/platform/tests.rs`: test settings, switching and common anchors at 640×480, 720×412 and 1400×950, and check its interactive controls at minimum size and supported languages. The two-pixel logical anchor tolerance applies to the shared controls, not to the plugin's content. No independent networking, renderer or Settings implementation is required just to provide a custom theme.
 
 The read-only `Plugin UI contract` CI runs on relevant pull requests and main pushes, without publishing packages. Both the UI check and releases consume `buddy/ravenswatch-revision.txt`; push the fork revision first when updating it.
+
+## Dota overview telemetry
+
+The live and history views share their player/scoreboard layout and full-width input; history charts and event icons seek the matching stored clock. Charts use bounded sampled observations, signed Radiant-minus-Dire lead, and a dashed guide if the ten-player net-worth data are unavailable. A missing measurement is not a zero. The known per-player KDA is preferred; kill-log-only counts are lower bounds and assists remain unknown.
+
+Movement, dwell heat and durable item first appearances derive incrementally from stored GSI packets. Gaps, deaths and unknown locations do not become fabricated routes, purchases or elapsed times; the death tooltip identifies the last observed alive snapshot, cooldown observations and uncertainty bounds. Item timing means first observed possession, not necessarily a purchase. Heat is relative dwell through completed time buckets; zone totals cover the recording.
+
+The terrain reference in `review_map.rs` is selected by confirmed recorded build/revision, not by the date of the current installed game. The 7.42 reference image is fetched asynchronously from a pinned, SHA-256-verified public source and cached on the user's machine, not included in the installers. Its coordinate calibration and provenance are documented next to the provider. Unknown/future builds get the schematic fallback, never silently today's terrain. A new terrain family requires a separate pinned image/hash/calibration and verified build mapping.
+
+Local-bot GSI may receive a positive match ID only at POST_GAME. Continue the same local match only when identity, clock, frozen score and continuity evidence agree. The history list hides verified post-game-only duplicate tails without deleting stored rows.
+
+
+### Shared AI provider contract
+
+General owns the provider and model settings (OpenAI-compatible HTTP, Claude CLI,
+Codex CLI). A plugin can depend directly on the game-independent
+`rust/ai-provider` crate, or access `dk2b::plugin::ai` from Buddy's host API.
+Hosted games receive a cloneable `ai::AiAccess` via `Game::sync_ai`; they can call
+`access.structured_turn(isolated_workspace, messages, compact).await`. The handle
+tracks General settings changes, serializes host requests and does not expose
+credentials. The out-of-process Dota recorder uses the same underlying
+`ai::structured_turn(config, isolated_workspace, messages, compact).await` with
+its existing queue and synchronized General configuration. The caller
+supplies only its own context and must validate the JSON before displaying or
+acting on it. No game-specific tools are provided by the structured API. Each
+plugin owns its game knowledge, recommendation policy, dialogue and cached
+results; Dota's chat queue still serializes its own requests. The shared provider
+crate contains no Dota types and no match database dependency.

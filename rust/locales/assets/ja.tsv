@@ -4685,3 +4685,39 @@ Invalid invite identity signature	招待コードの署名が無効です
 Invalid invite record	招待コードのレコードが無効です
 Invalid invite expiry	招待コードの有効期限が無効です
 Show overlay	オーバーレイを表示
+Observed kills and deaths may be incomplete	キルとデスの記録は不完全な場合があります
+No observed data	観測データなし
+Match graphs	対戦グラフ
+Team gold lead	チームゴールド差
+Team kill lead	チームキル差
+First observed in inventory	インベントリで初めて確認
+Item acquisitions	アイテム取得
+Spell status at death	死亡時のスキル状態
+Observed ready for {0}	{0} 利用可能
+Movement and item timings	移動とアイテムのタイミング
+No observed hero positions	ヒーローの位置情報なし
+Observed-position map (normalized, not game terrain)	観測位置の地図（概略）
+Observed death position	死亡地点
+Observed hero position	観測位置
+Observed alive time by location	場所別生存時間
+Insufficient continuous observations	連続観測が不足
+Top lane	上レーン
+Mid lane	中央レーン
+Bottom lane	下レーン
+Location not classified	場所未分類
+Unknown location	位置不明
+First observed item appearances	アイテムの初回観測
+Not confirmed purchase times; starting inventory excluded	購入時刻は未確定、初期装備は除外
+No new durable items observed	新しい恒久アイテムなし
+Heat: observed position time through selected snapshot (15 s buckets)	観測位置の滞在時間（15秒単位）
+Earlier heat samples omitted (sample limit)	初期サンプルは上限のため省略
+Totals across recorded match	記録対戦の合計
+Last observed alive at {0}	最後の生存観測 {0}
+First observed dead at {0}	最初の死亡観測 {0}
+Cooldown ended {0} ago (observed)	クールダウン終了から {0}（観測）
+World-coordinate schematic (+/- 10000, not game terrain)	ワールド座標図 (+/- 10000, 地形ではない)
+Heat intensity (relative dwell)	滞在時間の相対強度
+Observed minimum	観測した最小値
+Total gold	総ゴールド
+Final recorded stats	最終記録データ
+Last observed at {0}	最後の観測 {0}

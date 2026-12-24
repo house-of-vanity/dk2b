@@ -1,6 +1,6 @@
 //! Index the retained GSI event buffer by match. A native HERO_KILL carries
 //! the victim and killer's player IDs, and its inner time is the match clock.
-use crate::model::{CombatHistory, HeroKill, LocalCombatEvent, LocalCombatKind};
+use crate::model::{CombatHistory, FinalPlayerStats, HeroKill, LocalCombatEvent, LocalCombatKind};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
@@ -231,6 +231,190 @@ pub fn kills(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+fn stat_number(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .or_else(|| {
+            value
+                .as_f64()
+                .filter(|n| *n >= 0. && *n < u64::MAX as f64 && n.fract() == 0.)
+                .map(|n| n as u64)
+        })
+}
+
+fn observed_player(player: &Value, clock: Option<f64>) -> FinalPlayerStats {
+    let total = stat_number(&player["total_gold"]);
+    let earned = stat_number(&player["gold_earned"]);
+    let mut stats = FinalPlayerStats {
+        kills: stat_number(&player["kills"]),
+        deaths: stat_number(&player["deaths"]),
+        assists: stat_number(&player["assists"]),
+        gpm: stat_number(&player["gpm"]),
+        xpm: stat_number(&player["xpm"]),
+        // These are explicit cumulative fields. Spendable gold and net worth
+        // are not measures of cumulative earnings, and we never estimate it.
+        total_gold: match (total, earned) {
+            (Some(a), Some(b)) if a != b => None,
+            (a, b) => a.or(b),
+        },
+        gold_balance: stat_number(&player["gold"]),
+        ..Default::default()
+    };
+    if has_reported_stats(&stats) {
+        stats.observed_clock = clock.filter(|n| n.is_finite());
+    }
+    stats
+}
+
+fn has_reported_stats(stats: &FinalPlayerStats) -> bool {
+    [
+        stats.kills,
+        stats.deaths,
+        stats.assists,
+        stats.gpm,
+        stats.xpm,
+        stats.total_gold,
+        stats.gold_balance,
+    ]
+    .iter()
+    .any(Option::is_some)
+}
+
+fn merge_player(target: &mut FinalPlayerStats, incoming: FinalPlayerStats, authoritative: bool) {
+    if !has_reported_stats(&incoming) {
+        return;
+    }
+    if !has_reported_stats(target)
+        || match (target.observed_clock, incoming.observed_clock) {
+            (None, Some(_)) => true,
+            (Some(a), Some(b)) => b > a,
+            _ => false,
+        }
+    {
+        *target = incoming;
+    } else if target.observed_clock == incoming.observed_clock {
+        // Same recorded game second: merge only missing fields or prefer the
+        // direct local player's final packet. Never blend two different times.
+        for (to, from) in [
+            (&mut target.kills, incoming.kills),
+            (&mut target.deaths, incoming.deaths),
+            (&mut target.assists, incoming.assists),
+            (&mut target.gpm, incoming.gpm),
+            (&mut target.xpm, incoming.xpm),
+            (&mut target.total_gold, incoming.total_gold),
+            (&mut target.gold_balance, incoming.gold_balance),
+        ] {
+            if from.is_some() && (authoritative || to.is_none()) {
+                *to = from;
+            }
+        }
+    }
+}
+
+fn stats_slot(
+    heroes: &[Option<String>; 10],
+    team: &str,
+    player: &Value,
+    unit: &Value,
+) -> Option<usize> {
+    let offset = match team {
+        "radiant" => 0,
+        "dire" => 5,
+        _ => return None,
+    };
+    if player["team_name"]
+        .as_str()
+        .is_some_and(|name| name != team)
+    {
+        return None;
+    }
+    let hero = crate::observed_enemies::player_hero(unit);
+    if let Some(slot) = crate::draft::player_slot(player, Some(team)).map(|slot| slot as usize) {
+        // Never move observed stats from a conflicting explicit team slot
+        // onto a different hero just because the hero name exists elsewhere.
+        if !(offset..offset + 5).contains(&slot)
+            || hero
+                .zip(heroes[slot].as_deref())
+                .is_some_and(|(a, b)| a != b)
+            || hero.is_some_and(|name| {
+                (offset..offset + 5).any(|i| i != slot && heroes[i].as_deref() == Some(name))
+            })
+        {
+            return None;
+        }
+        return Some(slot);
+    }
+    // Older clients sent only the interleaved participant/player ID. A unique
+    // observed hero in the correct side is the only safe fallback.
+    let hero = hero?;
+    let mut matching = (offset..offset + 5).filter(|i| heroes[*i].as_deref() == Some(hero));
+    let slot = matching.next()?;
+    matching.next().is_none().then_some(slot)
+}
+
+fn final_packet_stats(raw: &Value, combat: &mut CombatHistory) {
+    let clock = raw["map"]["clock_time"].as_f64().filter(|n| n.is_finite());
+    let mut seen = [false; 10];
+    let mut conflict = [false; 10];
+    for (key, team) in [("team2", "radiant"), ("team3", "dire")] {
+        for (name, player) in raw["player"][key].as_object().into_iter().flatten() {
+            if !name
+                .strip_prefix("player")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            {
+                continue;
+            }
+            if let Some(slot) = stats_slot(&combat.heroes, team, player, &raw["hero"][key][name]) {
+                let stats = observed_player(player, clock);
+                if !has_reported_stats(&stats) {
+                    continue;
+                }
+                if conflict[slot] {
+                    continue;
+                }
+                if seen[slot] && combat.final_stats[slot] != stats {
+                    // Duplicate ordered slot with conflicting data: do not
+                    // trust either row. A direct player sample can still win.
+                    combat.final_stats[slot] = Default::default();
+                    conflict[slot] = true;
+                } else {
+                    seen[slot] = true;
+                    combat.final_stats[slot] = stats;
+                }
+            }
+        }
+    }
+    if let Some(team) = raw["player"]["team_name"].as_str()
+        && let Some(slot) = stats_slot(&combat.heroes, team, &raw["player"], &raw["hero"])
+    {
+        merge_player(
+            &mut combat.final_stats[slot],
+            observed_player(&raw["player"], clock),
+            true,
+        );
+    }
+}
+
+fn apply_observed_minima(combat: &mut CombatHistory) {
+    for event in &combat.kills {
+        // A self/ally death (denies, suicides) is not a credited enemy hero kill.
+        if let (Some(killer), Some(victim)) = (event.killer, event.victim)
+            && killer / 5 != victim / 5
+            && let Some(stats) = combat.final_stats.get_mut(killer as usize)
+        {
+            stats.observed_kills_min =
+                Some(stats.observed_kills_min.unwrap_or(0).saturating_add(1));
+        }
+        if let Some(victim) = event.victim
+            && let Some(stats) = combat.final_stats.get_mut(victim as usize)
+        {
+            stats.observed_deaths_min =
+                Some(stats.observed_deaths_min.unwrap_or(0).saturating_add(1));
+        }
+    }
+}
+
 pub fn history(db: &Connection, match_id: i64) -> Result<CombatHistory> {
     use crate::model::ArchivedParticipant;
     let raw = final_packet(db, match_id)?;
@@ -239,6 +423,7 @@ pub fn history(db: &Connection, match_id: i64) -> Result<CombatHistory> {
         kills: kills(db, match_id, i64::MAX, None, -1)?,
         ..Default::default()
     };
+    final_packet_stats(&raw, &mut combat);
     // The durable per-peer heads survive disconnects and are independent of the replay cursor.
     let mut stmt = db.prepare_cached("SELECT endpoint_id,nickname,frame FROM teammate_heads WHERE match_id=?1 ORDER BY received_ms")?;
     let mut rows = stmt.query([match_id])?;
@@ -256,6 +441,25 @@ pub fn history(db: &Connection, match_id: i64) -> Result<CombatHistory> {
                 endpoint_id: row.get(0)?,
                 nickname: row.get(1)?,
             });
+            // Keep the durable last peer sample even after disconnecting, but
+            // require its recorded match/team/slot identity and don't override
+            // a later coherent final GSI observation.
+            if frame.valid()
+                && frame.dota_match_id == crate::model::text_at(&raw, "/map/matchid")
+                && raw["player"]["team_name"].as_str() == Some(frame.team.as_str())
+                && stats_slot(
+                    &combat.heroes,
+                    &frame.team,
+                    &frame.state["player"],
+                    &frame.state["hero"],
+                ) == Some(slot)
+            {
+                merge_player(
+                    &mut combat.final_stats[slot],
+                    observed_player(&frame.state["player"], Some(frame.clock)),
+                    false,
+                );
+            }
         }
     }
     if played_together
@@ -264,6 +468,7 @@ pub fn history(db: &Connection, match_id: i64) -> Result<CombatHistory> {
     {
         combat.party_slots[slot] = Some(ArchivedParticipant::Local);
     }
+    apply_observed_minima(&mut combat);
     Ok(combat)
 }
 
@@ -340,6 +545,129 @@ mod tests {
         json!({"event_type":"generic_event","game_time":time.floor() as i64+110,
             "data":json!({"type":"CHAT_MESSAGE_HERO_KILL","playerid1":victim,
                           "playerid2":killer,"time":time,"value":200}).to_string()})
+    }
+
+    #[test]
+    fn final_stats_are_recording_wide_and_keep_balance_distinct_from_total_gold() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let mut raw = packet(1, Value::Null);
+        raw["player"]["kills"] = json!(0);
+        raw["player"]["gold"] = json!(600);
+        let id = store.append(&raw, 100)?;
+        let mut final_raw = packet(
+            50,
+            json!([
+                event(5, 0, 25.),
+                event(0, 0, 30.),
+                event(7, 5, 40.),
+                event(5, -1, 45.)
+            ]),
+        );
+        final_raw["player"]["kills"] = json!(8);
+        final_raw["player"]["deaths"] = json!(2);
+        final_raw["player"]["assists"] = json!(11);
+        final_raw["player"]["gpm"] = json!(540);
+        final_raw["player"]["xpm"] = json!(660);
+        final_raw["player"]["gold"] = json!(123);
+        final_raw["player"]["net_worth"] = json!(12345);
+        final_raw["player"]["team3"] = json!({
+            "player5":{"team_name":"dire","team_slot":0,"gpm":411,"xpm":566,"gold":200,"total_gold":7654},
+            "player6":{"team_name":"radiant","team_slot":1,"kills":99,"gold":9999}
+        });
+        final_raw["hero"]["team3"] = json!({
+            "player5":{"name":"npc_dota_hero_axe"},
+            "player6":{"name":"npc_dota_hero_lion"}
+        });
+        store.append(&final_raw, 200)?;
+        let detail = store.detail_at(id, Some(1.))?;
+        let local = &detail.combat.final_stats[0];
+        assert_eq!(local.kda_metric(0), (Some(8), false));
+        assert_eq!(local.kda_metric(1), (Some(2), false));
+        assert_eq!(local.kda_metric(2), (Some(11), false));
+        assert_eq!(
+            (local.gpm, local.xpm, local.gold_balance, local.total_gold),
+            (Some(540), Some(660), Some(123), None)
+        );
+        assert_eq!(local.observed_clock, Some(50.));
+        let enemy = &detail.combat.final_stats[5];
+        assert_eq!(enemy.kda_metric(0), (None, false)); // ally deny is not a credited kill
+        assert_eq!(enemy.kda_metric(1), (Some(2), true));
+        assert_eq!(enemy.kda_metric(2), (None, false));
+        assert_eq!(
+            (enemy.gpm, enemy.xpm, enemy.gold_balance, enemy.total_gold),
+            (Some(411), Some(566), Some(200), Some(7654))
+        );
+        assert!(detail.combat.final_stats[6].gold_balance.is_none()); // conflicting team
+        assert!(detail.combat.final_stats[6].assists.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn final_peer_stats_survive_disconnect_and_never_blend_different_timestamps() -> Result<()> {
+        use crate::team_state::{self, TeamFrame, TeamMember};
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let mut raw = packet(100, Value::Null);
+        raw["player"]["team2"] =
+            json!({"player1":{"team_name":"radiant","team_slot":1,"kills":7,"gpm":450}});
+        raw["hero"]["team2"] = json!({"player1":{"name":"npc_dota_hero_axe"}});
+        let id = store.append(&raw, 1000)?;
+        let mut peer = packet(90, Value::Null);
+        peer["hero"]["name"] = json!("npc_dota_hero_axe");
+        peer["player"] = json!({"steamid":"200","team_name":"radiant","team_slot":1,"player_slot":1,"kills":6,"assists":11,"gold":200});
+        let member = TeamMember {
+            endpoint_id: "peer-id".into(),
+            nickname: "Peer".into(),
+            frame: TeamFrame::from_gsi(&peer).unwrap(),
+            stale: false,
+            proximity_trend: None,
+        };
+        team_state::record(store.connection(), id, &member, 1100)?;
+        team_state::record_stale(store.connection(), id, "peer-id", 100., 1200)?;
+        let older = store.detail(id)?.combat.final_stats[1].clone();
+        assert_eq!(older.kills, Some(7));
+        assert_eq!(older.gpm, Some(450));
+        assert_eq!(older.assists, None);
+        assert_eq!(older.gold_balance, None);
+        assert_eq!(older.observed_clock, Some(100.));
+
+        let mut later = member;
+        later.frame.clock = 110.;
+        later.frame.state["player"]["kills"] = json!(8);
+        team_state::record(store.connection(), id, &later, 1300)?;
+        let newer = store.detail(id)?.combat.final_stats[1].clone();
+        assert_eq!(newer.kills, Some(8));
+        assert_eq!(newer.assists, Some(11));
+        assert_eq!(newer.gold_balance, Some(200));
+        assert_eq!(newer.gpm, None); // older full GSI rate is not the 110s sample
+        assert_eq!(newer.observed_clock, Some(110.));
+        Ok(())
+    }
+
+    #[test]
+    fn final_stats_wire_defaults_and_lower_bounds_are_explicit() -> Result<()> {
+        let old = json!({"heroes":vec![Value::Null; 10],"kills":[]});
+        let combat: CombatHistory = serde_json::from_value(old)?;
+        assert!(
+            combat
+                .final_stats
+                .iter()
+                .all(|s| s.kda_metric(0) == (None, false))
+        );
+        let stats = FinalPlayerStats {
+            kills: Some(0),
+            observed_kills_min: Some(1),
+            observed_deaths_min: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(stats.kda_metric(0), (Some(1), true));
+        assert_eq!(stats.kda_metric(1), (Some(2), true));
+        assert_eq!(stats.kda_metric(2), (None, false));
+        let explicit_zero = FinalPlayerStats {
+            kills: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(explicit_zero.kda_metric(0), (Some(0), false));
+        Ok(())
     }
 
     #[test]

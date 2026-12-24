@@ -158,6 +158,12 @@ pub struct MatchSummary {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatchDetail {
+    #[serde(default)]
+    pub activity: crate::store::ActivityAnalytics,
+    #[serde(default)]
+    pub death_analytics: crate::store::DeathAnalytics,
+    #[serde(default)]
+    pub graphs: Vec<GraphSample>,
     /// Retrospective labels for history only. AI reads its pinned GSI packet.
     #[serde(default)]
     pub combat: CombatHistory,
@@ -182,12 +188,64 @@ pub struct MatchDetail {
     pub timeline: ArchiveTimeline,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphSample {
+    pub radiant_kills: Option<f64>,
+    pub dire_kills: Option<f64>,
+    pub radiant_net_worth: Option<f64>,
+    pub dire_net_worth: Option<f64>,
+    pub clock: f64,
+    pub gpm: Option<f64>,
+    pub gold: Option<f64>,
+    pub team_gold_lead: Option<f64>,
+    pub kill_lead: Option<f64>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CombatHistory {
     pub heroes: [Option<String>; 10],
     #[serde(default)]
     pub party_slots: [Option<ArchivedParticipant>; 10],
     pub kills: Vec<HeroKill>,
+    /// Full recording's last observed sample per verified scoreboard slot.
+    /// Do not substitute these values for a historical replay cursor.
+    #[serde(default)]
+    pub final_stats: [FinalPlayerStats; 10],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FinalPlayerStats {
+    pub kills: Option<u64>,
+    pub deaths: Option<u64>,
+    pub assists: Option<u64>,
+    pub gpm: Option<u64>,
+    pub xpm: Option<u64>,
+    /// Explicit cumulative gold only; never GPM * duration or net worth.
+    pub total_gold: Option<u64>,
+    pub gold_balance: Option<u64>,
+    pub observed_clock: Option<f64>,
+    pub observed_kills_min: Option<u64>,
+    pub observed_deaths_min: Option<u64>,
+}
+
+impl FinalPlayerStats {
+    /// Reported counter, or a stronger lower bound from the deduplicated log.
+    /// The second result indicates that the value is an observed minimum.
+    pub fn kda_metric(&self, index: usize) -> (Option<u64>, bool) {
+        let (reported, minimum) = match index {
+            0 => (self.kills, self.observed_kills_min),
+            1 => (self.deaths, self.observed_deaths_min),
+            2 => (self.assists, None),
+            _ => return (None, false),
+        };
+        if let Some(n) = minimum.filter(|n| *n > 0 && reported.is_none_or(|r| *n > r)) {
+            (Some(n), true)
+        } else {
+            (reported, false)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -266,6 +324,16 @@ impl MatchSelection {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UiSnapshot {
+    #[serde(default)]
+    pub live_activity: crate::store::ActivityAnalytics,
+    #[serde(default)]
+    pub live_death_analytics: crate::store::DeathAnalytics,
+    #[serde(default)]
+    pub live_combat: Option<CombatHistory>,
+    #[serde(default)]
+    pub live_timeline: ArchiveTimeline,
+    #[serde(default)]
+    pub live_graphs: Vec<GraphSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_stats: Option<crate::overlay_metrics::round::Summary>,
     #[serde(default = "crate::config::default_history_mb")]
@@ -355,7 +423,7 @@ pub struct ReplayRun {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverlayPlan {
     #[serde(default)]
-    pub task_errors: std::collections::BTreeMap<String,String>,
+    pub task_errors: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub recommendations_started: bool,
     #[serde(default)]

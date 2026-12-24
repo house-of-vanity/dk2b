@@ -4,6 +4,11 @@ use rusqlite::{Connection, params};
 use serde_json::Value;
 use std::path::Path;
 
+pub(crate) mod activity_analytics;
+pub(crate) mod death_analytics;
+mod graphs;
+pub use activity_analytics::ActivityAnalytics;
+pub use death_analytics::DeathAnalytics;
 #[path = "local_resume.rs"]
 mod local_resume;
 
@@ -11,8 +16,12 @@ pub struct Store {
     db: Connection,
     run_id: String,
     local_game: Option<local_resume::Capture>,
+    history_tail_cache: std::cell::RefCell<std::collections::HashMap<i64, (i64, i64, bool)>>,
     review_cache: std::cell::RefCell<crate::replay::TimelineCache>,
     snapshot_bytes: std::cell::Cell<Option<(i64, i64, u64)>>,
+    activity_cache: std::cell::RefCell<activity_analytics::ActivityCache>,
+    death_cache: std::cell::RefCell<death_analytics::DeathCache>,
+    graph_cache: std::cell::RefCell<Option<(i64, i64, f64, Vec<crate::model::GraphSample>)>>,
 }
 
 fn positive_match_id(packet: &Value) -> Option<String> {
@@ -177,8 +186,12 @@ impl Store {
             db,
             run_id: String::new(),
             local_game: None,
+            history_tail_cache: Default::default(),
             review_cache: Default::default(),
             snapshot_bytes: Default::default(),
+            graph_cache: Default::default(),
+            activity_cache: Default::default(),
+            death_cache: Default::default(),
         })
     }
 
@@ -225,8 +238,12 @@ impl Store {
             db,
             run_id: uuid::Uuid::new_v4().to_string(),
             local_game: None,
+            history_tail_cache: Default::default(),
             review_cache: Default::default(),
             snapshot_bytes: Default::default(),
+            graph_cache: Default::default(),
+            activity_cache: Default::default(),
+            death_cache: Default::default(),
         })
     }
 
@@ -234,21 +251,37 @@ impl Store {
         let account = text_at(packet, "/player/steamid");
         let mut next_local = None;
         let mut legacy_key = None;
+        let mut late_local = false;
         let id = if let Some(real) = positive_match_id(packet) {
             // Some games acquire their public ID only after hero selection.
             if let Some(old) = self.local_game.as_ref().filter(|old| {
-                old.account == account && old.id.starts_with("local:")
-                    && old.state.continues_draft(&local_resume::Stamp::from(packet), received.saturating_sub(old.received))
+                old.account == account
+                    && old.id.starts_with("local:")
+                    && old.state.continues_draft(
+                        &local_resume::Stamp::from(packet),
+                        received.saturating_sub(old.received),
+                    )
             }) {
                 legacy_key = Some(old.id.clone());
+            } else if let Some(old) =
+                local_resume::late_positive(&self.db, &account, packet, received)?
+            {
+                legacy_key = Some(old);
+                late_local = true;
             } else if is_local_test(packet)
-                && self.local_game.as_ref().is_none_or(|old| old.id != real || old.account != account)
+                && self
+                    .local_game
+                    .as_ref()
+                    .is_none_or(|old| old.id != real || old.account != account)
             {
                 legacy_key = local_resume::legacy_positive(&self.db, &account, &real)?;
             }
             if is_local_test(packet) {
                 next_local = Some(local_resume::Capture {
-                    id: real.clone(), account: account.clone(), state: local_resume::Stamp::from(packet), received,
+                    id: real.clone(),
+                    account: account.clone(),
+                    state: local_resume::Stamp::from(packet),
+                    received,
                 });
             }
             real
@@ -276,24 +309,27 @@ impl Store {
             text_at(packet, "/map/matchid")
         };
         let hero = text_at(packet, "/hero/name");
-        let mode = mode_name(packet);
+        let mut mode = mode_name(packet);
         let result = result_name(packet);
         let tx = self.db.transaction()?;
         if let Some(old) = legacy_key {
-            tx.execute(
+            let updated = tx.execute(
                 "UPDATE matches SET dota_match_id=?1 WHERE dota_match_id=?2 AND account_id=?3
                 AND NOT EXISTS(SELECT 1 FROM matches WHERE dota_match_id=?1 AND account_id=?3)",
                 params![id, old, account],
             )?;
+            if late_local && updated == 1 {
+                mode = "Local bots / test".into();
+            }
         }
         tx.execute("INSERT INTO matches(id,dota_match_id,account_id,hero,mode,result,first_seen,last_seen,packets)
             VALUES((SELECT MAX(COALESCE(MAX(id),0), COALESCE((SELECT last_id FROM history_watermark WHERE singleton=1),0)) + 1 FROM matches),?1,?2,?3,?4,?5,?6,?6,1)
             ON CONFLICT(dota_match_id,account_id) DO UPDATE SET
             hero=CASE WHEN excluded.hero<>'' THEN excluded.hero ELSE matches.hero END,
-            mode=CASE WHEN excluded.mode NOT LIKE 'Mode unavailable%' THEN excluded.mode ELSE matches.mode END,
+            mode=CASE WHEN matches.mode='Local bots / test' AND ?7 THEN matches.mode WHEN excluded.mode NOT LIKE 'Mode unavailable%' THEN excluded.mode ELSE matches.mode END,
             result=CASE WHEN excluded.result<>'Unknown' THEN excluded.result ELSE matches.result END,
             last_seen=excluded.last_seen, packets=matches.packets+1",
-            params![id,account,hero,mode,result,received])?;
+            params![id,account,hero,mode,result,received,text_at(packet, "/map/game_state") == "DOTA_GAMERULES_STATE_POST_GAME"])?;
         let match_id: i64 = tx.query_row(
             "SELECT id FROM matches WHERE dota_match_id=?1 AND account_id=?2",
             params![id, account],
@@ -336,9 +372,33 @@ impl Store {
             (SELECT MAX(game_clock) FROM gsi_packets WHERE match_id=matches.id)
             FROM matches ORDER BY last_seen DESC,id DESC LIMIT 500",
         )?;
-        Ok(stmt
+        let rows = stmt
             .query_map([], summary)?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut visible = Vec::with_capacity(rows.len());
+        let mut cache = self.history_tail_cache.borrow_mut();
+        cache.retain(|id, _| rows.iter().any(|row| row.id == *id));
+        for row in rows {
+            if row.mode.starts_with("Mode unavailable") {
+                let hidden = match cache.get(&row.id) {
+                    Some(&(packets, last_seen, hidden))
+                        if packets == row.packets && last_seen == row.last_seen =>
+                    {
+                        hidden
+                    }
+                    _ => {
+                        let hidden = local_resume::is_historical_tail(&self.db, row.id)?;
+                        cache.insert(row.id, (row.packets, row.last_seen, hidden));
+                        hidden
+                    }
+                };
+                if hidden {
+                    continue;
+                }
+            }
+            visible.push(row);
+        }
+        Ok(visible)
     }
 
     #[cfg(test)]
@@ -355,6 +415,19 @@ impl Store {
         Ok(detail)
     }
 
+    pub(crate) fn activity(&self, id: i64) -> Result<ActivityAnalytics> {
+        self.activity_cache.borrow_mut().get(&self.db, id)
+    }
+    pub(crate) fn deaths(&self, id: i64) -> Result<DeathAnalytics> {
+        self.death_cache.borrow_mut().get(&self.db, id)
+    }
+    pub(crate) fn timeline(&self, id: i64) -> Result<crate::model::ArchiveTimeline> {
+        Ok(crate::model::ArchiveTimeline {
+            notes: crate::dev_notes::notes(&self.db, id)?,
+            events: crate::kill_events::local_marks(&self.db, id)?,
+            tavern: crate::tavern::intervals(&self.db, id)?,
+        })
+    }
     fn read_detail(&self, id: i64, requested_clock: Option<f64>) -> Result<MatchDetail> {
         let row = self.db.query_row(
             "SELECT id,dota_match_id,hero,mode,result,first_seen,last_seen,packets,
@@ -414,6 +487,9 @@ impl Store {
             }
         };
         Ok(MatchDetail {
+            activity: self.activity(id)?,
+            death_analytics: self.deaths(id)?,
+            graphs: self.graphs(id)?,
             combat: crate::kill_events::history(&self.db, id)?,
             snapshot_bytes: Some(bytes),
             replay: self.review_cache.borrow_mut().review(
@@ -426,11 +502,7 @@ impl Store {
             teammates,
             summary: row,
             latest,
-            timeline: crate::model::ArchiveTimeline {
-                notes: crate::dev_notes::notes(&self.db, id)?,
-                events: crate::kill_events::local_marks(&self.db, id)?,
-                tavern: crate::tavern::intervals(&self.db, id)?,
-            },
+            timeline: self.timeline(id)?,
             packet_id,
             clock,
             clock_bounds,
@@ -701,6 +773,115 @@ mod tests {
             let id = Store::open(&path)?.append(&base, 1_000)?;
             let resumed = Store::open(&path)?.append(&next, 1_000 + gap)?;
             assert_eq!(resumed == id, same, "{gap}ms gap: {next}");
+        }
+        Ok(())
+    }
+
+    fn bot_scoreboard(clock: i64) -> Value {
+        let mut p = local_snapshot(clock);
+        p["map"]["game_state"] = json!("DOTA_GAMERULES_STATE_POST_GAME");
+        p["map"]["win_team"] = json!("radiant");
+        p["player"]["player_slot"] = json!(0);
+        p
+    }
+
+    #[test]
+    fn final_bot_match_id_rekeys_same_record_and_keeps_local_mode_across_restart() -> Result<()> {
+        for restart in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("recording.db");
+            let mut s = Store::open(&path)?;
+            let mut p = bot_scoreboard(1801);
+            let id = s.append(&p, 1000)?;
+            if restart {
+                drop(s);
+                s = Store::open(&path)?;
+            }
+            p["map"]["matchid"] = json!("9163523808");
+            assert_eq!(s.append(&p, 1301)?, id);
+            p["map"]["game_mode"] = json!(1);
+            assert_eq!(s.append(&p, 1500)?, id);
+            let row = &s.list()?[0];
+            assert_eq!(row.dota_match_id, "9163523808");
+            assert_eq!(row.mode, "Local bots / test");
+            assert_eq!(row.packets, 3);
+            assert_eq!(s.list()?.len(), 1);
+            assert_eq!(s.detail(id)?.latest["map"]["matchid"], "9163523808");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn historic_postgame_only_duplicate_hidden_without_mutating_rows_and_distinct_online_visible()
+    -> Result<()> {
+        let mut s = Store::open(Path::new(":memory:"))?;
+        let mut local = bot_scoreboard(2993);
+        let original = s.append(&local, 1000)?;
+        local["map"]["matchid"] = json!("9162752976");
+        // Create the historical tail using a deliberately too-large initial gap,
+        // then restore the recorded timestamps as old versions actually wrote them.
+        let tail = s.append(&local, 30000)?;
+        assert_ne!(original, tail);
+        local["map"]["game_time"] = json!(2993 + 110 + 30);
+        s.append(&local, 60000)?;
+        s.db.execute(
+            "UPDATE matches SET first_seen=1706,last_seen=31706 WHERE id=?",
+            [tail],
+        )?;
+        s.db.execute(
+            "UPDATE gsi_packets SET received_at=received_at-28294 WHERE match_id=?",
+            [tail],
+        )?;
+        assert_eq!(
+            s.list()?.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![original]
+        );
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM matches", [], |r| r.get::<_, i64>(0))?,
+            2
+        );
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM gsi_packets", [], |r| r
+                .get::<_, i64>(0))?,
+            3
+        );
+        let mut distinct = local_snapshot(27);
+        distinct["map"]["matchid"] = json!("9163704079");
+        let online = s.append(&distinct, 50000)?;
+        distinct["map"]["game_state"] = json!("DOTA_GAMERULES_STATE_POST_GAME");
+        distinct["map"]["win_team"] = json!("dire");
+        s.append(&distinct, 60000)?;
+        assert_eq!(
+            s.list()?.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![online, original]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bot_scoreboard_boundary_must_be_unambiguous() -> Result<()> {
+        for (gap, change) in [
+            (20_000, None),
+            (301, Some(("/player/last_hits", json!(99)))),
+            (
+                301,
+                Some((
+                    "/map/game_state",
+                    json!("DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"),
+                )),
+            ),
+            (301, Some(("/map/clock_time", json!(0)))),
+        ] {
+            let mut s = Store::open(Path::new(":memory:"))?;
+            let mut p = bot_scoreboard(1801);
+            let first = s.append(&p, 1000)?;
+            p["map"]["matchid"] = json!("991");
+            if let Some((key, value)) = change {
+                *p.pointer_mut(key).unwrap() = value;
+            }
+            let second = s.append(&p, 1000 + gap)?;
+            assert_ne!(first, second);
+            assert_eq!(s.list()?.len(), 2);
         }
         Ok(())
     }

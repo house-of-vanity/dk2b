@@ -1,0 +1,352 @@
+use crate::{i18n::tr, model::GraphSample};
+use eframe::egui::{self, Color32, RichText, Stroke, Ui, pos2, vec2};
+const RADIANT: Color32 = Color32::from_rgb(116, 213, 143);
+const DIRE: Color32 = Color32::from_rgb(232, 108, 102);
+type Metric = fn(&GraphSample) -> Option<f64>;
+type Teams = fn(&GraphSample) -> (Option<f64>, Option<f64>);
+fn lead_color(v: f64) -> Color32 {
+    if v >= 0. { RADIANT } else { DIRE }
+}
+fn signed_segment(p: &egui::Painter, a: egui::Pos2, av: f64, b: egui::Pos2, bv: f64, zero: f32) {
+    let draw = |a: egui::Pos2, b: egui::Pos2, color: Color32| {
+        p.add(egui::Shape::convex_polygon(
+            vec![pos2(a.x, zero), a, b, pos2(b.x, zero)],
+            color.gamma_multiply(0.35),
+            Stroke::NONE,
+        ));
+        p.line_segment([a, b], Stroke::new(1.5_f32, color));
+    };
+    if (av < 0. && bv > 0.) || (av > 0. && bv < 0.) {
+        let t = (av.abs() / (av.abs() + bv.abs())) as f32;
+        let cross = pos2(a.x + (b.x - a.x) * t, zero);
+        draw(a, cross, lead_color(av));
+        draw(cross, b, lead_color(bv));
+    } else {
+        draw(a, b, lead_color(if av == 0. { bv } else { av }));
+    }
+}
+fn chart(
+    ui: &mut Ui,
+    points: &[GraphSample],
+    cursor: Option<f64>,
+    seek: bool,
+    title: &str,
+    color: Color32,
+    get: Metric,
+    teams: Option<Teams>,
+) -> Option<f64> {
+    let first = points.first()?.clock;
+    let last = points.last()?.clock;
+    let (min, max) = points
+        .iter()
+        .filter_map(get)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+            (a.min(v), b.max(v))
+        });
+    let (r, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 75.),
+        if seek {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new("graph-test-rect"), r));
+    let p = ui.painter_at(r);
+    p.rect_filled(r, 3., Color32::from_rgb(33, 28, 28));
+    let selected = if let Some(t) = cursor {
+        points.iter().rev().find(|p| p.clock <= t)
+    } else {
+        points.last()
+    };
+    let value = selected.and_then(get);
+    let label = value
+        .map(|v| {
+            if teams.is_some() {
+                format!("{v:+.0}")
+            } else {
+                format!("{v:.0}")
+            }
+        })
+        .unwrap_or_else(|| "\u{2014}".into());
+    p.text(
+        r.left_top() + vec2(6., 4.),
+        egui::Align2::LEFT_TOP,
+        title,
+        egui::FontId::proportional(13.),
+        ui.visuals().text_color(),
+    );
+    p.text(
+        r.right_top() + vec2(-6., 4.),
+        egui::Align2::RIGHT_TOP,
+        label,
+        egui::FontId::monospace(13.),
+        if teams.is_some() {
+            value.map(lead_color).unwrap_or(Color32::GRAY)
+        } else {
+            color
+        },
+    );
+    let plot = egui::Rect::from_min_max(r.min + vec2(6., 24.), r.max - vec2(6., 15.));
+    if min.is_finite() {
+        let extent = min.abs().max(max.abs()).max(1.);
+        let (lo, hi) = if teams.is_some() {
+            (-extent, extent)
+        } else {
+            (min.min(0.), max.max(min.min(0.) + 1.).max(0.))
+        };
+        let x = |t: f64| plot.left() + ((t - first) / (last - first).max(1.)) as f32 * plot.width();
+        let y = |v: f64| plot.bottom() - ((v - lo) / (hi - lo)) as f32 * plot.height();
+        if teams.is_some() || (lo < 0. && hi > 0.) {
+            p.hline(
+                plot.x_range(),
+                y(0.),
+                Stroke::new(1_f32, Color32::from_gray(88)),
+            );
+        }
+        let mut previous = None;
+        for sample in points {
+            if let Some(value) = get(sample) {
+                let pos = pos2(x(sample.clock), y(value));
+                if let Some((prev, old)) = previous {
+                    if teams.is_some() {
+                        signed_segment(&p, prev, old, pos, value, y(0.));
+                    } else {
+                        p.line_segment([prev, pos], Stroke::new(1.8_f32, color));
+                    }
+                } else {
+                    p.circle_filled(
+                        pos,
+                        2.,
+                        if teams.is_some() {
+                            lead_color(value)
+                        } else {
+                            color
+                        },
+                    );
+                }
+                previous = Some((pos, value));
+            } else {
+                previous = None;
+            }
+        }
+        if let Some(clock) = cursor {
+            p.vline(
+                x(clock.clamp(first, last)),
+                plot.y_range(),
+                Stroke::new(1_f32, Color32::WHITE),
+            );
+        }
+        if let Some(pos) = response.hover_pos().filter(|v| plot.contains(*v)) {
+            let time = first + f64::from((pos.x - plot.left()) / plot.width()) * (last - first);
+            let nearest = points
+                .iter()
+                .min_by(|a, b| (a.clock - time).abs().total_cmp(&(b.clock - time).abs()))
+                .unwrap();
+            if let Some(v) = get(nearest) {
+                p.circle_filled(pos2(x(nearest.clock), y(v)), 3., Color32::WHITE);
+                let tooltip = if let Some(teams) = teams {
+                    let (radiant, dire) = teams(nearest);
+                    let fmt = |x: Option<f64>| {
+                        x.map(|n| format!("{n:.0}"))
+                            .unwrap_or_else(|| "\u{2014}".into())
+                    };
+                    format!(
+                        "{} · {v:+.0}\nRadiant {} : Dire {}",
+                        super::clock_label(nearest.clock),
+                        fmt(radiant),
+                        fmt(dire)
+                    )
+                } else {
+                    format!("{} · {v:.0}", super::clock_label(nearest.clock))
+                };
+                response.clone().on_hover_text(tooltip);
+            }
+            if seek && response.clicked() {
+                return Some(time.clamp(first, last));
+            }
+        }
+    } else {
+        if teams.is_some() {
+            let y = plot.center().y;
+            let mut x = plot.left();
+            while x < plot.right() {
+                p.line_segment(
+                    [pos2(x, y), pos2((x + 4.).min(plot.right()), y)],
+                    Stroke::new(1_f32, Color32::from_gray(100)),
+                );
+                x += 8.;
+            }
+        }
+        p.text(
+            plot.center() - vec2(0., 10.),
+            egui::Align2::CENTER_CENTER,
+            tr(ui, "No observed data"),
+            egui::FontId::proportional(11.),
+            Color32::GRAY,
+        );
+    }
+    // Compact ruler in positive game time only. Pregame is still plotted but
+    // never repeats an arbitrary negative starting timestamp in each chart.
+    let span = (last - first).max(1.);
+    let target_ticks = (plot.width() / 46.).floor().clamp(2., 5.) as f64;
+    let wanted = span / target_ticks;
+    let step = [30., 60., 120., 300., 600., 900., 1800., 3600.]
+        .into_iter()
+        .find(|step| *step >= wanted)
+        .unwrap_or(3600.);
+    let mut time = (first.max(0.) / step).ceil() * step;
+    while time <= last && time.is_finite() {
+        let x = plot.left() + ((time - first) / span) as f32 * plot.width();
+        p.line_segment(
+            [pos2(x, plot.bottom()), pos2(x, plot.bottom() + 3.)],
+            Stroke::new(1_f32, Color32::from_gray(100)),
+        );
+        p.text(
+            pos2(x.clamp(r.left() + 15., r.right() - 15.), r.bottom() - 2.),
+            egui::Align2::CENTER_BOTTOM,
+            super::clock_label(time),
+            egui::FontId::monospace(9.),
+            Color32::GRAY,
+        );
+        time += step;
+    }
+    None
+}
+pub(super) fn show(
+    ui: &mut Ui,
+    points: &[GraphSample],
+    cursor: Option<f64>,
+    seek: bool,
+) -> Option<f64> {
+    if points.is_empty() {
+        return None;
+    }
+    ui.label(RichText::new(tr(ui, "Match graphs")).strong());
+    let specs: [(&str, Color32, Metric, Option<Teams>); 4] = [
+        ("GPM", Color32::from_rgb(133, 222, 168), |p| p.gpm, None),
+        ("GOLD", Color32::from_rgb(238, 193, 110), |p| p.gold, None),
+        (
+            "Team gold lead",
+            Color32::from_rgb(238, 193, 110),
+            |p| p.team_gold_lead,
+            Some(|p| (p.radiant_net_worth, p.dire_net_worth)),
+        ),
+        (
+            "Team kill lead",
+            Color32::from_rgb(132, 181, 235),
+            |p| p.kill_lead,
+            Some(|p| (p.radiant_kills, p.dire_kills)),
+        ),
+    ];
+    let cols = if ui.available_width() >= 780. {
+        4
+    } else if ui.available_width() >= 350. {
+        2
+    } else {
+        1
+    };
+    let mut target = None;
+    for group in specs.chunks(cols) {
+        ui.columns(cols, |columns| {
+            for (i, (key, color, get, teams)) in group.iter().enumerate() {
+                let ui = &mut columns[i];
+                let title = tr(ui, key);
+                if let Some(time) = chart(ui, points, cursor, seek, title, *color, *get, *teams) {
+                    target = Some(time);
+                }
+            }
+        });
+    }
+    target
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn signed_lead_crossing_draws_both_teams_without_a_false_bridge() {
+        let ctx = egui::Context::default();
+        let out = ctx.run(Default::default(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            signed_segment(&painter, pos2(0., 2.), 4., pos2(100., 18.), -4., 10.);
+        });
+        let fills: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Path(p) => Some(p.fill),
+                _ => None,
+            })
+            .collect();
+        assert!(fills.contains(&RADIANT.gamma_multiply(0.35)));
+        assert!(fills.contains(&DIRE.gamma_multiply(0.35)));
+    }
+    #[test]
+    fn archive_graph_click_seeks_and_live_hover_does_not() {
+        let ctx = egui::Context::default();
+        let points = [
+            GraphSample {
+                clock: 0.,
+                gpm: Some(100.),
+                ..Default::default()
+            },
+            GraphSample {
+                clock: 100.,
+                gpm: Some(300.),
+                ..Default::default()
+            },
+        ];
+        let draw = |events: Vec<egui::Event>, seek: bool| {
+            let mut result = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(500., 250.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        result = chart(
+                            ui,
+                            &points,
+                            Some(20.),
+                            seek,
+                            "GPM",
+                            Color32::LIGHT_GREEN,
+                            |p| p.gpm,
+                            None,
+                        );
+                    });
+                },
+            );
+            result
+        };
+        for seek in [false, true] {
+            draw(vec![], seek);
+            let rect = ctx.data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::new("graph-test-rect"))
+                    .unwrap()
+            });
+            let pos = rect.center();
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            draw(vec![egui::Event::PointerMoved(pos), event(true)], seek);
+            let value = draw(vec![event(false)], seek);
+            if seek {
+                assert!((value.unwrap() - 50.).abs() < 1.);
+            } else {
+                assert_eq!(value, None);
+            }
+        }
+    }
+}

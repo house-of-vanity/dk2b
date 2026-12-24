@@ -209,6 +209,36 @@ pub fn state(kind: &str, a: &Value, hero: &Value, definition: Option<&Value>) ->
     }
 }
 
+/// A desktop overview shows cooldown evidence even while the player is dead.
+/// Never use this for cast recommendations: zero cooldown is not castability.
+pub(crate) fn overview_state(
+    kind: &str,
+    a: &Value,
+    hero: &Value,
+    definition: Option<&Value>,
+) -> State {
+    let observed = state(kind, a, hero, definition);
+    if observed != State::Dead {
+        return observed;
+    }
+    let cooldown = a["cooldown"].as_f64().filter(|n| n.is_finite() && *n >= 0.);
+    let recharge = a["charge_cooldown"]
+        .as_f64()
+        .filter(|n| n.is_finite() && *n > 0.);
+    if a["charges"].as_u64() == Some(0)
+        && (recharge.is_some() || a["max_charges"].as_u64().is_some_and(|n| n > 0))
+    {
+        return recharge.map_or(State::NoCharges, |r| {
+            State::Cooldown(r.max(cooldown.unwrap_or(0.)))
+        });
+    }
+    match cooldown {
+        Some(n) if n > 0. => State::Cooldown(n),
+        Some(_) => State::Ready,
+        None => State::Unknown,
+    }
+}
+
 /// A running cooldown can be projected in game time, even while reviewing a pause.
 /// After it elapses we still need another observation to confirm castability.
 pub fn teammate_spell(
@@ -355,4 +385,27 @@ mod tests {
             State::Passive
         );
     }
+}
+
+#[test]
+fn desktop_cooldown_during_death_does_not_change_live_castability() {
+    use serde_json::json;
+    let hero = json!({"alive":false,"mana":0});
+    let ability = json!({"name":"lion_impale","level":2,"cooldown":7,"can_cast":false});
+    assert_eq!(state("abilities", &ability, &hero, None), State::Dead);
+    assert_eq!(
+        overview_state("abilities", &ability, &hero, None),
+        State::Cooldown(7.)
+    );
+    let mut ready = ability.clone();
+    ready["cooldown"] = json!(0);
+    assert_eq!(
+        overview_state("abilities", &ready, &hero, None),
+        State::Ready
+    );
+    ready.as_object_mut().unwrap().remove("cooldown");
+    assert_eq!(
+        overview_state("abilities", &ready, &hero, None),
+        State::Unknown
+    );
 }

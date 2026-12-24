@@ -149,6 +149,8 @@ pub mod plugin {
     pub use crate::ui::settings::general::GeneralSettings;
     pub use crate::ui::{BuddyApp as Desktop, font_definitions};
     pub use crate::vulkan_overlay::{Bridge, Mode, register_raven};
+    /// Shared AI provider, callable by any game plugin using General preferences.
+    pub use dk2b_ai_provider as ai;
     use eframe::egui;
 
     pub fn wake() {

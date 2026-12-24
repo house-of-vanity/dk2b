@@ -15,6 +15,27 @@ const CRIMSON: Color32 = Color32::from_rgb(92, 40, 35);
 const MINT: Color32 = Color32::from_rgb(143, 224, 188);
 pub(super) const TITLE_FAMILY: &str = "Dota Chronicle";
 
+/// Keep the entire match overview in two bounded columns on desktop.
+pub(super) fn overview_columns(ui: &mut Ui, mut render: impl FnMut(&mut Ui, bool)) {
+    let width = ui.available_width();
+    if width >= 820. {
+        let gap = ui.spacing().item_spacing.x;
+        let left = (width * 0.56).clamp(460., width - 310.);
+        ui.horizontal_top(|ui| {
+            for (w, first) in [(left, true), (width - left - gap, false)] {
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(w);
+                    ui.set_max_width(w);
+                    render(ui, first);
+                });
+            }
+        });
+    } else {
+        render(ui, true);
+        render(ui, false);
+    }
+}
+
 pub(super) fn display(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name(TITLE_FAMILY.into()))
 }
@@ -97,19 +118,19 @@ pub(super) fn ornamental_border(p: &egui::Painter, rect: egui::Rect) {
         p.add(egui::Shape::line(
             vec![
                 at(0., 18.),
-                at(6., 12.),
-                at(6., 6.),
-                at(12., 6.),
+                at(4., 13.),
+                at(4., 4.),
+                at(13., 4.),
                 at(18., 0.),
             ],
             Stroke::new(1.5_f32, GOLD),
         ));
         p.add(egui::Shape::line(
-            vec![at(0., 10.), at(10., 0.)],
+            vec![at(0., 5.), at(5., 0.)],
             Stroke::new(1_f32, EDGE),
         ));
         p.add(egui::Shape::closed_line(
-            vec![at(4., 8.), at(8., 4.), at(12., 8.), at(8., 12.)],
+            vec![at(1., 4.), at(4., 1.), at(6., 4.), at(4., 6.)],
             Stroke::new(1_f32, GOLD),
         ));
     }
@@ -204,35 +225,6 @@ pub(super) fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> egui::Respon
     response
 }
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct ChatReveal {
-    expanded: bool,
-    from: f32,
-    started: f64,
-}
-
-impl ChatReveal {
-    fn key(ui: &Ui, id: i64, archive: bool) -> egui::Id {
-        ui.id().with(("match_discussion", id, archive))
-    }
-
-    pub(super) fn read(ui: &Ui, id: i64, archive: bool) -> Self {
-        ui.data(|d| d.get_temp(Self::key(ui, id, archive)))
-            .unwrap_or_default()
-    }
-
-    pub(super) fn progress(self, ui: &Ui) -> f32 {
-        self.fraction(ui.input(|i| i.time))
-    }
-
-    fn fraction(self, now: f64) -> f32 {
-        let duration = if self.expanded { 0.200 } else { 0.100 };
-        let t = ((now - self.started) / duration).clamp(0., 1.) as f32;
-        let target = if self.expanded { 1. } else { 0. };
-        egui::lerp(self.from..=target, egui::emath::easing::cubic_in_out(t))
-    }
-}
-
 impl BuddyApp {
     pub(super) fn top_bar(&mut self, ui: &mut Ui) {
         self.hosted_top_bar(ui, None);
@@ -309,24 +301,27 @@ impl BuddyApp {
                     ui.allocate_exact_size(shell::HEADER_CREST.into(), egui::Sense::hover());
                 let c = r.center();
                 let p = ui.painter();
-                let stone = egui::Rect::from_center_size(c, egui::vec2(27., 27.));
-                p.rect(
-                    stone,
-                    2.,
-                    CRIMSON,
-                    Stroke::new(1.2_f32, GOLD),
-                    egui::StrokeKind::Inside,
-                );
-                for (a, b) in [
-                    ((-8., 9.), (8., -9.)),
-                    ((-9., -7.), (-3., -4.)),
-                    ((3., 4.), (9., 7.)),
-                ] {
-                    p.line_segment(
-                        [c + egui::vec2(a.0, a.1), c + egui::vec2(b.0, b.1)],
-                        Stroke::new(2.5_f32, GOLD),
-                    );
-                }
+                let at = |x: f32, y: f32| c + egui::vec2(x, y);
+                p.add(egui::Shape::convex_polygon(
+                    vec![at(-14., -12.), at(12., -15.), at(15., 12.), at(-12., 15.)],
+                    Color32::from_rgb(125, 40, 34),
+                    Stroke::new(1.2_f32, Color32::from_rgb(174, 96, 67)),
+                ));
+                p.add(egui::Shape::convex_polygon(
+                    vec![at(-12., -6.), at(-7., -11.), at(12., 6.), at(7., 11.)],
+                    CANVAS,
+                    Stroke::NONE,
+                ));
+                p.add(egui::Shape::convex_polygon(
+                    vec![at(3., -11.), at(10., -12.), at(8., -4.)],
+                    CANVAS,
+                    Stroke::NONE,
+                ));
+                p.add(egui::Shape::convex_polygon(
+                    vec![at(-10., 10.), at(-4., 5.), at(-3., 12.)],
+                    CANVAS,
+                    Stroke::NONE,
+                ));
             }
             let (tabs, _) =
                 ui.allocate_exact_size(shell::HEADER_TAB_GROUP.into(), egui::Sense::hover());
@@ -467,207 +462,194 @@ impl BuddyApp {
             return;
         };
         let Some((raw, id)) = s.live.as_ref().zip(s.live_match_id) else {
-            if ui.available_width() >= 760. {
-                match_columns(ui, |ui, sidebar| {
-                    if sidebar {
-                        self.match_list(ui, &s);
-                    } else {
-                        ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                            ui.add_space(ui.available_height() * 0.30);
-                            ui.heading(tr(ui, "Waiting for a match"));
-                            ui.label(tr(ui, "Select a recording to review or discuss it."));
-                            if ui.button(tr(ui, "History")).clicked() {
-                                self.tab = Tab::History;
-                                self.browsing_matches = true;
-                            }
-                        });
-                    }
-                });
-                return;
-            }
-            ui.strong(tr(ui, "Waiting for a match"));
-            if let Some(game) = s.matches.first() {
-                ui.small(tr(ui, "Last match"));
-                if crate::history_row::show(
-                    ui,
-                    game,
-                    false,
-                    false,
-                    &mut self.icons,
-                    &self.chat_text,
-                ) {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.30);
+                ui.heading(tr(ui, "Waiting for a match"));
+                if ui.button(tr(ui, "History")).clicked() {
                     self.tab = Tab::History;
-                    self.browsing_matches = false;
-                    let target = MatchSelection {
-                        id: game.id,
-                        clock: None,
-                    };
-                    self.review_target = Some(target);
-                    self.send(target.command());
-                }
-            }
-            return;
-        };
-        if ui.available_width() >= 940. {
-            match_columns(ui, |ui, sidebar| {
-                if sidebar {
-                    surface().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        crate::overlay_dashboard::team_overview(
-                            ui,
-                            &s,
-                            raw,
-                            &mut self.icons,
-                            &self.chat_text,
-                            None,
-                        );
-                    });
-                } else {
-                    self.live_detail(ui, &s, raw, id, false);
+                    self.browsing_matches = true;
                 }
             });
-        } else {
-            self.live_detail(ui, &s, raw, id, true);
-        }
-    }
-
-    fn live_detail(
-        &mut self,
-        ui: &mut Ui,
-        s: &UiSnapshot,
-        raw: &serde_json::Value,
-        id: i64,
-        team_popup: bool,
-    ) {
-        let motion = ChatReveal::read(ui, id, false);
-        let fraction = motion.progress(ui);
-        let hero = surface()
-            .inner_margin(egui::Margin::symmetric(6, 3))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(glyph("timer")).color(MUTED));
-                    ui.monospace(crate::hud::game_clock(raw));
-                    if team_popup {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let open = ui.button(format!("{}  {}", glyph("users"), tr(ui, "Team")));
-                            egui::Popup::from_toggle_button_response(&open)
-                                .width(340.)
-                                .show(|ui| {
-                                    crate::overlay_dashboard::team_overview(
-                                        ui,
-                                        s,
-                                        raw,
-                                        &mut self.icons,
-                                        &self.chat_text,
-                                        None,
-                                    );
-                                });
-                        });
-                    }
-                });
-                crate::hud::packet(
-                    ui,
-                    raw,
-                    Some(&s.health),
-                    &mut self.icons,
-                    &self.chat_text,
-                    fraction,
-                );
-            })
-            .response
-            .rect;
-
-        let area = ui.available_rect_before_wrap();
-        let grid = crate::overlay_dashboard::desktop_shop::Grid::new(ui);
-        let shop_height = grid.height();
-        {
-            let full = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), shop_height));
-            let mut shop = ui.new_child(egui::UiBuilder::new().id_salt("shop").max_rect(full));
-            shop.shrink_clip_rect(area);
-            if let Some(cmd) = crate::overlay_dashboard::desktop_shop::show(
-                &mut shop,
-                &grid,
-                s,
-                raw,
-                &mut self.icons,
-                &self.chat_text,
-                fraction == 0.,
-            ) {
-                self.send(cmd);
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(glyph("timer")).color(GOLD));
+            ui.strong(crate::hud::game_clock(raw));
+        });
+        if let (Some(first), Some(last)) = (
+            s.live_graphs.first().map(|p| p.clock),
+            raw.pointer("/map/clock_time")
+                .and_then(serde_json::Value::as_f64),
+        ) {
+            let heroes = s
+                .live_combat
+                .as_ref()
+                .map(|c| c.heroes.clone())
+                .unwrap_or_default();
+            let label = ui.id().with("live_clock");
+            let (seek, _) = super::timeline::rail(
+                ui,
+                [first, last],
+                last,
+                &s.live_timeline,
+                &heroes,
+                label,
+                Some(super::timeline_analytics::Analytics {
+                    items: &s.live_activity.items,
+                    deaths: &s.live_death_analytics.deaths,
+                    icons: &mut self.icons,
+                    chat: &self.chat_text,
+                }),
+            );
+            if let Some(clock) = seek.filter(|t| *t < last) {
+                let target = MatchSelection {
+                    id,
+                    clock: Some(clock),
+                };
+                self.tab = Tab::History;
+                self.browsing_matches = false;
+                self.review_target = Some(target);
+                self.send(target.command());
             }
         }
-        self.match_discussion(ui, id, None, motion, hero, shop_height);
+        self.overview_pane(ui, id, None, |app, ui| {
+            let now = raw
+                .pointer("/map/clock_time")
+                .and_then(serde_json::Value::as_f64);
+            let mut selected = None;
+            overview_columns(ui, |ui, left| {
+                if left {
+                    surface().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        crate::hud::review_packet(ui, raw, &mut app.icons, &app.chat_text, false);
+                    });
+                    crate::overlay_dashboard::farm_summary(ui, &s);
+                    app.scoreboard(ui, raw, &s.teammates, s.live_combat.as_ref(), now);
+                    selected =
+                        super::review_graphs::show(ui, &s.live_graphs, now, true).or(selected);
+                } else {
+                    let grid = crate::overlay_dashboard::desktop_shop::Grid::new(ui);
+                    if let Some(cmd) = crate::overlay_dashboard::desktop_shop::show(
+                        ui,
+                        &grid,
+                        &s,
+                        raw,
+                        &mut app.icons,
+                        &app.chat_text,
+                        true,
+                    ) {
+                        app.send(cmd);
+                    }
+                    let started = s.matches.iter().find(|m| m.id == id).map(|m| m.first_seen);
+                    let background = super::review_map::background(ui, raw, started);
+                    selected = super::review_activity::show(
+                        ui,
+                        &s.live_activity,
+                        now,
+                        true,
+                        background.as_ref(),
+                        &mut app.icons,
+                        &app.chat_text,
+                    )
+                    .or(selected);
+                    if !s.teammates.is_empty() {
+                        egui::CollapsingHeader::new(tr(ui, "Teammates")).show(ui, |ui| {
+                            crate::overlay_dashboard::teammates(
+                                ui,
+                                &s.teammates,
+                                raw,
+                                None,
+                                &mut app.icons,
+                                &app.chat_text,
+                            );
+                        });
+                    }
+                }
+            });
+            if let Some(clock) = selected.filter(|t| now.is_none_or(|n| *t < n)) {
+                let target = MatchSelection {
+                    id,
+                    clock: Some(clock),
+                };
+                app.tab = Tab::History;
+                app.browsing_matches = false;
+                app.review_target = Some(target);
+                app.send(target.command());
+            }
+        });
     }
 
-    pub(super) fn match_discussion(
+    // Both views have a full-width fixed composer. Only the focused conversation
+    // takes over the detail pane. The overview keeps its scroll position.
+    pub(super) fn overview_pane(
         &mut self,
         ui: &mut Ui,
         id: i64,
         review: Option<&MatchDetail>,
-        motion: ChatReveal,
-        hero: egui::Rect,
-        background_height: f32,
+        overview: impl FnOnce(&mut Self, &mut Ui),
     ) {
         let pane = ui.available_rect_before_wrap();
-        let fraction = motion.progress(ui);
-        let inset = pane.width() * 0.05;
-        let mut chat = pane.shrink2(egui::vec2(inset, 0.));
-        let offset =
-            (background_height + ui.spacing().item_spacing.y).min((pane.height() - 68.).max(0.));
-        chat.min.y += offset * (1. - fraction);
+        if pane.height() <= 0. {
+            return;
+        }
+        let key = egui::Id::new(("overview_chat_expanded", id, review.is_some()));
+        let expanded = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+        let row = (ui.spacing().interact_size.y + 8.)
+            .max(30.)
+            .min(pane.height());
+        let chat = if expanded {
+            pane
+        } else {
+            egui::Rect::from_min_max(egui::pos2(pane.left(), pane.bottom() - row), pane.max)
+        };
+        if !expanded {
+            let area = egui::Rect::from_min_max(
+                pane.min,
+                egui::pos2(
+                    pane.right(),
+                    (chat.top() - ui.spacing().item_spacing.y).max(pane.top()),
+                ),
+            );
+            let mut content = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("overview_content", id, review.is_some()))
+                    .max_rect(area),
+            );
+            content.shrink_clip_rect(area);
+            egui::ScrollArea::vertical()
+                .id_salt(("overview_scroll", id, review.is_some()))
+                .auto_shrink([false, false])
+                .max_height(area.height())
+                .show(&mut content, |ui| overview(self, ui));
+        }
         let mut body = ui.new_child(
             egui::UiBuilder::new()
-                .id_salt(("discussion", id, review.is_some()))
+                .id_salt(("overview_chat", id, review.is_some()))
                 .max_rect(chat)
                 .sense(egui::Sense::click()),
         );
         body.shrink_clip_rect(chat);
         let toggle = surface()
-            .inner_margin(5)
+            .inner_margin(2)
             .show(&mut body, |ui| {
                 ui.set_min_size(ui.available_size());
-                self.chat_panel(ui, Some(id), Some(motion.expanded), review)
+                self.chat_panel(ui, Some(id), Some(expanded), review)
             })
             .inner;
         let composer = desktop_composer_id(Some(id), review.is_some());
         let input = ui.ctx().read_response(composer);
-        let mut expanded = motion.expanded;
-        if !egui::Popup::is_any_open(ui.ctx()) {
-            let click_in_chat =
-                ui.input(|i| i.pointer.primary_clicked()) && ui.rect_contains_pointer(chat);
-            if toggle {
-                expanded = !motion.expanded;
-            } else if click_in_chat {
-                expanded = true;
-            } else if ui.input(|i| i.pointer.primary_clicked()) {
-                if ui.rect_contains_pointer(hero) || ui.rect_contains_pointer(pane) {
-                    expanded = false;
-                }
-            } else if input.as_ref().is_some_and(|r| r.gained_focus()) {
-                expanded = true;
-            }
-            if expanded
-                && (click_in_chat || toggle)
-                && let Some(input) = input.filter(|r| r.enabled())
-            {
-                input.request_focus();
-            }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                expanded = false;
-                ui.memory_mut(|m| m.surrender_focus(composer));
-            }
-        }
-        if expanded != motion.expanded {
-            let next = ChatReveal {
-                expanded,
-                from: fraction,
-                started: ui.input(|i| i.time),
-            };
-            let key = ChatReveal::key(ui, id, review.is_some());
+        let outside = ui.input(|i| i.pointer.any_pressed()) && !ui.rect_contains_pointer(chat);
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let next = if escape || toggle || (outside && !egui::Popup::is_any_open(ui.ctx())) {
+            ui.memory_mut(|m| m.surrender_focus(composer));
+            false
+        } else if expanded {
+            true
+        } else {
+            input.is_some_and(|r| r.has_focus())
+        };
+        if next != expanded {
             ui.data_mut(|d| d.insert_temp(key, next));
-        }
-        if fraction != if expanded { 1. } else { 0. } {
             ui.ctx().request_repaint();
         }
         ui.advance_cursor_after_rect(pane);

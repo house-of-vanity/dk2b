@@ -397,6 +397,30 @@ impl AppState {
                 }
                 Ok((
                     UiSnapshot {
+                        live_activity: s
+                            .live_match_id
+                            .map(|id| s.store.activity(id))
+                            .transpose()?
+                            .unwrap_or_default(),
+                        live_death_analytics: s
+                            .live_match_id
+                            .map(|id| s.store.deaths(id))
+                            .transpose()?
+                            .unwrap_or_default(),
+                        live_combat: s
+                            .live_match_id
+                            .map(|id| crate::kill_events::history(s.store.connection(), id))
+                            .transpose()?,
+                        live_timeline: s
+                            .live_match_id
+                            .map(|id| s.store.timeline(id))
+                            .transpose()?
+                            .unwrap_or_default(),
+                        live_graphs: s
+                            .live_match_id
+                            .map(|id| s.store.graphs(id))
+                            .transpose()?
+                            .unwrap_or_default(),
                         dev_mode: s.config.dev_mode,
                         history_limit_mb: s.config.history_mb(),
                         history_confirmation: None,

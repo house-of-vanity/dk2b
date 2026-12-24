@@ -4685,3 +4685,39 @@ Invalid invite identity signature	Invalid invite identity signature
 Invalid invite record	Invalid invite record
 Invalid invite expiry	Invalid invite expiry
 Show overlay	Show overlay
+Observed kills and deaths may be incomplete	Observed kills and deaths may be incomplete
+No observed data	No observed data
+Match graphs	Match graphs
+Team gold lead	Team gold lead
+Team kill lead	Team kill lead
+First observed in inventory	First observed in inventory
+Item acquisitions	Item acquisitions
+Spell status at death	Spell status at death
+Observed ready for {0}	Observed ready for {0}
+Movement and item timings	Movement and item timings
+No observed hero positions	No observed hero positions
+Observed-position map (normalized, not game terrain)	Observed-position map (normalized, not game terrain)
+Observed death position	Observed death position
+Observed hero position	Observed hero position
+Observed alive time by location	Observed alive time by location
+Insufficient continuous observations	Insufficient continuous observations
+Top lane	Top lane
+Mid lane	Mid lane
+Bottom lane	Bottom lane
+Location not classified	Location not classified
+Unknown location	Unknown location
+First observed item appearances	First observed item appearances
+Not confirmed purchase times; starting inventory excluded	Not confirmed purchase times; starting inventory excluded
+No new durable items observed	No new durable items observed
+Heat: observed position time through selected snapshot (15 s buckets)	Heat: observed position time through selected snapshot (15 s buckets)
+Earlier heat samples omitted (sample limit)	Earlier heat samples omitted (sample limit)
+Totals across recorded match	Totals across recorded match
+Last observed alive at {0}	Last observed alive at {0}
+First observed dead at {0}	First observed dead at {0}
+Cooldown ended {0} ago (observed)	Cooldown ended {0} ago (observed)
+World-coordinate schematic (+/- 10000, not game terrain)	World-coordinate schematic (+/- 10000, not game terrain)
+Heat intensity (relative dwell)	Heat intensity (relative dwell)
+Observed minimum	Observed minimum
+Total gold	Total gold
+Final recorded stats	Final recorded stats
+Last observed at {0}	Last observed at {0}

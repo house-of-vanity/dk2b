@@ -1,4 +1,7 @@
-use super::{GREEN, MUTED, clock_label};
+use super::{
+    GREEN, MUTED, clock_label,
+    timeline_analytics::{self, Analytics},
+};
 use crate::i18n::{Language, lang, tr};
 use crate::model::{ArchiveTimeline, LocalCombatEvent, LocalCombatKind};
 use crate::phosphor::glyph;
@@ -16,6 +19,7 @@ pub(super) fn rail(
     history: &ArchiveTimeline,
     heroes: &[Option<String>; 10],
     label: Id,
+    mut analytics: Option<Analytics<'_>>,
 ) -> (Option<f64>, bool) {
     let from = history.events.partition_point(|e| e.clock < first);
     // A snapshot stamped 273 can already contain a kill timed 273.266.
@@ -25,11 +29,19 @@ pub(super) fn rail(
         .partition_point(|e| e.clock <= last || (last.fract() == 0.0 && e.clock.floor() == last));
     let events = &history.events[from..to];
     let markers_h = if events.is_empty() { 0.0 } else { MARK_HEIGHT };
+    let items_h = if analytics
+        .as_ref()
+        .is_some_and(|a| timeline_analytics::any_items(a.items, first, last))
+    {
+        timeline_analytics::ITEM_HEIGHT
+    } else {
+        0.
+    };
     let height = ui
         .text_style_height(&egui::TextStyle::Body)
         .max(ui.spacing().interact_size.y);
     let (row, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), height + markers_h),
+        vec2(ui.available_width(), height + markers_h + items_h),
         Sense::hover(),
     );
     let body = egui::TextStyle::Body.resolve(ui.style());
@@ -38,7 +50,7 @@ pub(super) fn rail(
         .layout_no_wrap(clock_label(first), body.clone(), MUTED);
     let end = ui.painter().layout_no_wrap(clock_label(last), body, MUTED);
     let gap = ui.spacing().item_spacing.x;
-    let mut rect = Rect::from_min_max(pos2(row.left(), row.top() + markers_h), row.max);
+    let mut rect = Rect::from_min_max(pos2(row.left(), row.top() + markers_h + items_h), row.max);
     if row.width() >= start.size().x + end.size().x + 2.0 * gap + 45.0 {
         rect.min.x += start.size().x + gap;
         rect.max.x -= end.size().x + gap;
@@ -97,6 +109,21 @@ pub(super) fn rail(
         }
     });
     let mut seek = edge.or_else(|| slider.changed().then_some(clock));
+    if items_h > 0.
+        && let Some(analytics) = analytics.as_mut()
+        && let Some(chosen) = timeline_analytics::items(
+            ui,
+            Rect::from_min_max(
+                pos2(rect.left(), row.top()),
+                pos2(rect.right(), row.top() + items_h),
+            ),
+            [first, last],
+            &x,
+            analytics,
+        )
+    {
+        seek = Some(chosen);
+    }
     let hover = slider.hover_pos();
     let mut dead_hint = None;
     let rail_h = ui.spacing().slider_rail_height;
@@ -149,10 +176,17 @@ pub(super) fn rail(
             index += 1;
         }
         let area = Rect::from_center_size(
-            pos2(anchor_x, row.top() + MARK_HEIGHT / 2.0),
+            pos2(anchor_x, row.top() + items_h + MARK_HEIGHT / 2.0),
             vec2(2.0 * half, MARK_HEIGHT),
         );
-        if let Some(chosen) = marker(ui, area, &events[start..index], start + from, heroes) {
+        if let Some(chosen) = marker(
+            ui,
+            area,
+            &events[start..index],
+            start + from,
+            heroes,
+            analytics.as_mut(),
+        ) {
             seek = Some(chosen.clamp(first, last));
         }
     }
@@ -245,6 +279,7 @@ fn marker(
     events: &[LocalCombatEvent],
     index: usize,
     heroes: &[Option<String>; 10],
+    mut analytics: Option<&mut Analytics<'_>>,
 ) -> Option<f64> {
     let response = ui.interact(rect, ui.id().with(("combat_events", index)), Sense::click());
     let language = lang(ui);
@@ -291,10 +326,16 @@ fn marker(
         icon(0.0, &events[0].kind);
     }
     if events.len() == 1 {
-        return response
-            .on_hover_text(title)
-            .clicked()
-            .then_some(events[0].clock);
+        let response = if let Some(analytics) = analytics {
+            response.on_hover_ui(|ui| {
+                ui.set_max_width(270.);
+                ui.label(&title);
+                timeline_analytics::death_details(ui, &events[0], analytics);
+            })
+        } else {
+            response.on_hover_text(title)
+        };
+        return response.clicked().then_some(events[0].clock);
     }
     let mut seek = None;
     egui::Popup::menu(&response).show(|ui| {
@@ -303,23 +344,49 @@ fn marker(
             .show(ui, |ui| {
                 for event in events {
                     let (icon, color) = symbol(&event.kind);
-                    if ui
-                        .button(
-                            egui::RichText::new(format!(
-                                "{icon}  {}",
-                                description(event, language, heroes)
-                            ))
-                            .color(color),
-                        )
-                        .clicked()
+                    let response = ui.button(
+                        egui::RichText::new(format!(
+                            "{icon}  {}",
+                            description(event, language, heroes)
+                        ))
+                        .color(color),
+                    );
+                    if let Some(analytics) = analytics.as_deref_mut()
+                        && matches!(event.kind, LocalCombatKind::Death)
                     {
+                        response.clone().on_hover_ui(|ui| {
+                            ui.set_max_width(270.);
+                            ui.label(description(event, language, heroes));
+                            timeline_analytics::death_details(ui, event, analytics);
+                        });
+                    }
+                    if response.clicked() {
                         seek = Some(event.clock);
                         ui.close();
                     }
                 }
             });
     });
-    response.on_hover_text(format!("{title} · {}", language.text("Choose a moment")));
+    if let Some(analytics) = analytics {
+        response.on_hover_ui(|ui| {
+            ui.set_max_width(270.);
+            ui.strong(&title);
+            for event in events
+                .iter()
+                .filter(|event| matches!(event.kind, LocalCombatKind::Death))
+                .take(3)
+            {
+                ui.label(description(event, language, heroes));
+                timeline_analytics::death_details(ui, event, analytics);
+            }
+            ui.weak(language.text("Choose a moment"));
+        });
+    } else {
+        response.on_hover_text(format!(
+            "{title} \u{2014} {}",
+            language.text("Choose a moment")
+        ));
+    }
     seek
 }
 
@@ -356,7 +423,15 @@ mod tests {
         let output = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(350.);
-                rail(ui, [0., 100.], 0., &history, &Default::default(), ui.id());
+                rail(
+                    ui,
+                    [0., 100.],
+                    0.,
+                    &history,
+                    &Default::default(),
+                    ui.id(),
+                    None,
+                );
             });
         });
         let red: Vec<_> = output

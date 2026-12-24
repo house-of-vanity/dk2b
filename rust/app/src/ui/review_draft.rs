@@ -1,9 +1,73 @@
 use super::{BuddyApp, kill_feed, overlay_views};
 use crate::i18n::lang;
-use crate::model::{ArchivedParticipant, CombatHistory, MatchDetail};
+use crate::model::{ArchivedParticipant, CombatHistory, FinalPlayerStats, MatchDetail};
 use eframe::egui::{self, Align, Layout, Rect, Sense, Ui, vec2};
 
 const HEIGHT: f32 = 24.;
+
+pub(super) fn final_stats_tooltip(ui: &mut Ui, stats: &FinalPlayerStats) {
+    let language = lang(ui);
+    let reported = [
+        stats.kills,
+        stats.deaths,
+        stats.assists,
+        stats.gpm,
+        stats.xpm,
+        stats.total_gold,
+        stats.gold_balance,
+    ]
+    .iter()
+    .any(Option::is_some);
+    let kda = std::array::from_fn::<_, 3, _>(|i| stats.kda_metric(i));
+    if !reported && kda.iter().all(|(value, _)| value.is_none()) {
+        ui.small(language.text("No observed data"));
+        return;
+    }
+    let value = |n: Option<u64>| n.map_or_else(|| "\u{00b7}".into(), |n| n.to_string());
+    ui.separator();
+    ui.small(language.text("Final recorded stats"));
+    ui.label(format!(
+        "{}  {}/{}/{}",
+        language.text("K / D / A"),
+        value(kda[0].0),
+        value(kda[1].0),
+        value(kda[2].0)
+    ));
+    let minimum = [kda[0].1.then_some("K"), kda[1].1.then_some("D")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    if !minimum.is_empty() {
+        ui.small(format!(
+            "{}: {}",
+            language.text("Observed minimum"),
+            minimum.join("/")
+        ));
+    }
+    if stats.gpm.is_some() || stats.xpm.is_some() {
+        ui.small(format!(
+            "{} {}  {} {}",
+            language.text("GPM"),
+            value(stats.gpm),
+            language.text("XPM"),
+            value(stats.xpm)
+        ));
+    }
+    for (label, metric) in [
+        ("Gold", stats.gold_balance),
+        ("Total gold", stats.total_gold),
+    ] {
+        if let Some(n) = metric {
+            ui.small(format!("{}  {n}", language.text(label)));
+        }
+    }
+    if let Some(clock) = stats.observed_clock.filter(|clock| clock.is_finite()) {
+        ui.small(language.format(
+            "Last observed at {0}",
+            &[crate::history_row::clock_label(clock)],
+        ));
+    }
+}
 
 impl BuddyApp {
     pub(super) fn review_combat(
@@ -144,6 +208,7 @@ impl BuddyApp {
                     } else {
                         ui.weak(format!("{team} {}", index + 1));
                     }
+                    final_stats_tooltip(ui, &combat.final_stats[slot]);
                 });
             }
         }

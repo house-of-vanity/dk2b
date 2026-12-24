@@ -4,9 +4,14 @@ mod dev;
 mod hotkeys;
 mod kill_feed;
 mod party;
+mod review_activity;
 mod review_draft;
+mod review_graphs;
+mod review_map;
+mod review_scoreboard;
 pub(crate) mod settings;
 mod timeline;
+mod timeline_analytics;
 mod toasts;
 mod tray;
 mod vulkan;
@@ -702,6 +707,24 @@ impl BuddyApp {
         if compact && jobs.len() > 1 {
             jobs.drain(..jobs.len() - 1);
         }
+        if desktop_expanded == Some(false) && !compact {
+            let mut footer = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("review_composer", match_id))
+                    .max_rect(ui.available_rect_before_wrap())
+                    .layout(egui::Layout::bottom_up(egui::Align::Min)),
+            );
+            self.chat_composer(
+                &mut footer,
+                match_id,
+                cursor,
+                can_send,
+                ai_enabled,
+                Some(desktop_composer_id(match_id, review.is_some())),
+            );
+            ui.advance_cursor_after_rect(footer.min_rect());
+            return false;
+        }
         let mut toggle = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(crate::phosphor::glyph("chat-circle")).color(GREEN));
@@ -927,11 +950,22 @@ impl BuddyApp {
             let hint = tr(ui, "Ask about this match…");
             let mut edit = egui::TextEdit::singleline(&mut self.question)
                 .hint_text(hint)
-                .desired_width((ui.available_width() - 40.0).max(80.0));
+                .desired_width(
+                    (ui.available_width()
+                        - 32.0
+                        - ui.spacing().item_spacing.x
+                        - 2.0 * ui.spacing().button_padding.x)
+                        .max(48.0),
+                );
             if let Some(id) = id {
                 edit = edit.id(id);
             }
-            let response = ui.add_enabled(can_send || (id.is_some() && ai_enabled), edit);
+            let response = ui.add_enabled(can_send || id.is_some(), edit);
+            let response = if !ai_enabled && id.is_some() {
+                response.on_hover_text(tr(ui, "AI disabled — configure it in Settings"))
+            } else {
+                response
+            };
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if enter && id.is_some() {
                 response.request_focus();
@@ -964,7 +998,7 @@ impl BuddyApp {
                 });
             }
         });
-        if !ai_enabled {
+        if !ai_enabled && id.is_none() {
             ui.label(
                 RichText::new(tr(ui, "AI disabled — configure it in Settings"))
                     .size(11.0)
@@ -1030,7 +1064,7 @@ impl BuddyApp {
             detail,
             &mut target.clock,
             show_back.then_some(&mut back),
-            |ui| self.review_actions(ui, detail),
+            self,
         );
         if let Some(time) = self.review_combat(ui, detail, target.clock) {
             target.clock = Some(time);
@@ -1245,46 +1279,75 @@ impl BuddyApp {
     fn review_match(&mut self, ui: &mut egui::Ui, detail: &MatchDetail, show_back: bool) {
         ui.spacing_mut().item_spacing.y = 4.0;
         let id = detail.summary.id;
-        let motion = desktop::ChatReveal::read(ui, id, true);
-        let focus = motion.progress(ui);
-        let l = lang(ui);
         self.review_timeline(ui, detail, show_back);
-        let hero = desktop::surface()
-            .inner_margin(egui::Margin::symmetric(6, 3))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                crate::hud::packet(
-                    ui,
-                    &detail.latest,
-                    None,
-                    &mut self.icons,
-                    &self.chat_text,
-                    focus,
-                );
-            })
-            .response
-            .rect;
-        let mut context = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("recording_info")
-                .max_rect(ui.available_rect_before_wrap()),
-        );
-        let info = desktop::surface()
-            .show(&mut context, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (outcome, color) = crate::history_row::outcome(&detail.summary, false, l);
-                    ui.colored_label(color, outcome);
-                    ui.separator();
-                    ui.small(crate::history_row::mode_label(&detail.summary, l));
-                    if let Some(clock) = detail.summary.last_game_clock {
-                        ui.monospace(clock_label(clock));
+        self.overview_pane(ui, id, Some(detail), |app, ui| {
+            desktop::overview_columns(ui, |ui, left| {
+                if left {
+                    let l = lang(ui);
+                    desktop::surface().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let (outcome, color) =
+                            crate::history_row::outcome(&detail.summary, false, l);
+                        ui.horizontal(|ui| {
+                            ui.colored_label(color, outcome);
+                            ui.separator();
+                            ui.label(crate::history_row::mode_label(&detail.summary, l));
+                            if let Some(clock) = detail.summary.last_game_clock {
+                                ui.monospace(clock_label(clock));
+                            }
+                        });
+                        crate::hud::review_packet(
+                            ui,
+                            &detail.latest,
+                            &mut app.icons,
+                            &app.chat_text,
+                            true,
+                        );
+                    });
+                    app.scoreboard(
+                        ui,
+                        &detail.latest,
+                        &detail.teammates,
+                        Some(&detail.combat),
+                        detail.clock,
+                    );
+                    if let Some(clock) = review_graphs::show(
+                        ui,
+                        &detail.graphs,
+                        detail.requested_clock.or(detail.clock),
+                        true,
+                    ) {
+                        let target = MatchSelection {
+                            id,
+                            clock: Some(clock),
+                        };
+                        app.review_target = Some(target);
+                        app.seek_pending = false;
+                        app.send(target.command());
                     }
-                });
-            })
-            .response
-            .rect;
-        self.match_discussion(ui, id, Some(detail), motion, hero, info.height());
+                } else {
+                    let background =
+                        review_map::background(ui, &detail.latest, Some(detail.summary.first_seen));
+                    if let Some(clock) = review_activity::show(
+                        ui,
+                        &detail.activity,
+                        detail.requested_clock.or(detail.clock),
+                        true,
+                        background.as_ref(),
+                        &mut app.icons,
+                        &app.chat_text,
+                    ) {
+                        let target = MatchSelection {
+                            id,
+                            clock: Some(clock),
+                        };
+                        app.review_target = Some(target);
+                        app.seek_pending = false;
+                        app.send(target.command());
+                    }
+                }
+            });
+        });
 
         if self.raw_snapshot_open && self.dev_mode() {
             egui::Window::new(tr(ui, "Raw snapshot"))
@@ -1698,7 +1761,7 @@ impl BuddyApp {
                 return;
             }
             // The inset frame leaves the layout and every hit target intact.
-            let chrome = ui.max_rect().expand(5.);
+            let chrome = ui.max_rect().expand(8.);
             let painter = ctx.layer_painter(ui.layer_id()).with_clip_rect(chrome);
             match self.tab {
                 Tab::Live => self.shared_live(ui),
@@ -1884,7 +1947,7 @@ fn timeline(
     detail: &MatchDetail,
     target: &mut Option<f64>,
     back: Option<&mut bool>,
-    actions: impl FnOnce(&mut egui::Ui),
+    app: &mut BuddyApp,
 ) -> bool {
     let mut position = target.or(detail.clock);
     let label = ui
@@ -1943,7 +2006,9 @@ fn timeline(
                     position = Some(last);
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                app.review_actions(ui, detail)
+            });
             title_id
         })
         .inner;
@@ -1956,7 +2021,9 @@ fn timeline(
         || (first == last
             && detail.timeline.events.is_empty()
             && detail.timeline.tavern.is_empty()
-            && detail.timeline.notes.is_empty())
+            && detail.timeline.notes.is_empty()
+            && detail.activity.items.is_empty()
+            && detail.death_analytics.deaths.is_empty())
     {
         return false;
     }
@@ -1967,6 +2034,12 @@ fn timeline(
         &detail.timeline,
         &detail.combat.heroes,
         label,
+        Some(timeline_analytics::Analytics {
+            items: &detail.activity.items,
+            deaths: &detail.death_analytics.deaths,
+            icons: &mut app.icons,
+            chat: &app.chat_text,
+        }),
     );
     if let Some(time) = seek {
         *target = Some(time);
