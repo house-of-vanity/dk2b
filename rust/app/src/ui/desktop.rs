@@ -580,7 +580,7 @@ impl BuddyApp {
     }
 
     // Both views have a full-width fixed composer. Only the focused conversation
-    // takes over the detail pane. The overview keeps its scroll position.
+    // takes over the detail pane. Only the conversation itself can scroll.
     pub(super) fn overview_pane(
         &mut self,
         ui: &mut Ui,
@@ -610,17 +610,60 @@ impl BuddyApp {
                     (chat.top() - ui.spacing().item_spacing.y).max(pane.top()),
                 ),
             );
-            let mut content = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("overview_content", id, review.is_some()))
-                    .max_rect(area),
-            );
-            content.shrink_clip_rect(area);
-            egui::ScrollArea::vertical()
-                .id_salt(("overview_scroll", id, review.is_some()))
-                .auto_shrink([false, false])
-                .max_height(area.height())
-                .show(&mut content, |ui| overview(self, ui));
+            // The dashboard is a bounded, interactive scene, not a scroll
+            // container. Lay it out at a readable logical width, then fit
+            // its measured dimensions into the actual post-timeline space.
+            // Scaling the layer transforms hit tests as well as painting.
+            if area.is_positive() {
+                let width = area.width().max(920.);
+                let fit_id = ui.id().with(("overview_fit", review.is_some()));
+                let previous = ui
+                    .data(|d| d.get_temp::<(f32, egui::Vec2)>(fit_id))
+                    .filter(|(old_width, _)| (*old_width - width).abs() < 0.5)
+                    .map(|(_, size)| size)
+                    .unwrap_or(egui::vec2(
+                        width,
+                        if review.is_some() { 700. } else { 900. },
+                    ));
+                let fit = |size: egui::Vec2| {
+                    (area.width() / size.x.max(width))
+                        .min(area.height() / size.y.max(1.))
+                        .min(1.)
+                        .max(f32::EPSILON)
+                };
+                let scale = fit(previous);
+                let layer = egui::LayerId::new(ui.layer_id().order, fit_id);
+                ui.ctx().set_sublayer(ui.layer_id(), layer);
+                let transform = egui::emath::TSTransform::from_translation(area.min.to_vec2())
+                    * egui::emath::TSTransform::from_scaling(scale);
+                ui.ctx().set_transform_layer(layer, transform);
+                let mut content = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("overview_content", id, review.is_some()))
+                        .layer_id(layer)
+                        .max_rect(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 2048.),
+                        )),
+                );
+                content.set_clip_rect(transform.inverse() * area);
+                overview(self, &mut content);
+                let measured = content.min_rect().size().max(egui::vec2(width, 1.));
+                ui.data_mut(|d| d.insert_temp(fit_id, (width, measured)));
+                if (fit(measured) - scale).abs() > 0.001 {
+                    ui.ctx().request_repaint();
+                    if !ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
+                        ui.ctx().request_discard("fit match overview");
+                    }
+                }
+                #[cfg(test)]
+                ui.data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new("overview-fit-bounds"),
+                        (area, transform * content.min_rect(), transform),
+                    )
+                });
+            }
         }
         let mut body = ui.new_child(
             egui::UiBuilder::new()

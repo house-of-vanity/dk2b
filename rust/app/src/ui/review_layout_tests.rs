@@ -2420,18 +2420,20 @@ fn dota_theme_keeps_hosted_navigation_and_history_search_readable() {
 
 #[test]
 fn desktop_match_dashboard_fits_without_scrolling() {
-    let (mut app, _commands, _dir) = archived_app();
+    let (mut app, commands, _dir) = archived_app();
     let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
     let detail = snapshot.selected.as_mut().unwrap();
     detail.graphs = vec![
         crate::model::GraphSample {
             clock: 0.,
             gpm: Some(100.),
+            kill_lead: Some(0.),
             ..Default::default()
         },
         crate::model::GraphSample {
             clock: 760.,
             gpm: Some(382.),
+            kill_lead: Some(5.),
             ..Default::default()
         },
     ];
@@ -2442,30 +2444,68 @@ fn desktop_match_dashboard_fits_without_scrolling() {
         "presence": [{"x":0,"y":0,"until":120.,"seconds":10.}]
     })).unwrap();
     let ctx = egui::Context::default();
-    let size = egui::vec2(1398., 950.);
-    frame(&ctx, &mut app, size, vec![]);
-    let labels = frame(&ctx, &mut app, size, vec![]);
-    let input = visible(&labels, "Ask about this match…", size);
-    for label in [
-        "Radiant",
-        "Dire",
-        "Match graphs",
-        "Team kill lead",
-        "Movement and item timings",
-        "First observed item appearances",
-        "Observed alive time by location",
+    for size in [
+        egui::vec2(1398., 950.),
+        egui::vec2(1280., 720.),
+        egui::vec2(1024., 576.),
+        egui::vec2(640., 480.),
     ] {
-        let widget = visible(&labels, label, size);
+        frame(&ctx, &mut app, size, vec![]);
+        let labels = frame(&ctx, &mut app, size, vec![]);
+        let composer = visible(&labels, "Ask about this match…", size);
+        let (area, actual, transform) = ctx
+            .data(|d| {
+                d.get_temp::<(Rect, Rect, egui::emath::TSTransform)>(egui::Id::new(
+                    "overview-fit-bounds",
+                ))
+            })
+            .unwrap();
         assert!(
-            widget.rect.bottom() <= input.rect.top(),
-            "{label} below composer: {:?}",
-            widget.rect
+            area.expand(1.).contains_rect(actual),
+            "dashboard overflow at {size:?}: {actual:?} vs {area:?}"
         );
+        for label in [
+            "Radiant",
+            "Dire",
+            "Match graphs",
+            "Team kill lead",
+            "Movement and item timings",
+            "First observed item appearances",
+            "Observed alive time by location",
+        ] {
+            let widget = visible(&labels, label, size);
+            assert!(
+                widget.rect.bottom() <= composer.rect.top(),
+                "{label} below composer at {size:?}"
+            );
+        }
+        let title = visible(&labels, "Movement and item timings", size).rect;
+        assert!(title.left() > visible(&labels, "Match graphs", size).rect.left());
+        let points = vec![
+            egui::Event::PointerMoved(area.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -500.),
+                modifiers: Default::default(),
+            },
+        ];
+        frame(&ctx, &mut app, size, points);
+        let after = frame(&ctx, &mut app, size, vec![]);
+        assert_eq!(
+            visible(&after, "Movement and item timings", size).rect,
+            title,
+            "wheel moved fixed dashboard at {size:?}"
+        );
+        // A fitted scene must also transform hit testing, not just pixels.
+        if size.x < 700. {
+            let graph = ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::new("graph-test-rect")))
+                .unwrap();
+            let at = transform * graph.center();
+            click(&ctx, &mut app, size, at);
+            assert!(commands.try_iter().any(|cmd| matches!(cmd,
+                ClientCommand::SeekMatch { match_id: MATCH, clock_seconds } if (clock_seconds - 380.).abs() < 5.
+            )), "scaled graph did not seek");
+        }
     }
-    assert!(
-        visible(&labels, "Movement and item timings", size)
-            .rect
-            .left()
-            > visible(&labels, "Match graphs", size).rect.left() + 200.
-    );
 }
