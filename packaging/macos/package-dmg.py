@@ -88,7 +88,7 @@ def verify_image(dmg: Path, version: str, has_ravenswatch: bool) -> None:
             target_bin = contents / "MacOS" / EXECUTABLE
             if not target_bin.is_file() or not os.access(target_bin, os.X_OK):
                 raise ValueError("Missing or non-executable Buddy binary in DMG")
-            subprocess.run(["lipo", "-verify_arch", "arm64", str(target_bin)], check=True)
+            subprocess.run(["lipo", str(target_bin), "-verify_arch", "arm64"], check=True)
             subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
             # The macOS application has no package-selection markers; both
             # game integrations must be available from the installed image.

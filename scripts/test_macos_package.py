@@ -39,6 +39,26 @@ class MacosPackageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 package.publication_files("v0.1.1-rc1", dist)
 
+    def test_verify_arch_passes_binary_before_architecture(self):
+        def fake_run(command, **kwargs):
+            if command[:2] == ["hdiutil", "attach"]:
+                mount = Path(command[command.index("-mountpoint") + 1])
+                binary = mount / "Buddy.app/Contents/MacOS/buddy"
+                binary.parent.mkdir(parents=True)
+                binary.write_bytes(b"mock executable")
+                binary.chmod(0o755)
+            elif command[0] == "lipo":
+                self.assertEqual(command[2:], ["-verify_arch", "arm64"])
+                self.assertTrue(Path(command[1]).is_file())
+                raise RuntimeError("arch check reached")
+
+        with patch.object(package.subprocess, "run", side_effect=fake_run) as run, \
+                patch.object(Path, "is_symlink", return_value=True), \
+                patch.object(package.os, "readlink", return_value="/Applications"):
+            with self.assertRaisesRegex(RuntimeError, "arch check reached"):
+                package.verify_image(Path("fake.dmg"), "0.1.1-rc2", True)
+        self.assertEqual(run.call_args_list[-1].args[0][:2], ["hdiutil", "detach"])
+
     def test_invalid_mounted_image_is_detached(self):
         with patch.object(package.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "Applications symlink"):
