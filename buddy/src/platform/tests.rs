@@ -51,7 +51,7 @@ fn switch_both_games_at_minimum_and_wide_sizes() {
         library: None,
         ..raven
     });
-    let mut host = Host::new(&ctx, registry, 0);
+    let mut host = Host::new(&ctx, registry, 0, false);
     host.entries[1].plugin.library = crate::games::ravenswatch().library;
     host.devices = Some(crate::devices::Devices::fixture());
     host.entries[0].state = State::Ready(Box::new(dk2b::plugin::offline(
@@ -149,6 +149,48 @@ fn switch_both_games_at_minimum_and_wide_sizes() {
                         .iter()
                         .all(|e| matches!(e.state, State::Ready(_)))
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn ravenswatch_host_does_not_require_or_start_dota_services() {
+    for with_dota in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut registry = Registry::default();
+        if with_dota {
+            let mut dota = crate::games::dota();
+            dota.prepare = || panic!("Dota service started without explicit request");
+            registry.register(dota);
+        }
+        let raven = crate::games::ravenswatch();
+        registry.register(Plugin {
+            library: None,
+            prepare: || Err("test fixture".into()),
+            ..raven
+        });
+        let index = usize::from(with_dota);
+        let mut host = Host::new(&ctx, registry, index, !with_dota);
+        assert_eq!(host.services, with_dota.then_some(0));
+        host.devices = Some(crate::devices::Devices::fixture());
+        host.entries[index].state = State::Ready(Box::new(crate::raven::Raven::new(
+            ravenswatch_buddy::plugin::from_library(tmp.path().join("rw")).open(&ctx),
+            Default::default(),
+        )));
+        for page in [
+            None,
+            Some(Page::General),
+            Some(Page::Network),
+            Some(Page::Game),
+        ] {
+            host.settings = page;
+            for _ in 0..3 {
+                frame(&mut host, &ctx, vec2(1280., 800.), vec![]);
+            }
+            if with_dota {
+                assert!(matches!(host.entries[0].state, State::Idle));
             }
         }
     }

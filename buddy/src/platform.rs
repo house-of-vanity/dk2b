@@ -106,32 +106,46 @@ impl Registry {
         self.0.push(plugin);
     }
 
-    pub fn run(self, selected: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn run(
+        self,
+        selected: Option<&str>,
+        deck: bool,
+        gamescope: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let active = self
             .0
             .iter()
             .position(|g| selected.is_none_or(|id| id == g.id))
             .ok_or("Unknown game or empty registry")?;
+        let stop = if deck && gamescope {
+            Some(ravenswatch_buddy::plugin::gamescope_stop()?)
+        } else {
+            None
+        };
         let mut options = eframe::NativeOptions {
             viewport: ViewportBuilder::default()
                 .with_inner_size([1120., 780.])
-                .with_min_inner_size([640., 480.])
-                .with_transparent(true)
+                .with_min_inner_size(if deck { [480., 320.] } else { [640., 480.] })
+                .with_fullscreen(deck && gamescope)
+                .with_transparent(!deck)
                 .with_icon((self.0[active].icon)()),
             renderer: eframe::Renderer::Glow,
+            run_and_return: !(deck && gamescope),
             ..Default::default()
         };
         for game in &self.0 {
             (game.configure)(&mut options);
         }
         eframe::run_native(
-            "Buddy",
+            if deck { "Ravenswatch Buddy" } else { "Buddy" },
             options,
             Box::new(move |cc| {
                 for game in &self.0 {
                     (game.attach)(cc);
                 }
-                Ok(Box::new(Host::new(&cc.egui_ctx, self, active)))
+                let mut host = Host::new(&cc.egui_ctx, self, active, deck);
+                host.stop = stop.clone();
+                Ok(Box::new(host))
             }),
         )?;
         Ok(())
@@ -249,7 +263,9 @@ struct Host {
     current: usize,
     editor: Option<crate::widgets::Editor>,
     devices: Option<crate::devices::Devices>,
-    services: usize,
+    services: Option<usize>,
+    opaque: bool,
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     settings: Option<Page>,
     keys: Keys,
     open_library: bool,
@@ -257,13 +273,9 @@ struct Host {
 }
 
 impl Host {
-    fn new(ctx: &Context, registry: Registry, current: usize) -> Self {
+    fn new(ctx: &Context, registry: Registry, current: usize, opaque: bool) -> Self {
         let keys = Keys::new(ctx);
-        let services = registry
-            .0
-            .iter()
-            .position(|g| g.services)
-            .expect("one shared session");
+        let services = registry.0.iter().position(|g| g.services);
         let devices = registry
             .0
             .iter()
@@ -294,6 +306,21 @@ impl Host {
                 }
             })
             .collect();
+        // Common settings controls use Phosphor even when Dota isn't installed.
+        if !fonts.font_data.contains_key("phosphor") {
+            fonts.font_data.insert(
+                "phosphor".into(),
+                FontData::from_static(include_bytes!(
+                    "../../rust/app/assets/phosphor/Phosphor.ttf"
+                ))
+                .into(),
+            );
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .push("phosphor".into());
+        }
         ctx.set_fonts(fonts);
         let mut host = Self {
             entries,
@@ -301,6 +328,8 @@ impl Host {
             current,
             editor: None,
             services,
+            opaque,
+            stop: None,
             devices,
             keys,
             settings: None,
@@ -329,10 +358,11 @@ impl Host {
         ctx.set_style(self.base.clone());
         ctx.set_zoom_factor(entry.zoom);
         (entry.plugin.theme)(ctx);
-        ctx.send_viewport_cmd(ViewportCommand::Title(format!(
-            "Buddy  ·  {}",
-            entry.plugin.name
-        )));
+        ctx.send_viewport_cmd(ViewportCommand::Title(if self.opaque {
+            "Ravenswatch Buddy".into()
+        } else {
+            format!("Buddy  ·  {}", entry.plugin.name)
+        }));
         ctx.send_viewport_cmd(ViewportCommand::Icon(Some(self.logos[next].icon.clone())));
         entry.poll(ctx);
         if let State::Ready(game) = &mut entry.state {
@@ -343,7 +373,13 @@ impl Host {
 
     fn show(&mut self, ctx: &Context) {
         let ru = dk2b::plugin::russian(ctx);
-        self.entries[self.services].poll(ctx);
+        // The Dota daemon is only started by selecting Dota or explicitly
+        // requesting its shared settings. A Ravenswatch-only host needs none.
+        if let Some(index) = self.services
+            && !matches!(self.entries[index].state, State::Idle)
+        {
+            self.entries[index].poll(ctx);
+        }
         if let Some(devices) = &mut self.devices {
             devices.poll();
         }
@@ -419,8 +455,9 @@ impl Host {
         {
             self.editor = None;
         }
-        if self.services != current
-            && let State::Ready(game) = &mut self.entries[self.services].state
+        if let Some(index) = self.services
+            && index != current
+            && let State::Ready(game) = &mut self.entries[index].state
             && let Some(ui) = game.shared_ui()
         {
             ui.notifications(ctx);
@@ -445,6 +482,17 @@ impl Host {
 
 impl eframe::App for Host {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        // The native Ravenswatch viewer observes this same flag and can
+        // defer closing during a profile restore. Only close here before it is ready.
+        if self
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+            && !matches!(self.entries[self.current].state, State::Ready(_))
+        {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
         self.show(ctx);
         ctx.request_repaint_after(Duration::from_millis(250));
     }
@@ -454,7 +502,11 @@ impl eframe::App for Host {
         }
     }
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
-        [0.; 4]
+        if self.opaque {
+            [0., 0., 0., 1.]
+        } else {
+            [0.; 4]
+        }
     }
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         for entry in &mut self.entries {

@@ -55,6 +55,8 @@ fn editor_button(ui: &mut Ui, ru: bool) -> bool {
 impl Host {
     pub(super) fn footer(&mut self, ctx: &Context, ru: bool) {
         let mut open = false;
+        let mut friend_open = false;
+        let mut start = false;
         let mut controls = |ui: &mut Ui, expanded: bool| {
             if let Some(devices) = &mut self.devices
                 && devices.badge(ui, expanded, ru).clicked()
@@ -62,26 +64,32 @@ impl Host {
                 open = true;
             }
         };
-        match &mut self.entries[self.services].state {
-            State::Ready(game) if game.can_leave() => {
+        match self.services.map(|index| &mut self.entries[index].state) {
+            Some(State::Ready(game)) if game.can_leave() => {
                 if let Some(shared) = game.shared_ui() {
                     shared.agents(ctx, &mut controls);
                 }
             }
-            state => {
+            mut state => {
                 TopBottomPanel::bottom("party_footer")
                     .exact_height(30.)
                     .show(ctx, |ui| {
                         ui.horizontal_centered(|ui| {
-                            if let State::Failed(reason) = state {
+                            if let Some(State::Failed(reason)) = &mut state {
                                 if ui
                                     .button(if ru { "Повторить" } else { "Retry" })
                                     .on_hover_text(reason.as_str())
                                     .clicked()
                                 {
-                                    *state = State::Idle;
+                                    start = true;
                                 }
-                            } else {
+                            } else if matches!(state, Some(State::Idle)) {
+                                if ui.button(if ru { "Друзья" } else { "Friends" }).clicked()
+                                {
+                                    start = true;
+                                    friend_open = true;
+                                }
+                            } else if state.is_some() {
                                 ui.spinner();
                                 ui.weak(if ru { "Друзья" } else { "Friends" });
                             }
@@ -90,7 +98,13 @@ impl Host {
                     });
             }
         }
-        if open {
+        if start && let Some(index) = self.services {
+            if matches!(self.entries[index].state, State::Failed(_)) {
+                self.entries[index].state = State::Idle;
+            }
+            self.entries[index].poll(ctx);
+        }
+        if open || friend_open {
             Popup::close_all(ctx);
             self.settings = Some(Page::Network);
         }
@@ -103,6 +117,7 @@ impl Host {
         let mut close = false;
         let mut edit = false;
         let mut all = false;
+        let mut start = false;
         let tr = |en, rus| if ru { rus } else { en };
         let viewport = ctx.content_rect().size();
         let width = (viewport.x - 50.).clamp(320., 755.);
@@ -196,12 +211,21 @@ impl Host {
                         if !side {
                             self.keys.panel(ui, ru);
                         }
-                        if let State::Ready(game) = &mut self.entries[self.services].state
-                            && let Some(shared) = game.shared_ui()
-                        {
-                            shared.general(ui, side);
-                        } else {
-                            ui.spinner();
+                        if let Some(index) = self.services {
+                            if let State::Ready(game) = &mut self.entries[index].state
+                                && let Some(shared) = game.shared_ui()
+                            {
+                                shared.general(ui, side);
+                            } else if matches!(
+                                self.entries[index].state,
+                                State::Idle | State::Failed(_)
+                            ) {
+                                start |= ui
+                                    .button(tr("Open Dota settings", "Настройки Dota"))
+                                    .clicked();
+                            } else {
+                                ui.spinner();
+                            }
                         }
                     }
                     (Page::Network, false) => {
@@ -213,17 +237,24 @@ impl Host {
                         }
                     }
                     (Page::Network, true) => {
-                        if let State::Ready(game) = &mut self.entries[self.services].state
-                            && let Some(shared) = game.shared_ui()
-                        {
-                            shared.profile(ui);
-                        } else {
-                            ui.spinner();
+                        if let Some(index) = self.services {
+                            if let State::Ready(game) = &mut self.entries[index].state
+                                && let Some(shared) = game.shared_ui()
+                            {
+                                shared.profile(ui);
+                                ui.small(tr(
+                                    "Use this profile ID for friends.",
+                                    "ID профиля для добавления в друзья.",
+                                ));
+                            } else if matches!(
+                                self.entries[index].state,
+                                State::Idle | State::Failed(_)
+                            ) {
+                                start |= ui.button(tr("Open friends", "Открыть друзей")).clicked();
+                            } else {
+                                ui.spinner();
+                            }
                         }
-                        ui.small(tr(
-                            "Use this profile ID for friends.",
-                            "ID профиля для добавления друзей.",
-                        ));
                         ui.add_space(4.);
                         ui.separator();
                         ui.horizontal(|ui| {
@@ -316,6 +347,12 @@ impl Host {
                     });
                 }
             });
+        if start && let Some(index) = self.services {
+            if matches!(self.entries[index].state, State::Failed(_)) {
+                self.entries[index].state = State::Idle;
+            }
+            self.entries[index].poll(ctx);
+        }
         close |= edit || all || response.should_close();
         if close || page != Page::General {
             self.keys.cancel();

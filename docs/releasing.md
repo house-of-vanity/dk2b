@@ -71,7 +71,7 @@ The macOS DMG contains `Buddy.app` and an `Applications` symlink for drag-and-dr
 installation, and is also uploaded directly to the OpenArtifact `binaries` raw
 repository (`dk2b/TAG/macos-arm64/`).
 CI checks out `house-of-vanity/mod-ravenswatch-buddy` at the pinned integration
-commit `eeaae815d67c3f477c7f916672c0241c15e1cea5` (upstream Ravenswatch v0.4.1)
+commit `136af38221612f5f37ba8d23e21915edeb3818c5` (upstream Ravenswatch v0.4.1)
 next to this repository.
 The ZIP, DMG and installer include README and all embedded fonts' license notices.
 There is no root application license yet; WinGet says `License not specified`.

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Register Ravenswatch Buddy in Steam
+Exec=/usr/bin/buddy-add-to-steam --auto
+TryExec=/usr/bin/buddy-add-to-steam
+Terminal=false
+NoDisplay=true

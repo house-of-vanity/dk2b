@@ -46,21 +46,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    let game = args
+        .windows(2)
+        .find(|a| a[0] == "--game")
+        .map(|a| a[1].as_str());
+    let gamescope = ravenswatch_buddy::plugin::gamescope_mode();
+    let deck = deck_mode(
+        &args,
+        game,
+        gamescope,
+        allowed("dota2"),
+        allowed("ravenswatch"),
+    );
+    if deck && (!allowed("ravenswatch") || game.is_some_and(|id| id != "ravenswatch")) {
+        return Err("Steam Deck mode requires the Ravenswatch plugin".into());
+    }
     let mut registry = platform::Registry::default();
     if enabled.as_ref().is_some_and(|ids| ids.is_empty()) {
         return Err("No game plugins installed. Install dk2b-dota2 or dk2b-ravenswatch.".into());
     }
-    if allowed("dota2") {
+    if !deck && allowed("dota2") {
         registry.register(games::dota());
     }
     if allowed("ravenswatch") {
         registry.register(games::ravenswatch());
     }
-    let game = args
-        .windows(2)
-        .find(|a| a[0] == "--game")
-        .map(|a| a[1].as_str());
-    registry.run(game)
+    registry.run(
+        if deck { Some("ravenswatch") } else { game },
+        deck,
+        gamescope,
+    )
+}
+
+fn deck_mode(
+    args: &[String],
+    game: Option<&str>,
+    gamescope: bool,
+    dota: bool,
+    raven: bool,
+) -> bool {
+    args.iter().any(|arg| arg == "--steam-deck")
+        || (gamescope && raven && (game == Some("ravenswatch") || (!dota && game.is_none())))
+}
+
+#[test]
+fn steam_deck_mode_does_not_start_dota_for_ravenswatch() {
+    assert!(deck_mode(&["--steam-deck".into()], None, false, true, true));
+    assert!(deck_mode(&[], Some("ravenswatch"), true, true, true));
+    assert!(deck_mode(&[], None, true, false, true));
+    assert!(!deck_mode(&[], Some("dota2"), true, true, true));
+    assert!(!deck_mode(&[], Some("ravenswatch"), false, true, true));
+    assert!(!deck_mode(&[], None, true, true, false));
 }
 
 /// The Arch base package installs a marker under share/buddy/plugins. Only

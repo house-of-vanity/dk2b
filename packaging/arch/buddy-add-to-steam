@@ -1,0 +1,153 @@
+#!/usr/bin/python3
+"""Register the Deck launcher using SteamOS without editing Steam files."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import time
+
+NAME = "Ravenswatch Buddy (Steam Deck)"
+TARGET = "/usr/bin/buddy-ravenswatch-deck"
+DESKTOP = "/usr/share/applications/cy.hexor.dk2b.ravenswatch-deck.desktop"
+
+
+def shortcuts(file):
+    if not file.exists():
+        return []
+    data = file.read_bytes()
+    pos = 0
+
+    def string():
+        nonlocal pos
+        end = data.index(b"\0", pos)
+        result = data[pos:end].decode(errors="replace")
+        pos = end + 1
+        return result
+
+    def table(depth):
+        nonlocal pos
+        if depth > 8:
+            raise ValueError("Invalid shortcut nesting")
+        fields = {}
+        while pos < len(data):
+            kind = data[pos]
+            pos += 1
+            if kind == 8:
+                return fields
+            key = string().lower()
+            if kind == 0:
+                value = table(depth + 1)
+            elif kind == 1:
+                value = string()
+            elif kind == 2:
+                value, = struct.unpack_from("<I", data, pos)
+                pos += 4
+            else:
+                raise ValueError("Unsupported Steam shortcut field")
+            fields[key] = value
+        raise ValueError("Incomplete Steam shortcuts")
+
+    entries = table(0)["shortcuts"].values()
+    if not all(isinstance(e, dict) and isinstance(e.get("appid"), int)
+               and isinstance(e.get("exe"), str) for e in entries):
+        raise ValueError("Incomplete Steam shortcut entry")
+    return entries
+
+
+def accounts(home):
+    configs = set()
+    for base in (home / ".local/share/Steam", home / ".steam/steam", home / ".steam/root"):
+        users = base / "userdata"
+        if users.is_dir():
+            configs.update((p / "config").resolve() for p in users.iterdir()
+                           if p.name.isdigit() and p.name != "0" and (p / "config").is_dir())
+    return sorted(configs)
+
+
+def registered(config):
+    for entry in shortcuts(config / "shortcuts.vdf"):
+        if entry["exe"].strip('"') in {TARGET, DESKTOP}:
+            return True
+        if entry.get("appname") == NAME:
+            raise ValueError("An existing shortcut has the same name but a different target; check it in Steam.")
+    return False
+
+
+def steamos():
+    try:
+        return any(line.split("=", 1)[-1].strip('"') == "steamos"
+                   for line in Path("/etc/os-release").read_text().splitlines()
+                   if line.startswith("ID="))
+    except OSError:
+        return False
+
+
+def steam_running():
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            if proc.stat().st_uid == os.getuid() and (proc / "comm").read_text().strip() == "steam":
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def register(home, state, automatic=False, delay=time.sleep, running=steam_running):
+    if automatic:
+        for _ in range(30):
+            if running() and accounts(home):
+                break
+            delay(2)
+    if not running():
+        return "Start Steam in Desktop Mode, then run buddy-add-to-steam."
+    configs = accounts(home)
+    if len(configs) != 1:
+        return "Select the active Steam account, then right-click Ravenswatch Buddy (Steam Deck) in the desktop menu and choose Add to Steam."
+    config = configs[0]
+    if registered(config):
+        return "Steam shortcut already present."
+    helper = shutil.which("steamos-add-to-steam") or shutil.which("holo-add-to-steam")
+    if not helper:
+        return "Open Steam > Add a Game > Add a Non-Steam Game, and select Ravenswatch Buddy (Steam Deck)."
+    state.mkdir(parents=True, exist_ok=True)
+    pending = state / ("steam-shortcut-" + config.parent.name + ".pending")
+    try:
+        with pending.open("x") as fd:
+            fd.write("Steam shortcut requested\n")
+    except FileExistsError:
+        return "Shortcut already requested; check the Steam library. If missing, use the Steam UI to add it."
+    try:
+        subprocess.run([helper, DESKTOP], check=True, timeout=30)
+    except subprocess.CalledProcessError:
+        pending.unlink(missing_ok=True)
+        raise
+    for _ in range(12):
+        if registered(config):
+            pending.unlink(missing_ok=True)
+            return "Steam shortcut confirmed."
+        delay(0.25)
+    return "Steam shortcut requested. Check Library > Non-Steam (restart Steam if needed)."
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--auto", action="store_true")
+    args = parser.parse_args()
+    if os.getuid() == 0:
+        parser.exit(1, "Run as the Steam user, never root.\n")
+    if args.auto and not steamos():
+        return
+    home = Path.home()
+    state = Path(os.environ.get("XDG_STATE_HOME", home / ".local/state")) / "buddy"
+    try:
+        print(register(home, state, args.auto))
+    except (OSError, ValueError, KeyError, AttributeError, struct.error, subprocess.SubprocessError) as error:
+        parser.exit(1, f"Steam integration needs attention: {error}. Use Add to Steam in Desktop Mode.\n")
+
+
+if __name__ == "__main__":
+    main()

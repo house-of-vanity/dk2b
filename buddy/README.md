@@ -12,9 +12,14 @@ cargo test --locked -p dk2b -p buddy-net
 ```
 
 Open `target/release/buddy` (on Windows, `buddy.exe`). The default game is Dota.
-Use `--game ravenswatch` to start in the viewer. Both games use the existing
-Buddy profile and daemon. When started this way a new daemon defers Dota GSI
-installation until Dota is selected.
+Use `--game ravenswatch` to start in the viewer. Both games use the existing Buddy UI; Dota prepares its daemon only when selected
+or its shared settings are explicitly opened. Ravenswatch-only installs work
+without any Dota service. On Steam Deck, the Ravenswatch package adds a dedicated
+Gaming Mode launcher (`buddy --game ravenswatch --steam-deck`) using the original
+Gamescope fullscreen, physical-pixel scaling and controller handling. In Desktop
+Mode, with Steam open, run `buddy-add-to-steam` once to add it to the Non-Steam
+library; SteamOS also attempts registration on desktop login. See
+[Steam Deck packaging](../packaging/arch/steam-deck.md).
 Use the game icon in the top right to switch. Each game keeps its page, selection,
 widget settings and background workers. Exit an older standalone Dota instance
 first so that both its hotkeys and its recorder are released. For Vulkan, keep

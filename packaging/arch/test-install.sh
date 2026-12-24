@@ -25,6 +25,8 @@ pacman -U --noconfirm "$base"
 test -e /usr/share/buddy/plugins/.managed
 test ! -e /usr/share/buddy/plugins/dota2
 test ! -e /usr/share/buddy/plugins/ravenswatch
+test ! -e /usr/bin/buddy-ravenswatch-deck
+test ! -e /usr/bin/buddy-add-to-steam
 test ! -e /usr/lib/dk2b/libdk2b_vulkan_layer.so
 desktop-file-validate /usr/share/applications/cy.hexor.dk2b.desktop
 appstreamcli validate --no-net /usr/share/metainfo/cy.hexor.dk2b.metainfo.xml
@@ -36,11 +38,18 @@ pacman -U --noconfirm "$dota"
 test -s /usr/lib/dk2b/libdk2b_vulkan_layer.so
 test -L /usr/bin/dk2b
 test ! -e /usr/share/buddy/plugins/ravenswatch
+test ! -e /usr/bin/buddy-ravenswatch-deck
+test ! -e /usr/bin/buddy-add-to-steam
 pacman -R --noconfirm dk2b-dota2
 [[ $(plugins) == '' ]]
 
 pacman -U --noconfirm "$raven"
 [[ $(plugins) == 'ravenswatch' ]]
+test -x /usr/bin/buddy-ravenswatch-deck
+test -x /usr/bin/buddy-add-to-steam
+desktop-file-validate /usr/share/applications/cy.hexor.dk2b.ravenswatch-deck.desktop
+desktop-file-validate /etc/xdg/autostart/cy.hexor.dk2b.ravenswatch-deck.desktop
+python "$(dirname "$0")/test-steam-deck.py"
 test ! -e /usr/share/buddy/plugins/dota2
 test ! -e /usr/lib/dk2b/libdk2b_vulkan_layer.so
 pacman -U --noconfirm "$dota"

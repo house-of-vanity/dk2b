@@ -66,6 +66,11 @@ package_dk2b-dota2() {
 
 package_dk2b-ravenswatch() {
     pkgdesc='Buddy Ravenswatch integration, run recorder and suggestions'
-    depends=("dk2b-buddy=$pkgver-$pkgrel")
+    depends=("dk2b-buddy=$pkgver-$pkgrel" 'python')
     install -Dm644 /dev/null "$pkgdir/usr/share/buddy/plugins/ravenswatch"
+    install -Dm755 "$startdir/source/packaging/arch/buddy-ravenswatch-deck" "$pkgdir/usr/bin/buddy-ravenswatch-deck"
+    install -Dm755 "$startdir/source/packaging/arch/buddy-add-to-steam" "$pkgdir/usr/bin/buddy-add-to-steam"
+    install -Dm644 "$startdir/source/packaging/arch/ravenswatch-deck.desktop" "$pkgdir/usr/share/applications/cy.hexor.dk2b.ravenswatch-deck.desktop"
+    install -Dm644 "$startdir/source/packaging/arch/ravenswatch-deck-autostart.desktop" "$pkgdir/etc/xdg/autostart/cy.hexor.dk2b.ravenswatch-deck.desktop"
+    install -Dm644 "$startdir/source/packaging/arch/steam-deck.md" "$pkgdir/usr/share/doc/dk2b-ravenswatch/steam-deck.md"
 }

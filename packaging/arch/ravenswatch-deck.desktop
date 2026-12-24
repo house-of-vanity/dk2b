@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Ravenswatch Buddy (Steam Deck)
+Comment=Launch Ravenswatch Buddy in Gaming Mode
+Exec=/usr/bin/buddy-ravenswatch-deck
+TryExec=/usr/bin/buddy-ravenswatch-deck
+Icon=cy.hexor.dk2b
+Terminal=false
+Categories=Game;
