@@ -233,6 +233,19 @@ Historical AI lookups and report tooltips use their bundled reference, rather
 than silently substituting today's patch. See [game reference details](rust/research/game-reference.md).
 A missing or slow reference/AI server does not block recording.
 
+For automatic overlay recommendations using an OpenAI-compatible provider, the
+pinned purchase catalog is placed in an identical leading system prompt. The
+current match snapshot and previously accepted item IDs follow it. Servers with
+prompt/KV prefix caching (e.g. llama.cpp) can reuse the computed prefix; the
+HTTP request still includes it. Smaller context windows retry a size-rejected
+request with only currently relevant definitions. Automatic advice requests one
+reason per item in the active interface language, and does not append older
+model turns. Cached advice in a different language may remain visible until the
+next refresh. Manual refresh and match chat retain their existing behavior.
+The daemon logs elapsed time and provider-reported token/cache counters when
+available, without logging prompt or key contents. Real cache hit rates depend
+on server configuration and whether the pinned reference and locale change.
+
 AI requests, partial/final answers, failures, model name, source packet anchor and
 read-tool traces are archived in the same SQLite database. Closing/reconnecting a
 window does not cancel daemon-owned inference. Streaming is committed and pushed

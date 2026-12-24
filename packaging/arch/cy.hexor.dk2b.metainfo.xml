@@ -3,19 +3,20 @@
   <id>cy.hexor.dk2b</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>LicenseRef-proprietary</project_license>
-  <name>dk2b</name>
+  <name>Buddy</name>
   <developer id="cy.hexor"><name>Hexor</name></developer>
-  <summary>Dota 2 match recorder and companion overlay</summary>
-  <summary xml:lang="ru">Запись матчей Dota 2 и вспомогательный оверлей</summary>
-  <summary xml:lang="ja">Dota 2 の試合記録とコンパニオンオーバーレイ</summary>
+  <summary>Desktop game companion with selectable integrations</summary>
+  <summary xml:lang="ru">Игровой помощник с выбором модулей</summary>
+  <summary xml:lang="ja">選択式のゲームコンパニオン</summary>
   <description>
-    <p>Record Dota 2 matches, review saved gameplay and follow live match statistics
-    in a desktop manager and external overlay. The recorder runs locally and
-    receives observations through Dota 2 Game State Integration.</p>
+    <p>Record and review gameplay in a desktop manager with selectable Dota 2
+    and Ravenswatch integrations. Install the plugin packages for the games
+    you want to use. For Dota 2, the recorder runs locally and receives
+    observations through Game State Integration.</p>
   </description>
   <launchable type="desktop-id">cy.hexor.dk2b.desktop</launchable>
   <url type="homepage">https://github.com/house-of-vanity/dk2b</url>
   <url type="bugtracker">https://github.com/house-of-vanity/dk2b/issues</url>
-  <provides><binary>dk2b</binary></provides>
+  <provides><binary>buddy</binary></provides>
   <content_rating type="oars-1.1"/>
 </component>

@@ -68,6 +68,10 @@ async fn concurrent_tasks_use_one_provider_call_at_a_time_and_context_failure_re
     ai.overlay_turn(&config, "match:1", &messages).await?;
     assert_eq!(fixture.peak.load(Ordering::SeqCst), 1);
     assert_eq!(*fixture.lengths.lock().unwrap(), vec![2, 4, 6, 2]);
+    // Automatic turns don't accumulate dialogue and cannot interfere with chat/manual turns.
+    ai.overlay_automatic_turn(&config, &messages).await?;
+    ai.overlay_automatic_turn(&config, &messages).await?;
+    assert_eq!(*fixture.lengths.lock().unwrap(), vec![2, 4, 6, 2, 2, 2]);
     server.abort();
     Ok(())
 }

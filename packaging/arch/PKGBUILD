@@ -1,29 +1,35 @@
-# CI copies the tagged source tree next to this PKGBUILD.
-pkgname=dk2b
+# CI copies the tagged source tree and pinned Ravenswatch integration next to this PKGBUILD.
+pkgbase=dk2b-buddy
+pkgname=(dk2b-buddy dk2b-dota2 dk2b-ravenswatch)
 pkgver=0.1.0rc12
 pkgrel=1
-pkgdesc='Dota 2 recorder, desktop manager and external overlay'
+pkgdesc='Buddy desktop host and game integrations'
 arch=('x86_64')
 url="${RELEASE_URL:?RELEASE_URL must identify the source repository}"
 license=('custom')
-depends=('gtk3' 'libappindicator-gtk3' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'xdotool' 'gcc-libs' 'glibc')
-makedepends=('rust' 'pkgconf')
+makedepends=('rust' 'pkgconf' 'gtk3' 'libappindicator-gtk3' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'vulkan-icd-loader')
 options=('!lto' '!debug')
 
 build() {
     cd "$startdir/source"
-    cargo build --release --locked -p dk2b -p dk2b-vulkan-layer
+    cargo build --release --locked -p dk2b-vulkan-layer
+    cargo build --release --locked --manifest-path buddy/Cargo.toml
 }
 
 check() {
     cd "$startdir/source"
     cargo test --release --locked -p dk2b -p dk2b-overlay-wire -p dk2b-vulkan-layer
+    cargo test --release --locked --manifest-path buddy/Cargo.toml
 }
 
-package() {
-    install -Dm755 "$startdir/source/target/release/dk2b" "$pkgdir/usr/bin/dk2b"
-    install -Dm755 "$startdir/source/target/release/libdk2b_vulkan_layer.so" "$pkgdir/usr/lib/dk2b/libdk2b_vulkan_layer.so"
-    install -Dm644 "$startdir/source/README.md" "$pkgdir/usr/share/doc/dk2b/README.md"
+package_dk2b-buddy() {
+    pkgdesc='Buddy desktop host (select game integration packages separately)'
+    depends=('gtk3' 'libappindicator-gtk3' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'gcc-libs' 'glibc')
+    # The former standalone package owns the same desktop integration files.
+    conflicts=('dk2b')
+    install -Dm755 "$startdir/source/buddy/target/release/buddy" "$pkgdir/usr/bin/buddy"
+    install -Dm644 /dev/null "$pkgdir/usr/share/buddy/plugins/.managed"
+    install -Dm644 "$startdir/source/README.md" "$pkgdir/usr/share/doc/dk2b-buddy/README.md"
     install -Dm644 "$startdir/source/packaging/arch/dk2b.desktop" "$pkgdir/usr/share/applications/cy.hexor.dk2b.desktop"
     install -Dm644 "$startdir/source/packaging/arch/cy.hexor.dk2b.metainfo.xml" "$pkgdir/usr/share/metainfo/cy.hexor.dk2b.metainfo.xml"
     install -Dm644 "$startdir/source/packaging/assets/dk2b.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/cy.hexor.dk2b.svg"
@@ -32,6 +38,34 @@ package() {
         if [[ "$size" == 256 ]]; then icon="$startdir/source/packaging/assets/dk2b.png"; fi
         install -Dm644 "$icon" "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/cy.hexor.dk2b.png"
     done
-    install -Dm644 "$startdir/source/rust/app/assets/phosphor/LICENSE" "$pkgdir/usr/share/licenses/dk2b/phosphor-LICENSE"
-    install -Dm644 "$startdir/source/rust/app/assets/noto-sans-jp/OFL.txt" "$pkgdir/usr/share/licenses/dk2b/noto-sans-jp-OFL.txt"
+    # The shared host includes both plugins' statically linked code and fonts.
+    # Their licenses therefore belong in the base even when a plugin is disabled.
+    install -Dm644 "$startdir/source/rust/app/assets/phosphor/LICENSE" "$pkgdir/usr/share/licenses/dk2b-buddy/phosphor-LICENSE"
+    install -Dm644 "$startdir/source/rust/app/assets/noto-sans-jp/OFL.txt" "$pkgdir/usr/share/licenses/dk2b-buddy/noto-sans-jp-OFL.txt"
+    install -Dm644 "$startdir/mod-ravenswatch-buddy/data/germania-one/OFL.txt" "$pkgdir/usr/share/licenses/dk2b-buddy/GermaniaOne-OFL.txt"
+    if [[ -d "$startdir/mod-ravenswatch-buddy/packaging/licenses" ]]; then
+        for license in "$startdir/mod-ravenswatch-buddy/packaging/licenses/"*; do
+            [[ -f "$license" ]] || continue
+            install -Dm644 "$license" "$pkgdir/usr/share/licenses/dk2b-buddy/$(basename "$license")"
+        done
+    fi
+}
+
+package_dk2b-dota2() {
+    pkgdesc='Buddy Dota 2 integration, match recorder and Vulkan overlay'
+    depends=("dk2b-buddy=$pkgver-$pkgrel" 'xdotool' 'vulkan-icd-loader')
+    # Existing Dota users migrate to the Dota plugin plus the required base,
+    # never silently installing Ravenswatch.
+    replaces=('dk2b')
+    conflicts=('dk2b')
+    install -Dm644 /dev/null "$pkgdir/usr/share/buddy/plugins/dota2"
+    install -Dm755 "$startdir/source/target/release/libdk2b_vulkan_layer.so" "$pkgdir/usr/lib/dk2b/libdk2b_vulkan_layer.so"
+    install -d "$pkgdir/usr/bin"
+    ln -s buddy "$pkgdir/usr/bin/dk2b"
+}
+
+package_dk2b-ravenswatch() {
+    pkgdesc='Buddy Ravenswatch integration, run recorder and suggestions'
+    depends=("dk2b-buddy=$pkgver-$pkgrel")
+    install -Dm644 /dev/null "$pkgdir/usr/share/buddy/plugins/ravenswatch"
 }

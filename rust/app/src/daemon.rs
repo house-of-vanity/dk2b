@@ -145,6 +145,7 @@ impl Inner {
         };
         self.coach.set_teammates(self.team.members(Some(id)));
         self.coach.set_metrics(self.metrics.clone());
+        self.coach.set_language(self.config.language);
         self.coach
             .prepare(self.store.connection(), id, packet, &self.config.ai, manual)
     }

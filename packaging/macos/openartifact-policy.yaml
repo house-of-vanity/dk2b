@@ -1,0 +1,42 @@
+# Reference output only; generated from HomeLab github-release-publishers.json.
+apiVersion: openartifact.io/v1
+kind: ServiceAccount
+metadata:
+  name: dk2b-macos-publisher
+spec:
+  description: Publishes canonical dk2b macOS disk images from GitHub Releases
+---
+apiVersion: openartifact.io/v1
+kind: PermissionTarget
+metadata:
+  name: dk2b-macos-publish
+spec:
+  repository_filter: '^binaries$'
+  path_pattern: '^dk2b/v[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?/macos-arm64/buddy-[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?-macos-arm64\.dmg(\.sha256)?$'
+  actions: [read, write]
+  assignments:
+    users: [dk2b-macos-publisher]
+---
+apiVersion: openartifact.io/v1
+kind: OIDCTrustPolicy
+metadata:
+  name: github-dk2b-binaries-publish
+spec:
+  issuer: https://token.actions.githubusercontent.com
+  audience: https://repo.hexor.cy
+  service_account: dk2b-macos-publisher
+  token_ttl_seconds: 900
+  enabled: true
+  conditions:
+    - claim: repository_owner_id
+      patterns: ['4666566']
+    - claim: repository_id
+      patterns: ['1476668347']
+    - claim: event_name
+      patterns: [push]
+    - claim: ref
+      patterns: ['refs/tags/v*']
+    - claim: workflow_ref
+      patterns: ['house-of-vanity/dk2b/.github/workflows/release.yml@refs/tags/v*']
+    - claim: runner_environment
+      patterns: [github-hosted]

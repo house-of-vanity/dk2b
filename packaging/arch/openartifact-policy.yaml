@@ -1,0 +1,53 @@
+# Reference output only; generated from HomeLab github-release-publishers.json.
+apiVersion: openartifact.io/v1
+kind: ServiceAccount
+metadata:
+  name: dk2b-arch-publisher
+spec:
+  description: Publishes canonical dk2b Arch split packages from GitHub Releases
+---
+apiVersion: openartifact.io/v1
+kind: PermissionTarget
+metadata:
+  name: dk2b-arch-publish
+spec:
+  repository_filter: '^hexor-pacman(-rc)?$'
+  path_pattern: '^os/x86_64/(dk2b-buddy|dk2b-dota2|dk2b-ravenswatch)-[0-9]+\.[0-9]+\.[0-9]+(rc[1-9][0-9]*)?-[1-9][0-9]*-x86_64\.pkg\.tar\.zst$'
+  actions: [read, write]
+  assignments:
+    users: [dk2b-arch-publisher]
+---
+apiVersion: openartifact.io/v1
+kind: PermissionTarget
+metadata:
+  name: dk2b-arch-index-read
+spec:
+  repository_filter: '^hexor-pacman(-rc)?$'
+  path_pattern: '^os/x86_64/hexor-pacman(-rc)?\.db(\.tar\.gz)?$'
+  actions: [read]
+  assignments:
+    users: [dk2b-arch-publisher]
+---
+apiVersion: openartifact.io/v1
+kind: OIDCTrustPolicy
+metadata:
+  name: github-dk2b-arch-publish
+spec:
+  issuer: https://token.actions.githubusercontent.com
+  audience: https://repo.hexor.cy
+  service_account: dk2b-arch-publisher
+  token_ttl_seconds: 900
+  enabled: true
+  conditions:
+    - claim: repository_owner_id
+      patterns: ['4666566']
+    - claim: repository_id
+      patterns: ['1476668347']
+    - claim: event_name
+      patterns: [push]
+    - claim: ref
+      patterns: ['refs/tags/v*']
+    - claim: workflow_ref
+      patterns: ['house-of-vanity/dk2b/.github/workflows/release.yml@refs/tags/v*']
+    - claim: runner_environment
+      patterns: [github-hosted]

@@ -65,7 +65,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: house-of-vanity/mod-ravenswatch-buddy
-          ref: main
+          # Integration fork containing upstream Ravenswatch v0.4.1.
+          ref: eeaae815d67c3f477c7f916672c0241c15e1cea5
           path: mod-ravenswatch-buddy
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -136,11 +137,23 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     container: archlinux:base-devel
+    defaults:
+      run:
+        working-directory: doka2-buddy
     steps:
       - name: Install build dependencies
-        run: pacman -Syu --noconfirm --needed git rust gtk3 libappindicator-gtk3 libxkbcommon libx11 libxcb wayland xdotool desktop-file-utils appstream
+        working-directory: .
+        run: pacman -Syu --noconfirm --needed git rust gtk3 libappindicator-gtk3 libxkbcommon libx11 libxcb wayland xdotool desktop-file-utils appstream python vulkan-icd-loader vulkan-swrast xorg-server-xvfb xorg-xauth
       - uses: actions/checkout@v4
-      - name: Build Arch x86_64 package as unprivileged user
+        with:
+          path: doka2-buddy
+      - uses: actions/checkout@v4
+        with:
+          repository: house-of-vanity/mod-ravenswatch-buddy
+          # Integration fork containing upstream Ravenswatch v0.4.1.
+          ref: eeaae815d67c3f477c7f916672c0241c15e1cea5
+          path: mod-ravenswatch-buddy
+      - name: Build Arch x86_64 split packages as unprivileged user
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -148,10 +161,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pacman -S --noconfirm --needed python vulkan-icd-loader vulkan-swrast xorg-server-xvfb xorg-xauth
+          python -m unittest discover -s scripts -p test_arch_publish.py
           python scripts/release.py prepare "$RELEASE_TAG"
-          mkdir -p /tmp/arch-build/source
+          mkdir -p /tmp/arch-build/source /tmp/arch-build/mod-ravenswatch-buddy
           tar --exclude=.git --exclude=target -cf - . | tar -xf - -C /tmp/arch-build/source
+          tar -C ../mod-ravenswatch-buddy --exclude=.git --exclude=target -cf - . | tar -xf - -C /tmp/arch-build/mod-ravenswatch-buddy
           cp packaging/arch/PKGBUILD /tmp/arch-build/PKGBUILD
           # Arch versions cannot contain a hyphen; 0.1.0rc1 sorts before 0.1.0.
           arch_version=${RELEASE_VERSION/-rc/rc}
@@ -161,36 +175,28 @@ jobs:
           runuser -u builder -- env RELEASE_URL="$RELEASE_URL" bash -c 'cd /tmp/arch-build && makepkg --noconfirm --cleanbuild'
           mkdir -p dist
           cp /tmp/arch-build/*.pkg.tar.zst dist/
-      - name: Verify installed Arch desktop integration
+      - name: Verify installed Arch split packages and desktop integration
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          pacman -U --noconfirm dist/*.pkg.tar.zst
-          desktop-file-validate /usr/share/applications/cy.hexor.dk2b.desktop
-          appstreamcli validate --no-net /usr/share/metainfo/cy.hexor.dk2b.metainfo.xml
-          test -s /usr/share/icons/hicolor/scalable/apps/cy.hexor.dk2b.svg
-          test -s /usr/share/icons/hicolor/256x256/apps/cy.hexor.dk2b.png
+          bash packaging/arch/test-install.sh dist "${RELEASE_VERSION/-rc/rc}"
           cd /tmp/arch-build/source
           runuser -u builder -- cargo build --release --locked -p dk2b-vulkan-layer --example dk2b-vulkan-probe
           runuser -u builder -- xvfb-run -a python scripts/vulkan-smoke-linux.py target/release/examples/dk2b-vulkan-probe /usr/lib/dk2b/libdk2b_vulkan_layer.so
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-arch
-          path: dist/*.pkg.tar.zst
+          path: doka2-buddy/dist/*.pkg.tar.zst
           if-no-files-found: error
 
   macos:
     needs: prepare
     runs-on: macos-15
-    permissions:
-      contents: read
-      id-token: write
     defaults:
       run:
         working-directory: doka2-buddy
-    env:
-      BINARIES_REPOSITORY_URL: ${{ vars.BINARIES_REPOSITORY_URL || 'https://repo.hexor.cy/repos/raw/binaries' }}
-      BINARIES_OIDC_POLICY: ${{ vars.BINARIES_OIDC_POLICY || 'github-dk2b-binaries-publish' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -198,7 +204,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: house-of-vanity/mod-ravenswatch-buddy
-          ref: main
+          # Integration fork containing upstream Ravenswatch v0.4.1.
+          ref: eeaae815d67c3f477c7f916672c0241c15e1cea5
           path: mod-ravenswatch-buddy
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -212,6 +219,12 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: python3 scripts/release.py prepare "$RELEASE_TAG"
+      - name: Test release and macOS packaging helpers
+        run: |
+          python3 -m unittest discover -s scripts -p test_release.py
+          python3 -m unittest discover -s scripts -p test_macos_package.py
+      - name: Test macOS arm64 Buddy host
+        run: cargo test --locked --manifest-path buddy/Cargo.toml --target aarch64-apple-darwin
       - name: Build macOS arm64 Buddy host
         run: cargo build --release --locked --manifest-path buddy/Cargo.toml --target aarch64-apple-darwin
       - name: Package drag-to-Applications DMG
@@ -223,11 +236,6 @@ jobs:
             --version "$RELEASE_VERSION" \
             --output-dir dist \
             --raven-dir ../mod-ravenswatch-buddy
-      - name: Publish DMG to OpenArtifact binaries repository
-        if: github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/dk2b'
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python3 packaging/macos/package-dmg.py publish --tag "$RELEASE_TAG" --dist-dir dist
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-macos
@@ -285,18 +293,65 @@ jobs:
           [[ "$release_id" =~ ^[0-9]+$ ]]
           echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
 
-  publication:
-    name: Confirm OpenArtifact publication
+  macos-publication:
+    name: Publish canonical macOS DMG to OpenArtifact
     needs: [prepare, release]
     if: github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/dk2b'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-    permissions: {}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      BINARIES_REPOSITORY_URL: ${{ vars.BINARIES_REPOSITORY_URL || 'https://repo.hexor.cy/repos/raw/binaries' }}
+      BINARIES_OIDC_POLICY: ${{ vars.BINARIES_OIDC_POLICY || 'github-dk2b-binaries-publish' }}
     steps:
-      - name: Wait for verified Arch and Windows packages
-        uses: house-of-vanity/arch_repo/.github/actions/wait-publication@a317f4ee41b3b216ae7392c852ee615fe2bee2b8
-        with:
-          repository: ${{ needs.prepare.outputs.repository }}
-          tag: ${{ github.ref_name }}
-          release-id: ${{ needs.release.outputs.release_id }}
-          timeout: '1800'
+      - uses: actions/checkout@v4
+      - name: Download, verify and publish the released DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ needs.prepare.outputs.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never publish a newly rebuilt image over immutable release bytes.
+          # The published GitHub Release is the source of truth on retries.
+          file="buddy-$RELEASE_VERSION-macos-arm64.dmg"
+          mkdir -p dist
+          gh release download "$RELEASE_TAG" --dir dist --pattern "$file" --pattern SHA256SUMS
+          (
+            cd dist
+            sha256sum --ignore-missing --check SHA256SUMS
+            sha256sum "$file" > "$file.sha256"
+          )
+          python3 packaging/macos/package-dmg.py publish --tag "$RELEASE_TAG" --dist-dir dist
+
+  arch-publication:
+    name: Publish Arch split packages directly to OpenArtifact
+    needs: [prepare, release]
+    if: github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/dk2b'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ARCH_OIDC_POLICY: ${{ vars.ARCH_OIDC_POLICY || 'github-dk2b-arch-publish' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download canonical packages and publish directly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ needs.prepare.outputs.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch_version=${RELEASE_VERSION/-rc/rc}
+          mkdir -p dist
+          gh release download "$RELEASE_TAG" --dir dist --pattern SHA256SUMS \
+            --pattern "dk2b-buddy-$arch_version-1-x86_64.pkg.tar.zst" \
+            --pattern "dk2b-dota2-$arch_version-1-x86_64.pkg.tar.zst" \
+            --pattern "dk2b-ravenswatch-$arch_version-1-x86_64.pkg.tar.zst"
+          python3 packaging/arch/publish.py --tag "$RELEASE_TAG" --dist-dir dist

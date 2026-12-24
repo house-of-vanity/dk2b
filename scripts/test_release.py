@@ -25,9 +25,12 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(tag=tag), tempfile.TemporaryDirectory() as directory:
                 destination = Path(directory)
                 (destination / "rust/app").mkdir(parents=True)
-                for name in ("Cargo.lock", "rust/app/Cargo.toml"):
+                (destination / "buddy").mkdir()
+                for name in ("Cargo.lock", "rust/app/Cargo.toml",
+                             "buddy/Cargo.toml", "buddy/Cargo.lock"):
                     (destination / name).write_bytes((root / name).read_bytes())
                 before = tomllib.loads((destination / "Cargo.lock").read_text())
+                before_buddy = tomllib.loads((destination / "buddy/Cargo.lock").read_text())
                 previous = Path.cwd()
                 try:
                     os.chdir(destination)
@@ -40,7 +43,12 @@ class ReleaseTests(unittest.TestCase):
                     if package["name"] == "dk2b":
                         package["version"] = tag[1:]
                 self.assertEqual(before, after)
-                self.assertEqual(tomllib.loads((destination / "rust/app/Cargo.toml").read_text())["package"]["version"], tag[1:])
+                for package in before_buddy["package"]:
+                    if package["name"] in ("dk2b", "buddy"):
+                        package["version"] = tag[1:]
+                self.assertEqual(before_buddy, tomllib.loads((destination / "buddy/Cargo.lock").read_text()))
+                for manifest in ("rust/app/Cargo.toml", "buddy/Cargo.toml"):
+                    self.assertEqual(tomllib.loads((destination / manifest).read_text())["package"]["version"], tag[1:])
 
 
 if __name__ == "__main__":

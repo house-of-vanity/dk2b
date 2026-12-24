@@ -71,6 +71,54 @@ def copy_licenses(resources: Path, raven_dir: Path | None) -> None:
                     shutil.copy2(item, licenses / item.name)
 
 
+def verify_image(dmg: Path, version: str, has_ravenswatch: bool) -> None:
+    """Check the mounted image without launching the GUI or installing it."""
+    release, build = bundle_versions(version)
+    with tempfile.TemporaryDirectory() as temp:
+        mount = Path(temp) / "mount"
+        mount.mkdir()
+        subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse",
+                        "-mountpoint", str(mount), str(dmg)], check=True)
+        try:
+            applications = mount / "Applications"
+            if not applications.is_symlink() or os.readlink(applications) != "/Applications":
+                raise ValueError("DMG must contain an Applications symlink")
+            app = mount / f"{APP_NAME}.app"
+            contents = app / "Contents"
+            target_bin = contents / "MacOS" / EXECUTABLE
+            if not target_bin.is_file() or not os.access(target_bin, os.X_OK):
+                raise ValueError("Missing or non-executable Buddy binary in DMG")
+            subprocess.run(["lipo", "-verify_arch", "arm64", str(target_bin)], check=True)
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+            # The macOS application has no package-selection markers; both
+            # game integrations must be available from the installed image.
+            listed = subprocess.run([str(target_bin), "--list-plugins"], check=True,
+                                    text=True, capture_output=True, timeout=30)
+            if listed.stdout.splitlines() != ["dota2", "ravenswatch"]:
+                raise ValueError("DMG must enable both Dota 2 and Ravenswatch")
+            with (contents / "Info.plist").open("rb") as stream:
+                info = plistlib.load(stream)
+            expected = {
+                "CFBundleExecutable": EXECUTABLE,
+                "CFBundleIdentifier": BUNDLE_ID,
+                "CFBundleShortVersionString": release,
+                "CFBundleVersion": build,
+            }
+            if any(info.get(key) != value for key, value in expected.items()):
+                raise ValueError("Unexpected Buddy bundle metadata in DMG")
+            resources = contents / "Resources"
+            required = ["AppIcon.icns", "README.md", "licenses/phosphor-LICENSE",
+                        "licenses/NotoSansJP-OFL.txt"]
+            if has_ravenswatch:
+                required.append("licenses/GermaniaOne-OFL.txt")
+            for name in required:
+                file = resources / name
+                if not file.is_file() or not file.stat().st_size:
+                    raise ValueError(f"Missing or empty bundle resource: {name}")
+        finally:
+            subprocess.run(["hdiutil", "detach", str(mount)], check=True)
+
+
 def package(binary: Path, version: str, output_dir: Path, raven_dir: Path | None) -> Path:
     binary = binary.resolve()
     if not binary.is_file():
@@ -128,6 +176,7 @@ def package(binary: Path, version: str, output_dir: Path, raven_dir: Path | None
             check=True,
         )
         subprocess.run(["hdiutil", "verify", str(dmg)], check=True)
+        verify_image(dmg, version, raven_dir is not None)
 
     checksum = digest(dmg)
     (output_dir / f"{dmg.name}.sha256").write_text(f"{checksum}  {dmg.name}\n", encoding="utf-8")
@@ -186,19 +235,26 @@ def upload(path: Path, url: str, token: str) -> None:
         raise ValueError("OpenArtifact upload checksum mismatch")
 
 
+def publication_files(tag: str, dist_dir: Path) -> tuple[Path, Path]:
+    if not re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-rc[1-9]\d*)?", tag):
+        raise ValueError("Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rcN")
+    dmg = dist_dir / f"buddy-{tag[1:]}-macos-arm64.dmg"
+    checksum = dist_dir / f"{dmg.name}.sha256"
+    if not dmg.is_file() or not checksum.is_file():
+        raise FileNotFoundError("Expected the released DMG and its SHA256 sidecar")
+    if checksum.read_text(encoding="utf-8").split() != [digest(dmg), dmg.name]:
+        raise ValueError("DMG checksum sidecar does not match the released image")
+    return dmg, checksum
+
+
 def publish(tag: str, dist_dir: Path) -> None:
     base = os.environ["BINARIES_REPOSITORY_URL"].rstrip("/")
     parts = urlsplit(base)
     if parts.scheme != "https" or not parts.netloc or parts.query or parts.fragment or parts.username:
         raise ValueError("Expected an HTTPS OpenArtifact raw repository URL")
     policy = os.environ["BINARIES_OIDC_POLICY"]
+    files = publication_files(tag, dist_dir)
     token = oidc_token(f"{parts.scheme}://{parts.netloc}", policy)
-    files = sorted(
-        (p for p in dist_dir.iterdir() if p.is_file() and (p.name.endswith(".dmg") or p.name.endswith(".dmg.sha256"))),
-        key=lambda p: (p.name.endswith(".sha256"), p.name),
-    )
-    if not files:
-        raise FileNotFoundError(f"No DMG files found in {dist_dir}")
     for path in files:
         url = f"{base}/dk2b/{quote(tag)}/macos-arm64/{quote(path.name)}"
         upload(path, url, token)

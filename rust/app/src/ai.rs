@@ -91,10 +91,10 @@ impl AiService {
         let _slot = self.slots.acquire().await?;
         let mut dialogue = self.overlay_dialogue.lock().await;
         let combined = dialogue.compose(key, config, messages);
-        let result = match self.overlay_raw_turn(config, &combined).await {
+        let result = match self.overlay_raw_turn(config, &combined, false).await {
             Err(error) if crate::ai_dialogue::recoverable(&error) => {
                 dialogue.reset();
-                self.overlay_raw_turn(config, messages).await
+                self.overlay_raw_turn(config, messages, false).await
             }
             result => result,
         };
@@ -109,13 +109,34 @@ impl AiService {
             }
         }
     }
-    async fn overlay_raw_turn(&self, config: &AiConfig, messages: &[Value]) -> Result<Value> {
+    /// Automatic recommendations are self-contained: the current snapshot already
+    /// contains the last validated decisions. Avoid changing the prefix with old turns.
+    pub(crate) async fn overlay_automatic_turn(
+        &self,
+        config: &AiConfig,
+        messages: &[Value],
+    ) -> Result<Value> {
+        let _slot = self.slots.acquire().await?;
+        self.overlay_raw_turn(config, messages, true).await
+    }
+    async fn overlay_raw_turn(
+        &self,
+        config: &AiConfig,
+        messages: &[Value],
+        compact: bool,
+    ) -> Result<Value> {
         anyhow::ensure!(config.enabled, "AI is disabled");
         let reply = if config.provider == crate::model::AiProvider::Openai {
             anyhow::ensure!(!config.model.trim().is_empty(), "No model configured");
             let (client, url) = http_client(config)?;
+            let started = std::time::Instant::now();
+            let max_tokens = if compact && config.disable_thinking {
+                config.max_tokens.clamp(1024, 4096)
+            } else {
+                config.max_tokens.clamp(8192, 16384)
+            };
             let mut body = json!({"model": config.model, "messages": messages, "stream":false,
-                "max_tokens": config.max_tokens.clamp(8192,16384)});
+                "max_tokens": max_tokens});
             if config.disable_thinking && config.model.to_lowercase().contains("qwen") {
                 body["chat_template_kwargs"] = json!({"enable_thinking":false});
             }
@@ -141,7 +162,25 @@ impl AiService {
                     .take(250)
                     .collect::<String>()
             );
-            serde_json::from_slice(&bytes).context("Invalid AI server response")?
+            let reply: Value =
+                serde_json::from_slice(&bytes).context("Invalid AI server response")?;
+            if compact {
+                // Only numeric telemetry, never prompts or API credentials. Standard
+                // servers expose usage; llama.cpp also exposes cache/prefill timings.
+                let metric = |path: &str| reply.pointer(path).and_then(Value::as_u64);
+                eprintln!(
+                    "Overlay AI auto: elapsed_ms={} prompt_tokens={:?} prefill_tokens={:?} cached_tokens={:?} generated_tokens={:?}",
+                    started.elapsed().as_millis(),
+                    metric("/usage/prompt_tokens")
+                        .or_else(|| metric("/timings/prompt_n")?
+                            .checked_add(metric("/timings/cache_n")?)),
+                    metric("/timings/prompt_n"),
+                    metric("/usage/prompt_tokens_details/cached_tokens")
+                        .or_else(|| metric("/timings/cache_n")),
+                    metric("/usage/completion_tokens").or_else(|| metric("/timings/predicted_n"))
+                );
+            }
+            reply
         } else {
             let mut config = config.clone();
             config.tools_enabled = false;
