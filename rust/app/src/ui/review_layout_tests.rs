@@ -2353,3 +2353,47 @@ fn pause_review_dismisses_for_this_pause_and_rearms_after_resume() {
     state.observe(&snapshot, &ctx, &app.chat_text);
     assert!(state.test_wait_for_review());
 }
+
+#[test]
+fn compact_friend_invite_is_opt_in_and_displays_only_short_code() {
+    use crate::model::PartyCommand;
+    let (mut app, commands, _dir) = archived_app();
+    let size = egui::vec2(640., 480.);
+    let ctx = egui::Context::default();
+    let full_id = iroh::SecretKey::generate().public().to_string();
+    std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
+        .party
+        .endpoint_id = full_id.clone();
+    frame(&ctx, &mut app, size, vec![]);
+    let page = frame(&ctx, &mut app, size, vec![]);
+    let contacts = format!("{}  Contacts", crate::phosphor::glyph("users"));
+    click(
+        &ctx,
+        &mut app,
+        size,
+        visible(&page, &contacts, size).rect.center(),
+    );
+    let popup = frame(&ctx, &mut app, size, vec![]);
+    assert!(
+        !commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, ClientCommand::Party(PartyCommand::PublishInviteCode)))
+    );
+    click(
+        &ctx,
+        &mut app,
+        size,
+        visible(&popup, "Show my ID", size).rect.center(),
+    );
+    assert!(
+        commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, ClientCommand::Party(PartyCommand::PublishInviteCode)))
+    );
+    let network = &mut std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).party;
+    network.invite_code = Some("AB7K-2M9Q".into());
+    network.invite_expires = crate::party_transport::invites::now() + 300;
+    let popup = frame(&ctx, &mut app, size, vec![]);
+    visible(&popup, "AB7K-2M9Q", size);
+    assert!(!popup.iter().any(|label| label.text.contains(&full_id)));
+}

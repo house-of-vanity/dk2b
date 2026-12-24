@@ -97,8 +97,12 @@ application directory in the viewer settings.
 ## Personal devices
 
 Run the combined Buddy on both devices. From either game, choose **My devices**
-on the bottom bar or **Settings → Connections**. Copy each computer's device ID
-into **Pair** on the other one. Verify each ID on your own screen before pairing.
+on the bottom bar or **Settings → Connections**. Click **Show my ID**, then click the displayed short code (for example
+`AB7K-2M9Q`) to copy it. Enter each computer's code into **Pair** on the other.
+Codes expire after five minutes; the Mainline DHT resolves the signed public
+Iroh ID. Verify each code on your own screen before pairing. Both devices must
+still explicitly pair with each other. Full endpoint IDs remain supported via
+the code button's context menu.
 This grants read access to completed recordings including recorded player names.
 Both computers need to be online together to exchange files. Select **All recordings**
 to open the Ravenswatch feed. Former remote libraries are local caches only.

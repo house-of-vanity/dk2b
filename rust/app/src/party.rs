@@ -9,7 +9,7 @@ pub use telemetry::TeamEvent;
 use self::state::{Book, Frame, default_nickname};
 use crate::model::{PartyCommand, PartyProbe, PartySnapshot, now_ms};
 use crate::party_avatar::{AvatarStore, watch_local};
-use crate::party_transport::{IncomingRequest, Transport, canonical_id, rotate_identity};
+use crate::party_transport::{IncomingRequest, Transport, canonical_id, invites, rotate_identity};
 use crate::team_state::TeamFrame;
 use anyhow::{Context, Result, anyhow, ensure};
 use rusqlite::{Connection, OptionalExtension};
@@ -172,6 +172,10 @@ enum Next {
     Restart,
     Stop,
 }
+enum InviteResult {
+    Published(Result<invites::Published>),
+    Resolved(Result<String>),
+}
 struct Exchange {
     peer: String,
     result: Result<Answer>,
@@ -205,6 +209,9 @@ struct Actor {
     team: telemetry::TeamSync,
     remote_games: HashMap<String, (crate::model::NetworkGame, Instant)>,
     opponents: HashMap<String, (crate::model::NetworkGame, Instant)>,
+    invite: Option<invites::Published>,
+    invite_error: Option<String>,
+    invite_tasks: JoinSet<InviteResult>,
 }
 impl Actor {
     fn open(
@@ -246,6 +253,9 @@ impl Actor {
             team,
             remote_games: Default::default(),
             opponents: Default::default(),
+            invite: None,
+            invite_error: None,
+            invite_tasks: JoinSet::new(),
         };
         actor.save()?;
         actor.publish(None);
@@ -299,6 +309,11 @@ impl Actor {
             &self.cached,
         );
         next.error = error;
+        let invite = self.invite.as_ref().filter(|invite| invite.valid());
+        next.invite_code = invite.map(|invite| invite.code.clone());
+        next.invite_expires = invite.map_or(0, |invite| invite.expires);
+        next.invite_pending = !self.invite_tasks.is_empty();
+        next.invite_error = self.invite_error.clone();
         for peer in next.members.iter().chain(&next.contacts).filter(|p| p.online) {
             if let Some(ms) = self.routes.get(&peer.endpoint_id).and_then(|r| r.sync_ms) {
                 next.sync_ms.insert(peer.endpoint_id.clone(), ms);
@@ -498,10 +513,52 @@ impl Actor {
                         break Next::Restart;
                     }
                     let result=match cmd {
+                        PartyCommand::PublishInviteCode => {
+                            self.invite_error = None;
+                            if self.invite.as_ref().is_some_and(|invite| invite.valid()) {
+                                Ok(())
+                            } else if !self.invite_tasks.is_empty() {
+                                Err(anyhow!("Invite operation already in progress"))
+                            } else {
+                                self.invite_error = None;
+                                let endpoint = self.transport.endpoint();
+                                self.invite_tasks.spawn(async move {
+                                    InviteResult::Published(invites::publish(invites::Scope::Friend, endpoint.secret_key()).await)
+                                });
+                                Ok(())
+                            }
+                        },
+                        PartyCommand::RequestContact(raw) if canonical_id(&raw).is_err() => {
+                            if !self.invite_tasks.is_empty() {
+                                Err(anyhow!("Invite operation already in progress"))
+                            } else if invites::normalize(&raw).is_err() {
+                                Err(anyhow!("Enter the 8-character invite code"))
+                            } else {
+                                self.invite_error = None;
+                                self.invite_tasks.spawn(async move {
+                                    InviteResult::Resolved(invites::resolve(invites::Scope::Friend, &raw).await)
+                                });
+                                Ok(())
+                            }
+                        },
+                        PartyCommand::RequestContact(raw) => {
+                            self.invite_error = None;
+                            self.change(|s| s.command(PartyCommand::RequestContact(raw), now_ms())).map(|_| self.pump())
+                        },
                         PartyCommand::Ping(raw)=>self.ping(&raw),
                         other=>self.change(|s|s.command(other,now_ms())).map(|_|self.pump()),
                     };
                     self.publish(None);let _=reply.send(result);
+                }
+                Some(done)=self.invite_tasks.join_next(),if !self.invite_tasks.is_empty()=>{
+                    let result = match done {
+                        Ok(InviteResult::Published(Ok(invite))) => { self.invite = Some(invite); Ok(()) },
+                        Ok(InviteResult::Published(Err(error))) | Ok(InviteResult::Resolved(Err(error))) => Err(error),
+                        Ok(InviteResult::Resolved(Ok(id))) => self.change(|s| s.command(PartyCommand::RequestContact(id),now_ms())).map(|_|self.pump()),
+                        Err(error) => Err(error.into()),
+                    };
+                    self.invite_error = result.err().map(|error| error.to_string());
+                    self.publish(None);
                 }
                 incoming=inbound.recv()=>{
                     let req=incoming.context("Party endpoint closed")?;
@@ -519,6 +576,7 @@ impl Actor {
             }
         };
         self.calls.abort_all();
+        self.invite_tasks.abort_all();
         if matches!(result, Next::Stop) {
             let _ = tokio::time::timeout(Duration::from_secs(2), self.transport.close()).await;
         }

@@ -4664,3 +4664,23 @@ Wide	Wide
 Square	Square
 Icon	Icon
 Next pit change	Next pit change
+Show my ID	Show my ID
+Invite code is valid for 5 minutes	Invite code is valid for 5 minutes
+Copy full ID	Copy full ID
+Invite code failed	Invite code failed
+Please wait	Please wait
+ABCD-EFGH	ABCD-EFGH
+Invite code not found or expired. Ask for a new code.	Invite code not found or expired. Ask for a new code.
+Invite code expired. Ask for a new code.	Invite code expired. Ask for a new code.
+Invite code collision. Generate another code.	Invite code collision. Generate another code.
+Invite DHT lookup timed out	Invite DHT lookup timed out
+Invite DHT startup timed out	Invite DHT startup timed out
+Invite DHT publication timed out	Invite DHT publication timed out
+Invite DHT did not acknowledge publication	Invite DHT did not acknowledge publication
+Could not start invite DHT	Could not start invite DHT
+Invite operation already in progress	Invite operation already in progress
+Enter the 8-character invite code	Enter the 8-character invite code
+Invite code does not match endpoint	Invite code does not match endpoint
+Invalid invite identity signature	Invalid invite identity signature
+Invalid invite record	Invalid invite record
+Invalid invite expiry	Invalid invite expiry

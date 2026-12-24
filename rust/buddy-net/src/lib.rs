@@ -21,6 +21,8 @@ use tokio::{
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+pub mod invites;
+
 const ALPN: &[u8] = b"dk2b/party/1";
 const MAX_BYTES: usize = 32 * 1024;
 const MAX_CONNECTIONS: usize = 32;

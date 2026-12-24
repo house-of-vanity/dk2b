@@ -175,20 +175,6 @@ impl PartyUi {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let copied = self
-                    .copied_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
-                if super::desktop::icon_action(
-                    ui,
-                    if copied { "check" } else { "copy" },
-                    l.text(if copied { "Copied" } else { "Copy my ID" }),
-                    !network.endpoint_id.is_empty(),
-                )
-                .clicked()
-                {
-                    ui.ctx().copy_text(network.endpoint_id.clone());
-                    self.copied_at = Some(Instant::now());
-                }
                 if let Some(change) = self.presence(ui, network) {
                     *command = Some(change);
                 }
@@ -206,23 +192,37 @@ impl PartyUi {
                 .show(ui, |ui| network_games(ui, network, icons));
         } else {
             ui.horizontal(|ui| {
+                ui.label("ID");
+                if let Some(action) = self.invite_control(ui, network) {
+                    *command = Some(action);
+                }
+            });
+            ui.horizontal(|ui| {
                 let available = ui.available_width() - if self.adding_contact { 56. } else { 28. };
                 let entry_id = ui.make_persistent_id("contact_endpoint");
                 if self.adding_contact {
                     let field = ui.add_sized(
-                        [available, 22.],
+                        [available.min(116.), 22.],
                         egui::TextEdit::singleline(&mut self.endpoint_input)
                             .id(entry_id)
-                            .hint_text(text("Contact ID", "Friend ID", "ID друга")),
+                            .hint_text(l.text("ABCD-EFGH"))
+                            .font(egui::TextStyle::Monospace)
+                            .char_limit(128),
                     );
                     let id = self.endpoint_input.trim();
-                    let ready = crate::party_transport::canonical_id(id).is_ok()
-                        && id != network.endpoint_id
-                        && !network
-                            .contacts
-                            .iter()
-                            .chain(&network.outgoing)
-                            .any(|p| p.endpoint_id == id);
+                    let ready = !network.invite_pending
+                        && crate::party_transport::invites::valid_input(id)
+                        && !crate::party_transport::invites::normalize(id)
+                            .ok()
+                            .is_some_and(|code| network.invite_code.as_ref() == Some(&code))
+                        && crate::party_transport::canonical_id(id).map_or(true, |canonical| {
+                            canonical != network.endpoint_id
+                                && !network
+                                    .contacts
+                                    .iter()
+                                    .chain(&network.outgoing)
+                                    .any(|p| p.endpoint_id == canonical)
+                        });
                     if super::desktop::icon_action(
                         ui,
                         "check",
@@ -234,7 +234,10 @@ impl PartyUi {
                             && field.lost_focus()
                             && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     {
-                        *command = Some(PartyCommand::RequestContact(id.to_owned()));
+                        *command = Some(PartyCommand::RequestContact(
+                            crate::party_transport::invites::normalize(id)
+                                .unwrap_or_else(|_| id.to_owned()),
+                        ));
                         self.endpoint_input.clear();
                         self.adding_contact = false;
                     }
@@ -345,6 +348,11 @@ impl PartyUi {
                         });
                     }
                 });
+        }
+        if let Some(error) = &network.invite_error {
+            ui.add(
+                egui::Label::new(RichText::new(diagnostic(l, error)).color(AMBER).small()).wrap(),
+            );
         }
         if let Some(error) = &network.error {
             ui.colored_label(AMBER, diagnostic(l, error));

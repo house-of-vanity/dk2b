@@ -4664,3 +4664,23 @@ Wide	Широкий
 Square	Квадратный
 Icon	Иконка
 Next pit change	До смены ямы
+Show my ID	Показать ID
+Invite code is valid for 5 minutes	Код действует 5 минут
+Copy full ID	Скопировать полный ID
+Invite code failed	Ошибка кода приглашения
+Please wait	Подождите
+ABCD-EFGH	ABCD-EFGH
+Invite code not found or expired. Ask for a new code.	Код не найден или истёк. Попросите новый.
+Invite code expired. Ask for a new code.	Срок кода истёк. Попросите новый.
+Invite code collision. Generate another code.	Совпадение кодов. Создайте новый.
+Invite DHT lookup timed out	Поиск кода в DHT не ответил
+Invite DHT startup timed out	Запуск DHT не ответил
+Invite DHT publication timed out	Публикация кода в DHT не ответила
+Invite DHT did not acknowledge publication	DHT не подтвердил публикацию кода
+Could not start invite DHT	Не удалось запустить DHT приглашений
+Invite operation already in progress	Подождите завершения операции с кодом
+Enter the 8-character invite code	Введите код приглашения из 8 символов
+Invite code does not match endpoint	Код не соответствует устройству
+Invalid invite identity signature	Подпись кода недействительна
+Invalid invite record	Недействительная запись кода
+Invalid invite expiry	Недействительный срок действия кода

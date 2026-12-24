@@ -4664,3 +4664,23 @@ Wide	横長
 Square	正方形
 Icon	アイコン
 Next pit change	次のピット変更まで
+Show my ID	IDを表示
+Invite code is valid for 5 minutes	招待コードの有効期限は5分です
+Copy full ID	完全なIDをコピー
+Invite code failed	招待コードのエラー
+Please wait	お待ちください
+ABCD-EFGH	ABCD-EFGH
+Invite code not found or expired. Ask for a new code.	招待コードが見つからないか期限切れです。新しいコードを依頼してください。
+Invite code expired. Ask for a new code.	招待コードの期限が切れました。新しいコードを依頼してください。
+Invite code collision. Generate another code.	コードが重複しています。新しいコードを作成してください。
+Invite DHT lookup timed out	DHTでの招待コード検索がタイムアウトしました
+Invite DHT startup timed out	DHTの起動がタイムアウトしました
+Invite DHT publication timed out	DHTへのコード公開がタイムアウトしました
+Invite DHT did not acknowledge publication	DHTがコードの公開を確認しませんでした
+Could not start invite DHT	招待用DHTを起動できませんでした
+Invite operation already in progress	招待コードの処理中です
+Enter the 8-character invite code	8文字の招待コードを入力してください
+Invite code does not match endpoint	コードがエンドポイントと一致しません
+Invalid invite identity signature	招待コードの署名が無効です
+Invalid invite record	招待コードのレコードが無効です
+Invalid invite expiry	招待コードの有効期限が無効です

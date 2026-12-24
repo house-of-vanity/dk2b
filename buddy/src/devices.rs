@@ -2,7 +2,7 @@
 //! public party contacts. No service starts before pairing or opening the panel.
 mod archives;
 use anyhow::{Result, ensure};
-use buddy_net::{Transport, canonical_id};
+use buddy_net::{Transport, canonical_id, invites};
 use eframe::egui::*;
 use std::{collections::BTreeSet, fs, path::PathBuf, sync::mpsc, time::Duration};
 use tokio::sync::mpsc as channel;
@@ -23,12 +23,21 @@ struct Status {
     reachable: BTreeSet<String>,
     last_sync: Option<std::time::Instant>,
     message: String,
+    invite: Option<invites::Published>,
+    invite_pending: bool,
+    invite_error: Option<String>,
 }
 enum Action {
     Open,
+    PublishInvite,
     Add(String),
     Remove(String),
     Sync,
+}
+
+enum InviteResult {
+    Published(Result<invites::Published>),
+    Resolved(Result<String>),
 }
 
 pub struct Devices {
@@ -87,6 +96,7 @@ impl Devices {
         self.status.message = if self.send.send(action).is_ok() {
             "Connecting…".into()
         } else {
+            self.status.invite_pending = false;
             "Service unavailable".into()
         };
     }
@@ -261,44 +271,65 @@ impl Devices {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(tr("This PC", "Этот ПК"));
-            ui.add_sized(
-                [68., 22.],
-                Label::new(
-                    RichText::new(self.status.id.get(..8).unwrap_or("…"))
-                        .monospace()
-                        .small(),
-                )
-                .truncate(),
-            )
-            .on_hover_text(&self.status.id);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        !self.status.id.is_empty(),
-                        Button::new(tr("Copy ID", "Копировать ID")),
-                    )
-                    .clicked()
-                {
-                    ui.ctx().copy_text(self.status.id.clone());
+            let invite = self.status.invite.as_ref().filter(|invite| invite.valid());
+            let label = invite
+                .map(|invite| invite.code.as_str())
+                .unwrap_or(tr("Show my ID", "Показать ID"));
+            let code = invite.map(|invite| invite.code.clone());
+            let button = ui.add_enabled(
+                !self.status.id.is_empty() && !self.status.invite_pending,
+                Button::new(RichText::new(label).monospace()),
+            );
+            let button = button.on_hover_text(tr(
+                "Copy my ID (valid for 5 minutes)",
+                "Скопировать ID (5 минут)",
+            ));
+            if button.clicked() {
+                if let Some(code) = code {
+                    ui.ctx().copy_text(code);
                     crate::platform::toast(
                         ui.ctx(),
                         tr("Device ID copied", "ID устройства скопирован"),
                         false,
                     );
+                } else {
+                    self.status.invite_pending = true;
+                    self.status.invite_error = None;
+                    self.action(Action::PublishInvite);
                 }
-            });
+            }
+            if self.status.invite_pending {
+                ui.spinner();
+            }
+            if !self.status.id.is_empty() {
+                button.context_menu(|ui| {
+                    if ui.button(tr("Copy full ID", "Полный ID")).clicked() {
+                        ui.ctx().copy_text(self.status.id.clone());
+                        ui.close();
+                    }
+                });
+            }
         });
         ui.horizontal(|ui| {
             let field = ui.add(
                 TextEdit::singleline(&mut self.input)
-                    .hint_text(tr("Other device ID", "ID устройства"))
-                    .desired_width((ui.available_width() - 94.).max(40.))
+                    .hint_text("ABCD-EFGH")
+                    .font(TextStyle::Monospace)
+                    .desired_width((ui.available_width() - 94.).clamp(40., 110.))
                     .char_limit(128),
             );
             let valid = total < 16
                 && !self.status.id.is_empty()
-                && canonical_id(&self.input)
-                    .is_ok_and(|id| id != self.status.id && !self.status.peers.contains(&id));
+                && !self.status.invite_pending
+                && invites::valid_input(&self.input)
+                && canonical_id(&self.input).map_or(true, |id| {
+                    id != self.status.id && !self.status.peers.contains(&id)
+                })
+                && !self.status.invite.as_ref().is_some_and(|invite| {
+                    invites::normalize(&self.input)
+                        .as_ref()
+                        .is_ok_and(|code| code == &invite.code)
+                });
             if ui
                 .add_enabled(valid, Button::new(tr("Pair", "Привязать")))
                 .on_hover_text(tr(
@@ -309,13 +340,17 @@ impl Devices {
                 || (valid && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
             {
                 let input = std::mem::take(&mut self.input);
+                if invites::normalize(&input).is_ok() {
+                    self.status.invite_pending = true;
+                }
+                self.status.invite_error = None;
                 self.action(Action::Add(input));
                 added = true;
             }
         });
         ui.small(tr(
-            "Exchange IDs on both of your computers.",
-            "Введи ID на обоих своих устройствах.",
+            "Exchange codes on both devices. Codes expire in 5 minutes.",
+            "Обменяйтесь кодами на обоих устройствах. Срок 5 минут.",
         ));
         if total > 0 {
             ScrollArea::vertical()
@@ -344,8 +379,12 @@ impl Devices {
                     }
                 });
         }
-        let note = if !self.input.is_empty() && canonical_id(&self.input).is_err() {
-            tr("Enter the full ID", "Введи полный ID")
+        let note = if !self.input.is_empty() && !invites::valid_input(&self.input) {
+            tr("Enter 8 characters", "Введите 8 символов")
+        } else if let Some(error) = &self.status.invite_error {
+            error
+        } else if self.status.invite_pending {
+            tr("Looking up invite code...", "Получение кода...")
         } else if self.status.message == "Ready" {
             ""
         } else {
@@ -391,6 +430,7 @@ async fn service(
     let _ = events.send(status.clone());
     let mut interval = tokio::time::interval(Duration::from_secs(60));
     let mut sync = tokio::task::JoinSet::<(String, Result<usize>)>::new();
+    let mut invite_tasks = tokio::task::JoinSet::<InviteResult>::new();
     let mut completed = 0;
     let mut failed = 0;
     loop {
@@ -399,27 +439,53 @@ async fn service(
                 let Some(command) = command else {break};
                 let mut peers = status.peers.clone();
                 match command {
-                    Action::Add(id) => {
-                        let id = canonical_id(&id)?;
-                        ensure!(id != status.id, "Cannot pair this device with itself");
-                        peers.insert(id);
+                    Action::PublishInvite => {
+                        status.invite_error = None;
+                        if invite_tasks.is_empty() && !status.invite.as_ref().is_some_and(|invite| invite.valid()) {
+                            let endpoint = net.endpoint();
+                            invite_tasks.spawn(async move {
+                                InviteResult::Published(invites::publish(invites::Scope::Device, endpoint.secret_key()).await)
+                            });
+                        }
+                    }
+                    Action::Add(raw) => {
+                        status.invite_error = None;
+                        match canonical_id(&raw) {
+                            Ok(id) if id != status.id => { peers.insert(id); }
+                            Ok(_) => status.invite_error = Some("Cannot pair this device with itself".into()),
+                            Err(_) if invite_tasks.is_empty() => {
+                                invite_tasks.spawn(async move {
+                                    InviteResult::Resolved(invites::resolve(invites::Scope::Device, &raw).await)
+                                });
+                            }
+                            Err(_) => status.invite_error = Some("Invite operation already in progress".into()),
+                        }
                     }
                     Action::Remove(id) => { peers.remove(&id); }
                     Action::Sync => interval.reset_immediately(),
                     Action::Open => {}
                 }
-                if peers != status.peers {
-                    ensure!(peers.len() <= 16, "Device limit reached");
-                    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-                    serde_json::to_writer(&mut tmp, &peers)?;
-                    tmp.as_file().sync_all()?;
-                    tmp.persist(&file)?;
-                    status.peers = peers;
-                    status.reachable.retain(|p|status.peers.contains(p));
-                    sync.abort_all();
-                    sync.detach_all();
-                    interval.reset_immediately();
-                    status.message = "Devices updated".into();
+                match save_peers(&dir, &file, &mut status, peers) {
+                    Ok(true) => { sync.abort_all(); sync.detach_all(); interval.reset_immediately(); }
+                    Ok(false) => {}
+                    Err(error) => status.invite_error = Some(error.to_string()),
+                }
+            }
+            Some(done) = invite_tasks.join_next(), if !invite_tasks.is_empty() => {
+                let result = match done {
+                    Ok(InviteResult::Published(Ok(invite))) => { status.invite = Some(invite); Ok(false) }
+                    Ok(InviteResult::Published(Err(error))) | Ok(InviteResult::Resolved(Err(error))) => Err(error),
+                    Ok(InviteResult::Resolved(Ok(id))) if id != status.id => {
+                        let mut peers = status.peers.clone(); peers.insert(id);
+                        save_peers(&dir, &file, &mut status, peers)
+                    }
+                    Ok(InviteResult::Resolved(Ok(_))) => Err(anyhow::anyhow!("Cannot pair this device with itself")),
+                    Err(error) => Err(error.into()),
+                };
+                match result {
+                    Ok(true) => { sync.abort_all(); sync.detach_all(); interval.reset_immediately(); }
+                    Ok(false) => {}
+                    Err(error) => status.invite_error = Some(error.to_string()),
                 }
             }
             Some(request) = incoming.recv() => {
@@ -449,10 +515,38 @@ async fn service(
                 status.message = format!("{completed} new · {failed} unavailable");
             }
         }
+        status.invite_pending = !invite_tasks.is_empty();
         let _ = events.send(status.clone());
     }
+    invite_tasks.abort_all();
     net.close().await;
     Ok(())
+}
+
+fn save_peers(
+    dir: &std::path::Path,
+    file: &std::path::Path,
+    status: &mut Status,
+    peers: BTreeSet<String>,
+) -> Result<bool> {
+    if peers == status.peers {
+        return Ok(false);
+    }
+    ensure!(peers.len() <= 16, "Device limit reached");
+    ensure!(
+        peers
+            .iter()
+            .all(|id| id != &status.id && canonical_id(id).is_ok_and(|canonical| canonical == *id)),
+        "Only resolved endpoint IDs can be paired"
+    );
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, &peers)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(file)?;
+    status.peers = peers;
+    status.reachable.retain(|p| status.peers.contains(p));
+    status.message = "Devices updated".into();
+    Ok(true)
 }
 
 #[cfg(test)]

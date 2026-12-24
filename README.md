@@ -95,9 +95,13 @@ Do not run the old JS tracker on the same port.
 
 ## Contacts and live matches
 
-Copy your Endpoint ID from the desktop app and share it with a teammate.
-Open **Contacts** in the footer, click the add-contact icon and paste their ID.
-Accepting the request saves both contacts. The agents reconnect automatically.
+In **Contacts**, click **Show my ID** and then click the displayed 8-character
+code (for example `AB7K-2M9Q`) to copy it. Share it with your teammate; codes
+expire after five minutes. Click the add-contact icon and enter their code.
+The Mainline DHT resolves the code to a signed public Iroh Endpoint ID, without
+a separate central service. Accepting the request saves both contacts; resolving
+a code alone grants no access. The agents reconnect automatically. Full Endpoint
+IDs remain supported for existing users (right-click the code to copy the full ID).
 In Settings, edit the nickname initially taken from the computer's hostname.
 Connected peers see name changes immediately and reconnecting peers get the latest name.
 The agent reads the selected account's portrait from Steam's local avatar cache.

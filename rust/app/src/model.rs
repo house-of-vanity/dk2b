@@ -21,6 +21,14 @@ pub struct PartySnapshot {
     #[serde(default)]
     pub opponent_stats: Vec<NetworkGame>,
     pub endpoint_id: String,
+    #[serde(default)]
+    pub invite_code: Option<String>,
+    #[serde(default)]
+    pub invite_expires: u64,
+    #[serde(default)]
+    pub invite_pending: bool,
+    #[serde(default)]
+    pub invite_error: Option<String>,
     pub nickname: String,
     #[serde(default)]
     pub avatar_hash: Option<String>,
@@ -107,6 +115,7 @@ pub struct PartyProbe {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", content = "value", rename_all = "snake_case")]
 pub enum PartyCommand {
+    PublishInviteCode,
     RequestContact(String),
     AcceptContact(String),
     DeclineContact(String),

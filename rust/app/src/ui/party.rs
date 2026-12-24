@@ -123,13 +123,59 @@ impl PartyUi {
         None
     }
 
+    fn invite_control(&mut self, ui: &mut Ui, party: &PartySnapshot) -> Option<PartyCommand> {
+        let l = lang(ui);
+        let code = party
+            .invite_code
+            .as_deref()
+            .filter(|_| party.invite_expires > crate::party_transport::invites::now());
+        let label = if party.invite_pending {
+            l.text("Please wait")
+        } else {
+            code.unwrap_or(l.text("Show my ID"))
+        };
+        let button = ui.add_enabled(
+            !party.endpoint_id.is_empty() && !party.invite_pending,
+            Button::new(RichText::new(label).monospace()),
+        );
+        let button = button.on_hover_text(l.text(if code.is_some() {
+            "Copy my ID"
+        } else {
+            "Invite code is valid for 5 minutes"
+        }));
+        let mut command = None;
+        if button.clicked() {
+            if let Some(code) = code {
+                ui.ctx().copy_text(code.to_owned());
+                self.copied_at = Some(Instant::now());
+            } else {
+                command = Some(PartyCommand::PublishInviteCode);
+            }
+        }
+        if !party.endpoint_id.is_empty() {
+            button.context_menu(|ui| {
+                if ui.button(l.text("Copy full ID")).clicked() {
+                    ui.ctx().copy_text(party.endpoint_id.clone());
+                    ui.close();
+                }
+            });
+        }
+        if self
+            .copied_at
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            ui.small(l.text("Copied"));
+        }
+        command
+    }
+
     pub(super) fn settings(
         &mut self,
         ui: &mut Ui,
         party: &PartySnapshot,
         icons: &mut Icons,
         saving: bool,
-        toasts: &mut super::toasts::Toasts,
+        _toasts: &mut super::toasts::Toasts,
     ) -> Option<PartyCommand> {
         let l = lang(ui);
         let mut command = None;
@@ -185,21 +231,8 @@ impl PartyUi {
                 command = Some(change);
             }
             let ready = !party.endpoint_id.is_empty();
-            let id = if ready {
-                short_id(&party.endpoint_id)
-            } else {
-                "—".to_owned()
-            };
-            if ui
-                .add_enabled(
-                    ready,
-                    Button::new(RichText::new(id).monospace()).frame(false),
-                )
-                .on_hover_text(format!("{}\n{}", l.text("Copy my ID"), party.endpoint_id))
-                .clicked()
-            {
-                ui.ctx().copy_text(party.endpoint_id.clone());
-                toasts.success("Copied");
+            if let Some(action) = self.invite_control(ui, party) {
+                command = Some(action);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let rotate = super::desktop::icon_action(ui, "sparkle", l.text("New ID…"), ready);
@@ -219,6 +252,11 @@ impl PartyUi {
                 });
             });
         });
+        if let Some(error) = &party.invite_error {
+            ui.add(
+                egui::Label::new(RichText::new(diagnostic(l, error)).color(AMBER).small()).wrap(),
+            );
+        }
         command
     }
 }

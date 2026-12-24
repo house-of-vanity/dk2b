@@ -60,3 +60,35 @@ fn device_count_excludes_self_and_expires_after_missed_syncs() {
     devices.status.last_sync = Some(now - Duration::from_secs(131));
     assert_eq!(devices.counts(), (0, 2));
 }
+
+#[test]
+fn pairing_persists_only_resolved_endpoint_ids() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("trusted.json");
+    let own = SecretKey::generate().public().to_string();
+    let peer = SecretKey::generate().public().to_string();
+    let mut status = Status {
+        id: own.clone(),
+        ..Default::default()
+    };
+    assert!(
+        save_peers(
+            dir.path(),
+            &file,
+            &mut status,
+            ["ABCD-1234".into()].into_iter().collect()
+        )
+        .is_err()
+    );
+    assert!(save_peers(dir.path(), &file, &mut status, [own].into_iter().collect()).is_err());
+    assert!(!file.exists());
+    assert!(save_peers(
+        dir.path(),
+        &file,
+        &mut status,
+        [peer.clone()].into_iter().collect()
+    )?);
+    let saved: BTreeSet<String> = serde_json::from_slice(&fs::read(file)?)?;
+    assert_eq!(saved, BTreeSet::from([peer]));
+    Ok(())
+}
