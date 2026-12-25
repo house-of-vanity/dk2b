@@ -101,7 +101,7 @@ pub(crate) fn review_packet(
         .unwrap_or("")
         .trim_start_matches("npc_dota_hero_");
     ui.horizontal_top(|ui| {
-        portrait(ui, icons, knowledge, hero, egui::vec2(60., 40.), 1.);
+        portrait(ui, icons, knowledge, hero, egui::vec2(60., 40.), 1., v);
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
@@ -189,6 +189,7 @@ fn hero_vitals(ui: &mut egui::Ui, v: &Value, icons: &mut Icons, knowledge: &Chat
                 hero,
                 egui::vec2(34., 23.) * egui::lerp(1.0..=0.86, focus),
                 1.,
+                v,
             );
             ui.label(
                 RichText::new(format!("{} {}", tr(ui, "Lv"), num(v, "/hero/level")))
@@ -334,6 +335,7 @@ pub(crate) fn portrait(
     hero: &str,
     size: egui::Vec2,
     opacity: f32,
+    snapshot: &Value,
 ) {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     if let Some(texture) = icons.get(ui.ctx(), "heroes", hero) {
@@ -349,7 +351,7 @@ pub(crate) fn portrait(
             MUTED,
         );
     }
-    knowledge.attach_tooltip(&response, rect, "heroes", hero, None);
+    knowledge.attach_hero_tooltip(&response, rect, hero, snapshot);
 }
 
 fn bars(ui: &mut egui::Ui, v: &Value, opacity: f32, height: f32) {

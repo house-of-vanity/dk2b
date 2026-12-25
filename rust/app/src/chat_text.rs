@@ -39,11 +39,20 @@ struct ActiveCard {
     last_inside: f64,
     status: Option<(String, egui::Color32)>,
     effect: bool,
+    hero_stats: Option<crate::entity_tooltip::HeroStats>,
 }
 pub struct ChatText {
     active: RefCell<HashMap<egui::ViewportId, ActiveCard>>,
     catalog: Arc<RwLock<Catalog>>,
     revision: Arc<AtomicU64>,
+    knowledge_dir: PathBuf,
+    hero_reference: RefCell<
+        Option<(
+            dk2b_dota_assets::reference::GameVersion,
+            Option<dk2b_dota_assets::reference::Bundle>,
+            std::time::Instant,
+        )>,
+    >,
     cache: RefCell<Cache>,
     _stop: mpsc::Sender<()>,
 }
@@ -54,10 +63,11 @@ impl ChatText {
         let shared = catalog.clone();
         let generation = revision.clone();
         let (stop, rx) = mpsc::channel();
+        let knowledge_dir = directory.clone();
         std::thread::spawn(move || {
             let mut last = None;
             loop {
-                let fingerprint: Vec<_> = ["heroes", "items", "abilities"]
+                let fingerprint: Vec<_> = ["heroes", "items", "abilities", "hero_abilities"]
                     .iter()
                     .map(|name| {
                         std::fs::metadata(directory.join(format!("{name}.json")))
@@ -85,6 +95,8 @@ impl ChatText {
             active: RefCell::default(),
             catalog,
             revision,
+            knowledge_dir,
+            hero_reference: RefCell::default(),
             cache: RefCell::new(Cache::default()),
             _stop: stop,
         }
@@ -217,6 +229,7 @@ impl ChatText {
             card.anchor = anchor;
             card.status = status;
             card.effect = false;
+            card.hero_stats = None;
         } else if hovered {
             cards.insert(
                 viewport,
@@ -234,11 +247,66 @@ impl ChatText {
                     last_inside: ctx.input(|i| i.time),
                     status,
                     effect: false,
+                    hero_stats: None,
                 },
             );
         }
         hovered
     }
+    pub(crate) fn attach_hero_tooltip(
+        &self,
+        response: &egui::Response,
+        painted: egui::Rect,
+        name: &str,
+        raw: &serde_json::Value,
+    ) {
+        self.attach_tooltip(response, painted, "heroes", name, None);
+        let mut active = self.active.borrow_mut();
+        let Some(card) = active
+            .get_mut(&response.ctx.viewport_id())
+            .filter(|card| card.owner == response.id && card.entity.name == name)
+        else {
+            return;
+        };
+        let Ok(catalog) = self.catalog.read() else {
+            return;
+        };
+        // Same immutable per-build reference files as the replay coach.
+        // Load once per build when needed, never fetch or scan the database
+        // from the tooltip. Retry an unavailable cache after a short interval.
+        let version = crate::game_reference::version(raw);
+        let mut reference = self.hero_reference.borrow_mut();
+        if reference.as_ref().is_none_or(|(v, bundle, checked)| {
+            *v != version || (bundle.is_none() && checked.elapsed().as_secs() >= 5)
+        }) {
+            let bundle = if version.client.is_some() && version.revision.is_some() {
+                serde_json::to_vec(&version).ok().and_then(|bytes| {
+                    let key = blake3::hash(&bytes).to_hex().to_string();
+                    let path = self
+                        .knowledge_dir
+                        .join("versions")
+                        .join(format!("{key}.json"));
+                    if !std::fs::metadata(&path).is_ok_and(|m| m.len() <= 16 * 1024 * 1024) {
+                        return None;
+                    }
+                    let data = std::fs::read(path).ok()?;
+                    serde_json::from_slice::<dk2b_dota_assets::reference::Bundle>(&data)
+                        .ok()
+                        .filter(|b| b.verified && b.version == version && b.valid())
+                })
+            } else {
+                None
+            };
+            *reference = Some((version, bundle, std::time::Instant::now()));
+        }
+        let pinned = reference
+            .as_ref()
+            .and_then(|(_, bundle, _)| bundle.as_ref());
+        card.hero_stats = Some(crate::entity_tooltip::HeroStats::from_snapshot(
+            raw, &catalog, pinned,
+        ));
+    }
+
     pub fn attach_effect_tooltip(
         &self,
         response: &egui::Response,
@@ -293,6 +361,14 @@ impl ChatText {
                 if let Ok(catalog) = self.catalog.read() {
                     if card.effect {
                         crate::entity_tooltip::show_effect(ui, icons, &catalog, &card.entity);
+                    } else if let Some(stats) = &card.hero_stats {
+                        crate::entity_tooltip::show_hero_snapshot(
+                            ui,
+                            icons,
+                            &catalog,
+                            &card.entity,
+                            stats,
+                        );
                     } else {
                         crate::entity_tooltip::show(ui, icons, &catalog, &card.entity);
                     }
@@ -317,6 +393,14 @@ impl ChatText {
             if let Ok(catalog) = self.catalog.read() {
                 if card.effect {
                     crate::entity_tooltip::show_effect(ui, icons, &catalog, &card.entity);
+                } else if let Some(stats) = &card.hero_stats {
+                    crate::entity_tooltip::show_hero_snapshot(
+                        ui,
+                        icons,
+                        &catalog,
+                        &card.entity,
+                        stats,
+                    );
                 } else {
                     crate::entity_tooltip::show(ui, icons, &catalog, &card.entity);
                 }
@@ -388,6 +472,68 @@ impl ChatText {
 mod tests {
     use super::*;
     #[test]
+    fn hero_card_refreshes_when_the_selected_snapshot_changes() {
+        use serde_json::json;
+        let (stop, _rx) = mpsc::channel();
+        let chat = ChatText {
+            active: RefCell::default(),
+            catalog: Arc::new(RwLock::new(Catalog::from_datasets(HashMap::from([(
+                "heroes".into(),
+                json!({"35":{"name":"npc_dota_hero_sniper","localized_name":"Sniper","base_str":19,"base_agi":27,"base_int":15,"str_gain":2,"agi_gain":3.2,"int_gain":2.6,"attack_type":"Ranged","attack_range":550,"attack_rate":1.7}}),
+            )])))),
+            revision: Arc::new(AtomicU64::new(0)),
+            knowledge_dir: PathBuf::new(),
+            hero_reference: RefCell::default(),
+            cache: RefCell::default(),
+            _stop: stop,
+        };
+        let ctx = egui::Context::default();
+        let mut icons = Icons::new(crate::config::Config {
+            port: 0,
+            ..Default::default()
+        });
+        let rect = egui::Rect::from_min_size(egui::pos2(25., 25.), egui::vec2(60., 40.));
+        let mut frame = |clock, strength| {
+            let raw = json!({"map":{"clock_time":clock},"hero":{"name":"npc_dota_hero_sniper","level":4,"strength":strength}});
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., 600.),
+                    )),
+                    events: vec![egui::Event::PointerMoved(rect.center())],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let response =
+                            ui.interact(rect, ui.id().with("hero"), egui::Sense::hover());
+                        chat.attach_hero_tooltip(&response, rect, "sniper", &raw);
+                    });
+                    chat.show_active_card(ctx, &mut icons);
+                },
+            )
+        };
+        fn has(shape: &egui::Shape, text: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.job.text.contains(text),
+                egui::Shape::Vec(v) => v.iter().any(|s| has(s, text)),
+                _ => false,
+            }
+        }
+        frame(20, 25);
+        let first = frame(20, 25);
+        assert!(first.shapes.iter().any(|s| has(&s.shape, "Base stats")));
+        assert!(first.shapes.iter().any(|s| has(&s.shape, "Current stats")));
+        assert!(first.shapes.iter().any(|s| has(&s.shape, "0:20")));
+        assert!(first.shapes.iter().any(|s| has(&s.shape, " 25")));
+        let later = frame(120, 42);
+        assert!(later.shapes.iter().any(|s| has(&s.shape, "2:00")));
+        assert!(later.shapes.iter().any(|s| has(&s.shape, " 42")));
+        assert!(!later.shapes.iter().any(|s| has(&s.shape, " 25")));
+    }
+
+    #[test]
     fn hovering_another_entity_replaces_the_previous_card() {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("items.json"),r#"{"dragon_lance":{"dname":"Dragon Lance","cost":2000,"abilities":[],"mc":false,"cd":false}}"#).unwrap();
@@ -397,6 +543,8 @@ mod tests {
             active: RefCell::default(),
             catalog: Arc::new(RwLock::new(Catalog::load(directory.path()))),
             revision: Arc::new(AtomicU64::new(0)),
+            knowledge_dir: PathBuf::new(),
+            hero_reference: RefCell::default(),
             cache: RefCell::new(Cache::default()),
             _stop: stop,
         };
@@ -479,6 +627,8 @@ mod tests {
             active: RefCell::default(),
             catalog: Arc::new(RwLock::new(Catalog::load(directory.path()))),
             revision: Arc::new(AtomicU64::new(0)),
+            knowledge_dir: PathBuf::new(),
+            hero_reference: RefCell::default(),
             cache: RefCell::new(Cache::default()),
             _stop: stop,
         };
@@ -555,6 +705,8 @@ mod tests {
             active: RefCell::default(),
             catalog: Arc::new(RwLock::new(Catalog::load(std::path::Path::new("")))),
             revision: Arc::new(AtomicU64::new(0)),
+            knowledge_dir: PathBuf::new(),
+            hero_reference: RefCell::default(),
             cache: RefCell::new(Cache::default()),
             _stop: stop,
         };

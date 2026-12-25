@@ -7,8 +7,11 @@ use crate::{
 };
 use eframe::egui::{self, Color32, RichText};
 use serde_json::Value;
+#[path = "entity_tooltip/hero_stats.rs"]
+mod hero_stats;
 #[path = "entity_tooltip/terms.rs"]
 mod terms;
+pub(crate) use hero_stats::HeroStats;
 const MUTED: Color32 = Color32::from_rgb(145, 163, 182);
 const GREEN: Color32 = Color32::from_rgb(111, 222, 172);
 const GOLD: Color32 = Color32::from_rgb(239, 197, 105);
@@ -33,10 +36,19 @@ struct Card {
 }
 
 pub fn show(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &Entity) {
-    show_inner(ui, icons, catalog, entity, false);
+    show_inner(ui, icons, catalog, entity, false, None);
 }
 pub fn show_effect(ui: &mut egui::Ui, icons: &mut Icons, catalog: &Catalog, entity: &Entity) {
-    show_inner(ui, icons, catalog, entity, true);
+    show_inner(ui, icons, catalog, entity, true, None);
+}
+pub(crate) fn show_hero_snapshot(
+    ui: &mut egui::Ui,
+    icons: &mut Icons,
+    catalog: &Catalog,
+    entity: &Entity,
+    stats: &HeroStats,
+) {
+    show_inner(ui, icons, catalog, entity, false, Some(stats));
 }
 fn show_inner(
     ui: &mut egui::Ui,
@@ -44,6 +56,7 @@ fn show_inner(
     catalog: &Catalog,
     entity: &Entity,
     effect: bool,
+    snapshot: Option<&HeroStats>,
 ) {
     ui.set_width(ui.available_width().clamp(160.0, 280.0));
     ui.spacing_mut().item_spacing = egui::vec2(3.0, 1.0);
@@ -60,7 +73,10 @@ fn show_inner(
     if entity.kind == "heroes"
         && let Some(d) = definition
     {
-        hero_card(ui, icons, entity, &title, d);
+        hero_card(ui, icons, entity, &title, d, snapshot.is_some());
+        if let Some(stats) = snapshot {
+            current_hero_card(ui, stats);
+        }
         return;
     }
     ui.horizontal(|ui| {
@@ -99,6 +115,11 @@ fn show_inner(
     });
     let Some(d) = definition else {
         ui.label(RichText::new(tr(ui, "No cached data")).color(MUTED));
+        if entity.kind == "heroes"
+            && let Some(stats) = snapshot
+        {
+            current_hero_card(ui, stats);
+        }
         return;
     };
     let card = card(entity, d, lang(ui));
@@ -243,7 +264,14 @@ fn effects(d: &Value, language: Language) -> Vec<(String, String, String)> {
     result
 }
 
-fn hero_card(ui: &mut egui::Ui, icons: &mut Icons, entity: &Entity, title: &str, d: &Value) {
+fn hero_card(
+    ui: &mut egui::Ui,
+    icons: &mut Icons,
+    entity: &Entity,
+    title: &str,
+    d: &Value,
+    with_snapshot: bool,
+) {
     let l = lang(ui);
     let width = if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
         (ui.ctx().content_rect().width() - 20.).clamp(170., 304.)
@@ -279,6 +307,14 @@ fn hero_card(ui: &mut egui::Ui, icons: &mut Icons, entity: &Entity, title: &str,
         });
     });
     ui.separator();
+    if with_snapshot {
+        ui.label(
+            RichText::new(l.text("Base stats"))
+                .size(11.)
+                .strong()
+                .color(GOLD),
+        );
+    }
     ui.columns(3, |columns| {
         for (column, (key, gain, label, glyph, tint)) in columns.iter_mut().zip([
             (
@@ -377,6 +413,102 @@ fn hero_card(ui: &mut egui::Ui, icons: &mut Icons, entity: &Entity, title: &str,
         }
     }
 }
+fn current_hero_card(ui: &mut egui::Ui, stats: &HeroStats) {
+    let l = lang(ui);
+    let shown = |n: Option<hero_stats::Span>, decimals| {
+        n.map(|v| v.label(decimals)).unwrap_or_else(|| "—".into())
+    };
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(l.text("Current stats"))
+                .size(11.)
+                .strong()
+                .color(GREEN),
+        );
+        if let Some(clock) = stats.clock {
+            ui.small(crate::history_row::clock_label(clock));
+        }
+        if let Some(level) = stats.level {
+            ui.small(format!("{} {level}", l.text("Lv")));
+        }
+    });
+    ui.columns(3, |columns| {
+        for (i, (label, glyph, tint)) in [
+            ("Strength", "heart", Color32::from_rgb(237, 144, 137)),
+            ("Agility", "wind", GREEN),
+            ("Intelligence", "brain", BLUE),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let col = &mut columns[i];
+            col.spacing_mut().item_spacing.y = 0.;
+            col.add(
+                egui::Label::new(
+                    RichText::new(terms::translate(l, label))
+                        .size(10.)
+                        .color(MUTED),
+                )
+                .truncate(),
+            );
+            col.label(
+                RichText::new(format!("{} {}", icon(glyph), shown(stats.attrs[i], 0)))
+                    .size(13.)
+                    .strong()
+                    .color(tint),
+            );
+        }
+    });
+    let row = |ui: &mut egui::Ui, label: &str, value: &str| {
+        let translated = terms::translate(l, label);
+        let width = (ui.available_width()
+            - ui.painter()
+                .layout_no_wrap(
+                    value.to_owned(),
+                    egui::FontId::proportional(11.),
+                    ui.visuals().text_color(),
+                )
+                .size()
+                .x
+            - 5.)
+            .max(20.);
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [width, 14.],
+                egui::Label::new(RichText::new(translated).size(10.).color(MUTED)).truncate(),
+            )
+            .on_hover_text(translated);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(value).size(11.));
+            });
+        });
+    };
+    let vital = |ui: &mut egui::Ui| {
+        row(ui, "HP", &stats.health);
+        row(ui, "MP", &stats.mana);
+        row(ui, "Armor", &shown(stats.armor, 1));
+        if stats.move_speed.is_some() {
+            row(ui, "Move speed", &shown(stats.move_speed, 0));
+        }
+    };
+    let attack = |ui: &mut egui::Ui| {
+        row(ui, "Attack range", &shown(stats.range, 0));
+        row(ui, "Base attack time", &shown(stats.bat, 2));
+        row(ui, "Attack interval", &shown(stats.interval, 2));
+    };
+    if ui.available_width() >= 250. {
+        ui.columns(2, |cols| {
+            vital(&mut cols[0]);
+            attack(&mut cols[1]);
+        });
+    } else {
+        vital(ui);
+        attack(ui);
+    }
+    ui.add(egui::Label::new(RichText::new(format!("≈ {}", l.text("Estimated from level and known bonuses; temporary effects or patch differences may change these values."))).small().color(MUTED)).wrap());
+}
+
 fn zero_stat(value: &str) -> bool {
     let parts: Vec<_> = value
         .split('/')

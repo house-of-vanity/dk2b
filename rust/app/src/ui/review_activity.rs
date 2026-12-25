@@ -326,7 +326,7 @@ fn summaries(
         });
     }
     ui.add_space(4.);
-    ui.label(egui::RichText::new(tr(ui, "First observed item appearances")).strong())
+    ui.label(egui::RichText::new(tr(ui, "Item appearance")).strong())
         .on_hover_text(tr(
             ui,
             "Not confirmed purchase times; starting inventory excluded",
@@ -349,7 +349,7 @@ fn summaries(
                 ui.painter().text(
                     label.left_center(),
                     egui::Align2::LEFT_CENTER,
-                    interval_label(*interval),
+                    interval_label(*interval, items),
                     egui::FontId::monospace(11.),
                     Color32::from_rgb(233, 190, 129),
                 );
@@ -391,7 +391,7 @@ fn summaries(
                     .max_height(260.)
                     .show(ui, |ui| {
                         for (interval, items) in groups.iter().skip(shown) {
-                            ui.strong(interval_label(*interval));
+                            ui.strong(interval_label(*interval, items));
                             for item in items {
                                 if super::timeline_analytics::item_menu_row(
                                     ui, item, icons, catalog,
@@ -416,7 +416,7 @@ fn item_intervals(
 ) -> Vec<(i64, Vec<&crate::store::activity_analytics::ItemMoment>)> {
     let mut groups = std::collections::BTreeMap::<i64, Vec<_>>::new();
     for item in items.iter().filter(|item| item.clock.is_finite()) {
-        let interval = (item.clock / 600.).floor() as i64;
+        let interval = (item.clock / 600.).floor().max(0.) as i64;
         groups.entry(interval).or_default().push(item);
     }
     groups
@@ -427,10 +427,20 @@ fn item_intervals(
         })
         .collect()
 }
-fn interval_label(interval: i64) -> String {
+fn interval_label(
+    interval: i64,
+    items: &[&crate::store::activity_analytics::ItemMoment],
+) -> String {
+    let first_minute = if interval == 0 {
+        items
+            .first()
+            .map_or(0, |item| (item.clock / 60.).floor().min(0.) as i64)
+    } else {
+        interval.saturating_mul(10)
+    };
     format!(
         "{}–{}",
-        interval.saturating_mul(10),
+        first_minute,
         interval.saturating_add(1).saturating_mul(10)
     )
 }
@@ -658,16 +668,17 @@ mod tests {
             })
             .collect();
         let groups = item_intervals(&items);
+        assert_eq!(interval_label(groups[0].0, &groups[0].1), "-1–10");
         assert_eq!(
             groups.iter().map(|(bucket, _)| *bucket).collect::<Vec<_>>(),
-            vec![-1, 0, 1, 2]
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            groups[0].1.iter().map(|i| i.clock).collect::<Vec<_>>(),
+            vec![-12., 10., 599.9]
         );
         assert_eq!(
             groups[1].1.iter().map(|i| i.clock).collect::<Vec<_>>(),
-            vec![10., 599.9]
-        );
-        assert_eq!(
-            groups[2].1.iter().map(|i| i.clock).collect::<Vec<_>>(),
             vec![600., 650.]
         );
     }

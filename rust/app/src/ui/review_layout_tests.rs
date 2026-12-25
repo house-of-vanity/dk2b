@@ -2659,7 +2659,7 @@ fn desktop_match_dashboard_fits_without_scrolling() {
             "Dire",
             "Match graphs",
             "Team kill lead",
-            "First observed item appearances",
+            "Item appearance",
             "Observed alive time by location",
         ] {
             let widget = visible(&labels, label, size);
@@ -2700,7 +2700,7 @@ fn desktop_match_dashboard_fits_without_scrolling() {
             "rate columns overlap at {size:?}"
         );
         assert!((ally_gpm.center().y - ally_xpm.center().y).abs() < 1.);
-        let title = visible(&labels, "First observed item appearances", size).rect;
+        let title = visible(&labels, "Item appearance", size).rect;
         assert!(map.left() > visible(&labels, "Match graphs", size).rect.left());
         let points = vec![
             egui::Event::PointerMoved(area.center()),
@@ -2713,7 +2713,7 @@ fn desktop_match_dashboard_fits_without_scrolling() {
         frame(&ctx, &mut app, size, points);
         let after = frame(&ctx, &mut app, size, vec![]);
         assert_eq!(
-            visible(&after, "First observed item appearances", size).rect,
+            visible(&after, "Item appearance", size).rect,
             title,
             "wheel moved fixed dashboard at {size:?}"
         );

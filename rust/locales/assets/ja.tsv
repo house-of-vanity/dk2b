@@ -4740,3 +4740,10 @@ Recommendation history	推奨履歴
 No recorded recommendations yet.	記録された推奨はまだありません。
 Jump to recommendation	推奨時点に移動
 Earlier recommendations omitted (display limit)	表示上限により以前の推奨を省略
+Base stats	基本ステータス
+Current stats	現在のステータス
+Attack interval	攻撃間隔
+Estimated from level and known bonuses; temporary effects or patch differences may change these values.	レベルと既知のボーナスから推定。 一時的な効果やパッチの違いで値が変動します。
+Off cooldown	クールダウン完了
+Estimated from earlier cooldown	以前のクールダウンから推定
+Item appearance	アイテム出現

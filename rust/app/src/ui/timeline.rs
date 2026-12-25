@@ -440,69 +440,177 @@ fn marker(
     } else {
         icon(0.0, &events[0].kind);
     }
-    if events.len() == 1 {
-        let response = if let Some(analytics) = analytics {
-            response.on_hover_ui(|ui| {
-                ui.set_max_width(270.);
-                combat_row(ui, &events[0], heroes, Some(analytics), false).on_hover_text(&title);
-                timeline_analytics::death_details(ui, &events[0], analytics);
-            })
-        } else {
-            response.on_hover_text(title)
-        };
+    let has_death = events
+        .iter()
+        .any(|e| matches!(e.kind, LocalCombatKind::Death));
+    // Keep single kills as instant seeks. Death markers open the same visual
+    // card shown on hover, with real input and a scrollable body when grouped.
+    if events.len() == 1 && (!has_death || analytics.is_none()) {
+        let response = response.on_hover_text(title);
         return response.clicked().then_some(events[0].clock);
     }
-    let mut seek = None;
-    egui::Popup::menu(&response).show(|ui| {
-        egui::ScrollArea::vertical()
-            .max_height(190.0)
-            .show(ui, |ui| {
-                for event in events {
-                    let response = combat_row(ui, event, heroes, analytics.as_deref_mut(), true);
-                    if let Some(analytics) = analytics.as_deref_mut()
-                        && matches!(event.kind, LocalCombatKind::Death)
+    let mut seek = (events.len() == 1 && response.clicked()).then_some(events[0].clock);
+    let shown = egui::Popup::from_toggle_button_response(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(265.)
+        .gap(3.)
+        .show(|ui| {
+            ui.horizontal(|ui| {
+                ui.strong(if events.len() == 1 {
+                    language.text("Death")
+                } else {
+                    &title
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(glyph("x"))
+                        .on_hover_text(language.text("Close"))
+                        .clicked()
                     {
-                        response.clone().on_hover_ui(|ui| {
-                            ui.set_max_width(270.);
-                            ui.label(description(event, language, heroes));
-                            timeline_analytics::death_details(ui, event, analytics);
-                        });
-                    } else {
-                        response
-                            .clone()
-                            .on_hover_text(description(event, language, heroes));
-                    }
-                    if response.clicked() {
-                        seek = Some(event.clock);
                         ui.close();
                     }
+                });
+            });
+            let max_h = (ui.ctx().content_rect().height() - 90.).clamp(120., 360.);
+            egui::ScrollArea::vertical()
+                .id_salt(("combat_details", index))
+                .max_height(max_h)
+                .show(ui, |ui| {
+                    for (i, event) in events.iter().enumerate() {
+                        if i > 0 {
+                            ui.separator();
+                        }
+                        let row = combat_row(ui, event, heroes, analytics.as_deref_mut(), true)
+                            .on_hover_text(description(event, language, heroes));
+                        if row.clicked() {
+                            seek = Some(event.clock);
+                        }
+                        if let Some(analytics) = analytics.as_deref_mut() {
+                            timeline_analytics::death_details(ui, event, analytics, true);
+                        }
+                    }
+                });
+        })
+        .is_some();
+    if !shown {
+        if let Some(analytics) = analytics {
+            response.on_hover_ui(|ui| {
+                ui.set_max_width(265.);
+                if events.len() > 1 {
+                    ui.strong(&title);
+                }
+                for (i, event) in events.iter().take(3).enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    combat_row(ui, event, heroes, Some(analytics), false);
+                    timeline_analytics::death_details(ui, event, analytics, false);
                 }
             });
-    });
-    if let Some(analytics) = analytics {
-        response.on_hover_ui(|ui| {
-            ui.set_max_width(270.);
-            ui.strong(&title);
-            for event in events.iter().take(3) {
-                combat_row(ui, event, heroes, Some(analytics), false)
-                    .on_hover_text(description(event, language, heroes));
-                timeline_analytics::death_details(ui, event, analytics);
-            }
-            ui.weak(language.text("Choose a moment"));
-        });
-    } else {
-        response.on_hover_text(format!(
-            "{title} \u{2014} {}",
-            language.text("Choose a moment")
-        ));
+        } else {
+            response.on_hover_text(title);
+        }
     }
     seek
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::TavernInterval;
+
+    #[test]
+    fn clicking_skull_pins_full_card_and_allows_spell_help() {
+        use crate::store::death_analytics::{DeathMoment, DeathSpell, DeathSpellStatus};
+        let ctx = egui::Context::default();
+        let event = LocalCombatEvent {
+            clock: 20.,
+            kind: LocalCombatKind::Death,
+            other_slot: None,
+        };
+        let deaths = [DeathMoment {
+            clock: 20.,
+            observed_clock: Some(20.),
+            gold: Some(200),
+            spells: vec![DeathSpell {
+                name: "axe_berserkers_call".into(),
+                level: Some(2),
+                status: DeathSpellStatus::Cooldown,
+                cooldown_remaining: Some(9.),
+                cooldown_total: Some(12.),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        let dir = tempfile::tempdir().unwrap();
+        let chat = crate::chat_text::ChatText::new(dir.path().into());
+        let mut icons = crate::icons::Icons::new(crate::config::Config {
+            port: 0,
+            ..Default::default()
+        });
+        let rect = Rect::from_min_size(pos2(100., 50.), vec2(30., 17.));
+        let p = rect.center();
+        let mut draw = |events: Vec<egui::Event>| {
+            let mut seek = None;
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640., 480.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut analytics = Analytics {
+                            items: &[],
+                            deaths: &deaths,
+                            icons: &mut icons,
+                            chat: &chat,
+                            local_hero: Some("axe"),
+                        };
+                        seek = marker(
+                            ui,
+                            rect,
+                            std::slice::from_ref(&event),
+                            0,
+                            &Default::default(),
+                            Some(&mut analytics),
+                        );
+                    });
+                    chat.show_active_card(ctx, &mut icons);
+                },
+            );
+            (seek, out)
+        };
+        fn has(shape: &egui::Shape, text: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.job.text.contains(text),
+                egui::Shape::Vec(v) => v.iter().any(|s| has(s, text)),
+                _ => false,
+            }
+        }
+        let _ = draw(vec![]);
+        let click = |pressed| egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        draw(vec![egui::Event::PointerMoved(p), click(true)]);
+        assert_eq!(draw(vec![click(false)]).0, Some(20.));
+        draw(vec![]);
+        let key = egui::Id::new(("death-spell-test", "axe_berserkers_call"));
+        let spell = ctx.data(|d| d.get_temp::<Rect>(key)).unwrap();
+        draw(vec![egui::Event::PointerMoved(spell.center())]);
+        let (_, out) = draw(vec![]);
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| has(&s.shape, "Spell status at death"))
+        );
+        assert!(
+            out.shapes.iter().any(|s| has(&s.shape, "Cooldown: 9")),
+            "Pinned spell help did not appear"
+        );
+    }
 
     #[test]
     fn local_combat_icons_keep_killer_left_and_victim_right() {

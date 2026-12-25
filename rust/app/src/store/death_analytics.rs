@@ -34,6 +34,10 @@ pub struct DeathMoment {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub spells: Vec<DeathSpell>,
+    #[serde(default)]
+    pub stunned: bool,
+    #[serde(default)]
+    pub silenced: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -41,11 +45,13 @@ pub struct DeathSpell {
     pub name: String,
     pub level: Option<u64>,
     pub status: DeathSpellStatus,
-    /// Positive cooldown reported by the last alive sample, not extrapolated.
+    /// Positive cooldown observed or projected from the last continuous alive sample.
     pub cooldown_remaining: Option<f64>,
     /// Effective duration observed in the same alive sample, when supplied.
     #[serde(default)]
     pub cooldown_total: Option<f64>,
+    #[serde(default)]
+    pub cooldown_estimated: bool,
     /// Conservative seconds since the last *observed* positive -> zero cooldown
     /// transition. A spell already ready at the first observation has no age.
     /// Values cover game-clock quantization and the observation interval.
@@ -58,6 +64,8 @@ pub struct DeathSpell {
 pub enum DeathSpellStatus {
     Ready,
     Cooldown,
+    OffCooldown,
+    NoCharges,
     NoMana,
     Disabled,
     Passive,
@@ -90,35 +98,79 @@ struct SpellHistory {
     clock: f64,
     cooldown: Cooldown,
     ended: Option<(f64, f64)>,
+    // Most recent real timer observation, never an estimate reused as evidence.
+    timer: Option<(f64, f64, Option<f64>)>,
 }
 
+/// Cooldown and castability are separate facts: a stunned hero may have
+/// three running timers and two fully recovered spells.
 fn spell_state(ability: &Value, hero: &Value) -> (DeathSpellStatus, Option<f64>) {
+    use DeathSpellStatus::*;
     let state = readiness::state("abilities", ability, hero, None);
-    let status = match state {
-        State::Ready => DeathSpellStatus::Ready,
-        State::Cooldown(_) => DeathSpellStatus::Cooldown,
-        // The reference cost alone is not proof of insufficient mana under
-        // reductions/modifiers. Prefer the observed game flag or actual cost.
-        State::NoMana(_)
-            if ability["mana_can_cast"] == false
-                || number(&ability["mana_cost"]).is_some_and(|n| n >= 0.) =>
-        {
-            DeathSpellStatus::NoMana
-        }
-        State::Passive => DeathSpellStatus::Passive,
-        State::Unlearned => DeathSpellStatus::Unlearned,
-        State::Unknown | State::Dead => DeathSpellStatus::Unknown,
-        _ => DeathSpellStatus::Disabled,
-    };
-    let remaining = match state {
-        State::Cooldown(n) => Some(n),
-        State::Ready | State::Passive | State::Unlearned | State::Dead => None,
-        _ => number(&ability["cooldown"]),
+    if state == State::Passive {
+        return (Passive, None);
     }
-    .filter(|n| n.is_finite() && *n > 0.);
-    (status, remaining)
+    if state == State::Unlearned {
+        return (Unlearned, None);
+    }
+    let charges = unsigned(&ability["charges"]);
+    let max_charges = unsigned(&ability["max_charges"]);
+    let spare = charges.is_some_and(|n| n > 0) && max_charges.is_some_and(|n| n > 1);
+    let no_charges = charges == Some(0) && max_charges.is_some_and(|n| n > 0);
+    let cooldown = number(&ability["cooldown"]).filter(|n| *n >= 0.);
+    let recharge = number(&ability["charge_cooldown"]).filter(|n| *n > 0.);
+    let remaining = if spare {
+        None
+    } else if no_charges {
+        recharge.or(cooldown.filter(|n| *n > 0.))
+    } else {
+        cooldown.filter(|n| *n > 0.)
+    };
+    if let Some(n) = remaining {
+        return (Cooldown, Some(n));
+    }
+    if no_charges {
+        return (NoCharges, None);
+    }
+    let mana_missing = ability["mana_can_cast"] == false
+        || (ability["can_cast"] == false
+            && number(&ability["mana_cost"])
+                .zip(number(&hero["mana"]))
+                .is_some_and(|(cost, mana)| cost > mana));
+    if mana_missing {
+        return (NoMana, None);
+    }
+    if ability["can_cast"] == true {
+        return (Ready, None);
+    }
+    if cooldown == Some(0.) || spare {
+        return (OffCooldown, None);
+    }
+    match state {
+        State::Ready => (Ready, None),
+        State::Cooldown(n) if n.is_finite() && n > 0. => (Cooldown, Some(n)),
+        State::NoCharges => (NoCharges, None),
+        State::Unknown | State::Dead => (Unknown, None),
+        _ => (Disabled, None),
+    }
 }
 
+fn previous_timer(
+    timer: Option<(f64, f64, Option<f64>)>,
+    clock: f64,
+) -> Option<(DeathSpellStatus, Option<f64>, Option<f64>)> {
+    let (observed, remaining, total) = timer?;
+    let elapsed = clock - observed;
+    if !(0. ..=GAP_SECONDS).contains(&elapsed) || remaining <= 0. {
+        return None;
+    }
+    let remaining = (remaining - elapsed).max(0.);
+    Some(if remaining > 0. {
+        (DeathSpellStatus::Cooldown, Some(remaining), total)
+    } else {
+        (DeathSpellStatus::OffCooldown, None, total)
+    })
+}
 fn cooldown_observation(
     ability: &Value,
     status: DeathSpellStatus,
@@ -156,6 +208,38 @@ fn observe_spells(
     clock: f64,
     history: &mut BTreeMap<SpellKey, SpellHistory>,
 ) -> Vec<DeathSpell> {
+    // The full abilities section can be absent on a sparse heartbeat. Keep
+    // same-life, same-session evidence only while its real observation is fresh.
+    if raw["abilities"].as_object().is_none_or(|a| a.is_empty()) {
+        history.retain(|_, old| (0. ..=GAP_SECONDS).contains(&(clock - old.clock)));
+        return history
+            .iter()
+            .map(|((_, name), old)| {
+                let projected = previous_timer(old.timer, clock);
+                let (status, remaining, total) = projected.unwrap_or_else(|| {
+                    if matches!(old.cooldown, Cooldown::Zero) {
+                        (
+                            DeathSpellStatus::OffCooldown,
+                            None,
+                            old.timer.and_then(|t| t.2),
+                        )
+                    } else {
+                        (DeathSpellStatus::Unknown, None, None)
+                    }
+                });
+                DeathSpell {
+                    name: name.clone(),
+                    level: old.level,
+                    status,
+                    cooldown_remaining: remaining,
+                    cooldown_total: total,
+                    cooldown_estimated: true,
+                    ..Default::default()
+                }
+            })
+            .take(MAX_SPELLS)
+            .collect();
+    }
     let mut next = BTreeMap::new();
     let mut slots: Vec<_> = raw["abilities"]
         .as_object()
@@ -174,35 +258,56 @@ fn observe_spells(
             continue;
         };
         let level = unsigned(&ability["level"]);
-        let (status, remaining) = spell_state(ability, &raw["hero"]);
+        let (mut status, mut remaining) = spell_state(ability, &raw["hero"]);
         let observed = cooldown_observation(ability, status, remaining);
         let key = (slot, name.to_owned());
-        let ended = history
-            .get(&key)
-            .filter(|old| old.level == level)
-            .and_then(|old| match (old.cooldown, observed) {
-                (Cooldown::Positive, Cooldown::Zero) => Some((old.clock, clock)),
-                (Cooldown::Zero, Cooldown::Zero) => old.ended,
-                _ => None,
-            });
+        let old = history.get(&key).filter(|old| old.level == level);
+        let mut total = number(&ability["max_cooldown"])
+            .filter(|n| *n > 0. && remaining.is_none_or(|value| *n >= value));
+        let timer = match observed {
+            Cooldown::Positive => remaining.map(|n| (clock, n, total)),
+            Cooldown::Zero => Some((clock, 0., total)),
+            Cooldown::Unknown => old.and_then(|o| o.timer),
+        };
+        let mut estimated = false;
+        if matches!(observed, Cooldown::Unknown)
+            && matches!(
+                status,
+                DeathSpellStatus::Unknown | DeathSpellStatus::Disabled | DeathSpellStatus::NoMana
+            )
+            && let Some((projected, seconds, duration)) = previous_timer(timer, clock)
+        {
+            status = projected;
+            remaining = seconds;
+            total = total.or(duration);
+            estimated = true;
+        }
+        let ended = old.and_then(|old| match (old.cooldown, observed) {
+            (Cooldown::Positive, Cooldown::Zero) => Some((old.clock, clock)),
+            (Cooldown::Zero, Cooldown::Zero) => old.ended,
+            _ => None,
+        });
         // GSI clocks can be quantized to seconds. Widen both sides by one
         // second and round outward; never report sub-second launch precision.
-        let age = (status == DeathSpellStatus::Ready)
-            .then_some(ended)
-            .flatten()
-            .map(|(positive, zero)| {
-                (
-                    (clock - zero - 1.).floor().max(0.),
-                    (clock - positive + 1.).ceil().max(0.),
-                )
-            });
+        let age = matches!(
+            status,
+            DeathSpellStatus::Ready | DeathSpellStatus::OffCooldown
+        )
+        .then_some(ended)
+        .flatten()
+        .map(|(positive, zero)| {
+            (
+                (clock - zero - 1.).floor().max(0.),
+                (clock - positive + 1.).ceil().max(0.),
+            )
+        });
         spells.push(DeathSpell {
             name: name.to_owned(),
             level,
             status,
             cooldown_remaining: remaining,
-            cooldown_total: number(&ability["max_cooldown"])
-                .filter(|n| *n > 0. && remaining.is_none_or(|value| *n >= value)),
+            cooldown_total: total.filter(|n| *n > 0. && remaining.is_none_or(|value| *n >= value)),
+            cooldown_estimated: estimated,
             ready_elapsed_min: age.map(|(min, _)| min),
             ready_elapsed_max: age.map(|(_, max)| max),
         });
@@ -213,6 +318,7 @@ fn observe_spells(
                 clock,
                 cooldown: observed,
                 ended,
+                timer,
             },
         );
     }
@@ -293,6 +399,8 @@ impl Scan {
                 x: number(&raw["hero"]["xpos"]),
                 y: number(&raw["hero"]["ypos"]),
                 spells: observe_spells(raw, clock, &mut self.history),
+                stunned: raw["hero"]["stunned"] == true || raw["hero"]["hexed"] == true,
+                silenced: raw["hero"]["silenced"] == true,
                 ..Default::default()
             })
         } else {
@@ -347,6 +455,7 @@ impl Scan {
             let mut moment = evidence.unwrap_or_default();
             moment.clock = clock;
             moment.estimated = false;
+            project_to_death(&mut moment);
             deaths.push(moment);
         }
         for (i, transition) in self.transitions.iter().enumerate() {
@@ -357,7 +466,9 @@ impl Scan {
                     && *clock <= transition.first_dead_clock + 1.
             });
             if !used[i] && !nearby_native {
-                deaths.push(transition.moment.clone());
+                let mut moment = transition.moment.clone();
+                project_to_death(&mut moment);
+                deaths.push(moment);
             }
         }
         deaths.sort_by(|a, b| a.clock.total_cmp(&b.clock));
@@ -365,6 +476,31 @@ impl Scan {
             deaths.drain(..deaths.len() - MAX_DEATHS);
         }
         DeathAnalytics { deaths }
+    }
+}
+
+fn project_to_death(moment: &mut DeathMoment) {
+    let Some(observed) = moment.observed_clock else {
+        return;
+    };
+    let elapsed = moment.clock - observed;
+    if !(1. ..=GAP_SECONDS).contains(&elapsed) {
+        return;
+    }
+    for spell in &mut moment.spells {
+        if spell.status != DeathSpellStatus::Cooldown {
+            continue;
+        }
+        if let Some(remaining) = spell.cooldown_remaining {
+            let remaining = (remaining - elapsed).max(0.);
+            spell.cooldown_estimated = true;
+            if remaining > 0. {
+                spell.cooldown_remaining = Some(remaining);
+            } else {
+                spell.cooldown_remaining = None;
+                spell.status = DeathSpellStatus::OffCooldown;
+            }
+        }
     }
 }
 
@@ -507,6 +643,54 @@ mod tests {
             "INSERT INTO gsi_packets(match_id,session_id,received_at,game_clock,raw_json) VALUES(?1,?2,?3,?4,?5)",
             params![match_id, session, ms, time, serde_json::to_string(&raw).unwrap()],
         ).unwrap();
+    }
+
+    #[test]
+    fn stunned_packet_keeps_recorded_cooldowns_and_zero_timers() {
+        let db = archive();
+        let mut alive = packet(true, 2., 2228);
+        alive["hero"]["stunned"] = json!(true);
+        alive["abilities"]["ability1"] =
+            json!({"name":"axe_battle_hunger","level":4,"cooldown":0,"can_cast":true});
+        alive["abilities"]["ability3"]["cooldown"] = json!(71);
+        alive["abilities"]["ability3"]["max_cooldown"] = json!(81);
+        add(&db, 1, 1, 1000, 1140., alive);
+        add(&db, 1, 1, 1500, 1140., packet(false, 0., 2000));
+        let result = DeathCache::default().get(&db, 1).unwrap();
+        let d = &result.deaths[0];
+        assert!(d.stunned);
+        assert_eq!(d.spells[0].status, DeathSpellStatus::Cooldown);
+        assert_eq!(d.spells[0].cooldown_remaining, Some(2.));
+        assert_eq!(d.spells[1].status, DeathSpellStatus::Ready);
+        assert_eq!(d.spells[3].cooldown_remaining, Some(71.));
+        assert_eq!(d.spells[3].cooldown_total, Some(81.));
+        assert!(!d.spells[3].cooldown_estimated);
+    }
+
+    #[test]
+    fn missing_cooldown_projects_from_earlier_same_life_sample() {
+        let db = archive();
+        let mut first = packet(true, 10., 100);
+        first["abilities"]["ability0"]["max_cooldown"] = json!(16);
+        add(&db, 1, 1, 1000, 20., first);
+        let mut sparse = packet(true, 0., 100);
+        sparse["hero"]["stunned"] = json!(true);
+        sparse["abilities"]["ability0"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cooldown");
+        sparse["abilities"]["ability0"]["can_cast"] = json!(false);
+        add(&db, 1, 1, 3000, 22., sparse);
+        let mut heartbeat = packet(true, 0., 100);
+        heartbeat.as_object_mut().unwrap().remove("abilities");
+        add(&db, 1, 1, 4000, 23., heartbeat);
+        add(&db, 1, 1, 5000, 24., packet(false, 0., 80));
+        let result = DeathCache::default().get(&db, 1).unwrap();
+        let d = &result.deaths[0];
+        assert_eq!(d.spells[0].status, DeathSpellStatus::Cooldown);
+        assert_eq!(d.spells[0].cooldown_remaining, Some(6.));
+        assert_eq!(d.spells[0].cooldown_total, Some(16.));
+        assert!(d.spells[0].cooldown_estimated);
     }
 
     #[test]

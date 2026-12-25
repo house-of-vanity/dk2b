@@ -97,7 +97,7 @@ impl Catalog {
         &CATALOG
     }
     pub fn load(directory: &Path) -> Self {
-        let data = ["heroes", "items", "abilities"]
+        let data = ["heroes", "items", "abilities", "hero_abilities"]
             .into_iter()
             .filter_map(|kind| {
                 let path = directory.join(format!("{kind}.json"));
@@ -160,6 +160,12 @@ impl Catalog {
                     }
                     definitions.insert(format!("{kind}/{name}"), value.clone());
                 }
+            }
+        }
+        if let Some(Value::Object(data)) = datasets.get("hero_abilities") {
+            for (id, value) in data {
+                let name = id.trim_start_matches("npc_dota_hero_");
+                definitions.insert(format!("hero_abilities/{name}"), value.clone());
             }
         }
         // Curated aliases override ambiguous display labels from external constants.
