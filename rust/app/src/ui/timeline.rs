@@ -5,7 +5,7 @@ use super::{
 use crate::i18n::{Language, lang, tr};
 use crate::model::{ArchiveTimeline, LocalCombatEvent, LocalCombatKind};
 use crate::phosphor::glyph;
-use eframe::egui::{self, Align2, Color32, FontId, Id, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 const DEATH: Color32 = Color32::from_rgb(255, 139, 143);
 const TAVERN: Color32 = Color32::from_rgb(193, 65, 77);
@@ -273,6 +273,121 @@ fn description(
     format!("{}  {text}", clock_label(event.clock))
 }
 
+fn combat_pair<'a>(
+    event: &LocalCombatEvent,
+    local: Option<&'a str>,
+    heroes: &'a [Option<String>; 10],
+) -> [Option<&'a str>; 2] {
+    let trim = |h: &'a str| h.trim_start_matches("npc_dota_hero_");
+    let local = local.filter(|h| !h.is_empty()).map(trim);
+    let other = event
+        .other_slot
+        .and_then(|slot| heroes.get(usize::try_from(slot).ok()?)?.as_deref())
+        .map(trim);
+    match event.kind {
+        LocalCombatKind::Kill => [local, other],
+        LocalCombatKind::Death => [other, local],
+    }
+}
+
+/// Compact local combat row: time, killer portrait, directional arrow, victim.
+/// Missing hero identities remain visibly unknown rather than invented.
+fn combat_row(
+    ui: &mut Ui,
+    event: &LocalCombatEvent,
+    heroes: &[Option<String>; 10],
+    mut analytics: Option<&mut Analytics<'_>>,
+    clickable: bool,
+) -> egui::Response {
+    let local = analytics.as_ref().and_then(|a| a.local_hero);
+    let pair = combat_pair(event, local, heroes);
+    let (r, response) = ui.allocate_exact_size(
+        vec2(143., 25.),
+        if clickable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let p = ui.painter_at(r);
+    let (_, color) = symbol(&event.kind);
+    if response.hovered() {
+        p.rect_filled(r, 3., ui.visuals().widgets.hovered.bg_fill);
+    }
+    p.text(
+        r.left_center() + vec2(3., 0.),
+        Align2::LEFT_CENTER,
+        clock_label(event.clock),
+        FontId::monospace(11.),
+        color,
+    );
+    let local_index = if matches!(event.kind, LocalCombatKind::Kill) {
+        0
+    } else {
+        1
+    };
+    for (i, key) in pair.into_iter().enumerate() {
+        let art = Rect::from_center_size(
+            pos2(r.left() + 63. + 52. * i as f32, r.center().y),
+            vec2(34., 21.),
+        );
+        let texture =
+            key.and_then(|key| analytics.as_deref_mut()?.icons.get(ui.ctx(), "heroes", key));
+        if let Some(texture) = texture.as_ref() {
+            crate::icons::paint_fitted(&p, art, texture, Color32::WHITE);
+        } else {
+            p.rect_filled(art, 3., ui.visuals().faint_bg_color);
+            let fallback = key
+                .map(|name| {
+                    name.split('_')
+                        .filter_map(|w| w.chars().next())
+                        .take(3)
+                        .collect::<String>()
+                        .to_uppercase()
+                })
+                .unwrap_or_else(|| {
+                    if i == local_index {
+                        crate::phosphor::glyph("users").into()
+                    } else {
+                        event
+                            .other_slot
+                            .map(|slot| {
+                                format!("{}{}", if slot < 5 { "R" } else { "D" }, slot % 5 + 1)
+                            })
+                            .unwrap_or_else(|| "?".into())
+                    }
+                });
+            p.text(
+                art.center(),
+                Align2::CENTER_CENTER,
+                fallback,
+                FontId::proportional(11.),
+                ui.visuals().weak_text_color(),
+            );
+        }
+        if i == local_index {
+            p.rect_stroke(
+                art,
+                2.,
+                Stroke::new(1.0_f32, color),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    p.text(
+        pos2(r.left() + 89., r.center().y),
+        Align2::CENTER_CENTER,
+        "→",
+        FontId::proportional(14.),
+        color,
+    );
+    let title = description(event, lang(ui), heroes);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &title)
+    });
+    response
+}
+
 fn marker(
     ui: &mut Ui,
     rect: Rect,
@@ -329,7 +444,7 @@ fn marker(
         let response = if let Some(analytics) = analytics {
             response.on_hover_ui(|ui| {
                 ui.set_max_width(270.);
-                ui.label(&title);
+                combat_row(ui, &events[0], heroes, Some(analytics), false).on_hover_text(&title);
                 timeline_analytics::death_details(ui, &events[0], analytics);
             })
         } else {
@@ -343,14 +458,7 @@ fn marker(
             .max_height(190.0)
             .show(ui, |ui| {
                 for event in events {
-                    let (icon, color) = symbol(&event.kind);
-                    let response = ui.button(
-                        egui::RichText::new(format!(
-                            "{icon}  {}",
-                            description(event, language, heroes)
-                        ))
-                        .color(color),
-                    );
+                    let response = combat_row(ui, event, heroes, analytics.as_deref_mut(), true);
                     if let Some(analytics) = analytics.as_deref_mut()
                         && matches!(event.kind, LocalCombatKind::Death)
                     {
@@ -359,6 +467,10 @@ fn marker(
                             ui.label(description(event, language, heroes));
                             timeline_analytics::death_details(ui, event, analytics);
                         });
+                    } else {
+                        response
+                            .clone()
+                            .on_hover_text(description(event, language, heroes));
                     }
                     if response.clicked() {
                         seek = Some(event.clock);
@@ -371,12 +483,9 @@ fn marker(
         response.on_hover_ui(|ui| {
             ui.set_max_width(270.);
             ui.strong(&title);
-            for event in events
-                .iter()
-                .filter(|event| matches!(event.kind, LocalCombatKind::Death))
-                .take(3)
-            {
-                ui.label(description(event, language, heroes));
+            for event in events.iter().take(3) {
+                combat_row(ui, event, heroes, Some(analytics), false)
+                    .on_hover_text(description(event, language, heroes));
                 timeline_analytics::death_details(ui, event, analytics);
             }
             ui.weak(language.text("Choose a moment"));
@@ -394,6 +503,31 @@ fn marker(
 mod tests {
     use super::*;
     use crate::model::TavernInterval;
+
+    #[test]
+    fn local_combat_icons_keep_killer_left_and_victim_right() {
+        let mut heroes: [Option<String>; 10] = Default::default();
+        heroes[7] = Some("axe".into());
+        let mut event = LocalCombatEvent {
+            clock: 10.,
+            kind: LocalCombatKind::Kill,
+            other_slot: Some(7),
+        };
+        assert_eq!(
+            combat_pair(&event, Some("npc_dota_hero_sniper"), &heroes),
+            [Some("sniper"), Some("axe")]
+        );
+        event.kind = LocalCombatKind::Death;
+        assert_eq!(
+            combat_pair(&event, Some("sniper"), &heroes),
+            [Some("axe"), Some("sniper")]
+        );
+        event.other_slot = None;
+        assert_eq!(
+            combat_pair(&event, Some("sniper"), &heroes),
+            [None, Some("sniper")]
+        );
+    }
 
     #[test]
     fn paints_only_observed_tavern_intervals_and_keeps_short_spans_visible() {

@@ -2025,16 +2025,8 @@ fn close_combat_markers_open_a_menu_and_seek_the_chosen_event() {
     );
     frame(&ctx, &mut app, size, vec![]);
     let menu = frame(&ctx, &mut app, size, vec![]);
-    let first = format!(
-        "{}  {}  Killed player in slot 7",
-        crate::phosphor::glyph("sword"),
-        clock_label(201.25)
-    );
-    let second = format!(
-        "{}  {}  Killed by player in slot 8",
-        crate::phosphor::glyph("skull"),
-        clock_label(202.25)
-    );
+    let first = clock_label(201.25);
+    let second = clock_label(202.25);
     assert!(visible(&menu, &first, size).rect.bottom() <= visible(&menu, &second, size).rect.top());
     click(
         &ctx,
@@ -2484,6 +2476,31 @@ fn desktop_match_dashboard_fits_without_scrolling() {
                 "{label} below composer at {size:?}"
             );
         }
+        let map = transform
+            * ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::new("activity-map-rect")))
+                .unwrap();
+        assert!(
+            (map.width() - map.height()).abs() < 1.,
+            "map aspect ratio changed"
+        );
+        assert!(
+            (actual.right() - map.right()).abs() < 4.,
+            "map does not fill the right column at {size:?}"
+        );
+        if size.x > 1300. && size.y > 900. {
+            assert!(
+                (area.right() - map.right()).abs() < 4.,
+                "map must reach the window edge at desktop size: {map:?} vs {area:?}"
+            );
+        }
+        assert!(
+            map.bottom()
+                < visible(&labels, "Observed alive time by location", size)
+                    .rect
+                    .top(),
+            "legend must be under the map"
+        );
         let ally_gpm = visible(&labels, "361", size).rect;
         let ally_xpm = visible(&labels, "546", size).rect;
         assert!(

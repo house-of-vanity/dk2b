@@ -20,6 +20,7 @@ pub(super) struct Analytics<'a> {
     pub(super) deaths: &'a [DeathMoment],
     pub(super) icons: &'a mut Icons,
     pub(super) chat: &'a ChatText,
+    pub(super) local_hero: Option<&'a str>,
 }
 
 pub(super) const ITEM_HEIGHT: f32 = 23.;
@@ -50,6 +51,37 @@ fn item_title(chat: &ChatText, kind: &str, name: &str) -> String {
         .map(str::to_owned)
         .unwrap_or_else(|| crate::entities::hero_title(name))
     })
+}
+
+/// Shared row for acquisition overflow and colliding item timeline events.
+/// Keep the item recognizable even when the asset is still loading.
+pub(super) fn item_menu_row(
+    ui: &mut Ui,
+    item: &ItemMoment,
+    icons: &mut Icons,
+    chat: &ChatText,
+) -> egui::Response {
+    let name = item.item.trim_start_matches("item_");
+    let title = item_title(chat, "items", name);
+    let time = clock_label(item.clock);
+    let label = format!("{time}  {title}");
+    let response = if let Some(texture) = icons.get(ui.ctx(), "items", name) {
+        let size = crate::icons::fitted_rect(
+            Rect::from_min_size(egui::Pos2::ZERO, vec2(34., 23.)),
+            texture.size_vec2(),
+        )
+        .size();
+        ui.add(egui::Button::image_and_text(
+            egui::Image::new(&texture).fit_to_exact_size(size),
+            label,
+        ))
+    } else {
+        ui.button(format!("{}  {label}", initials(name)))
+    };
+    response.on_hover_text(format!(
+        "{time}  {title}\n{}",
+        tr(ui, "First observed in inventory")
+    ))
 }
 
 fn initials(name: &str) -> String {
@@ -228,13 +260,7 @@ pub(super) fn items(
                     .max_height(230.)
                     .show(ui, |ui| {
                         for item in items {
-                            let name = item.item.trim_start_matches("item_");
-                            let label = format!(
-                                "{}  {}",
-                                clock_label(item.clock),
-                                item_title(analytics.chat, "items", name)
-                            );
-                            if ui.button(label).clicked() {
+                            if item_menu_row(ui, item, analytics.icons, analytics.chat).clicked() {
                                 seek = Some(item.clock.clamp(first, last));
                                 ui.close();
                             }
@@ -540,6 +566,7 @@ mod tests {
             deaths: &[],
             icons: &mut icons,
             chat: &chat,
+            local_hero: None,
         };
         let mut point = egui::Pos2::ZERO;
         let mut chosen = None;

@@ -2039,6 +2039,12 @@ fn timeline(
             deaths: &detail.death_analytics.deaths,
             icons: &mut app.icons,
             chat: &app.chat_text,
+            local_hero: detail
+                .latest
+                .pointer("/hero/name")
+                .and_then(serde_json::Value::as_str)
+                .or(Some(detail.summary.hero.as_str()))
+                .filter(|name| !name.is_empty()),
         }),
     );
     if let Some(time) = seek {

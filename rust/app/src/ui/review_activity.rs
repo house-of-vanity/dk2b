@@ -13,20 +13,6 @@ fn zone_label(zone: &str) -> &'static str {
     }
 }
 
-fn item_label(item: &str) -> String {
-    item.split('_')
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 pub(super) fn show(
     ui: &mut Ui,
     data: &ActivityAnalytics,
@@ -37,17 +23,10 @@ pub(super) fn show(
     catalog: &crate::chat_text::ChatText,
 ) -> Option<f64> {
     ui.label(egui::RichText::new(tr(ui, "Movement and item timings")).strong());
-    if ui.available_width() >= 500. {
-        let mut seek_to = None;
-        ui.columns(2, |cols| {
-            seek_to = map(&mut cols[0], data, cursor, seek, background);
-            seek_to = summaries(&mut cols[1], data, seek, icons, catalog).or(seek_to);
-        });
-        seek_to
-    } else {
-        let seek_to = map(ui, data, cursor, seek, background);
-        summaries(ui, data, seek, icons, catalog).or(seek_to)
-    }
+    // The map owns the complete right-hand dashboard column. Keep the
+    // terrain square and place its compact legend and item timings below it.
+    let seek_to = map(ui, data, cursor, seek, background);
+    summaries(ui, data, seek, icons, catalog).or(seek_to)
 }
 
 fn map(
@@ -69,12 +48,14 @@ fn map(
                 "World-coordinate schematic (+/- 10000, not game terrain)",
             ));
         }
-        let size = ui.available_width().clamp(100., 260.);
+        let size = ui.available_width().max(1.);
         let (rect, response) = ui.allocate_exact_size(
             vec2(size, size),
             if seek { Sense::click() } else { Sense::hover() },
         );
-        let plot = rect.shrink(10.);
+        let plot = rect.shrink(3.);
+        #[cfg(test)]
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("activity-map-rect"), rect));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 5., Color32::from_rgb(20, 28, 34));
         let bounds = background
@@ -348,13 +329,10 @@ fn summaries(
                         .max_height(240.)
                         .show(ui, |ui| {
                             for item in data.items.iter().skip(shown) {
-                                if ui
-                                    .button(format!(
-                                        "{}  {}",
-                                        clock_label(item.clock),
-                                        item_label(item.item.trim_start_matches("item_"))
-                                    ))
-                                    .clicked()
+                                if super::timeline_analytics::item_menu_row(
+                                    ui, item, icons, catalog,
+                                )
+                                .clicked()
                                     && seek
                                 {
                                     requested = Some(item.clock);

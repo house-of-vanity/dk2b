@@ -499,6 +499,9 @@ impl BuddyApp {
                     deaths: &s.live_death_analytics.deaths,
                     icons: &mut self.icons,
                     chat: &self.chat_text,
+                    local_hero: raw
+                        .pointer("/hero/name")
+                        .and_then(serde_json::Value::as_str),
                 }),
             );
             if let Some(clock) = seek.filter(|t| *t < last) {
