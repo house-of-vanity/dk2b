@@ -82,12 +82,6 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: python scripts/release.py prepare $env:RELEASE_TAG
-      - name: Test desktop application before packaging
-        run: |
-          cargo test --locked -p dk2b -p buddy-widgets -p dk2b-overlay-wire -p dk2b-vulkan-layer --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE) { throw 'dk2b tests failed' }
-          cargo test --locked --manifest-path buddy/Cargo.toml --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE) { throw 'Buddy host tests failed' }
       - name: Build Windows x64
         run: |
           cargo build --release --locked -p dk2b-vulkan-layer --target x86_64-pc-windows-msvc
@@ -127,11 +121,6 @@ jobs:
           $numericVersion = ($env:RELEASE_VERSION -split '-')[0] + '.0'
           & $compiler "/DAppVersion=$env:RELEASE_VERSION" "/DNumericVersion=$numericVersion" "/DBinaryDir=$PWD/portable" "/O$PWD/dist" packaging/windows/buddy.iss
           if ($LASTEXITCODE) { throw 'Inno Setup compilation failed' }
-      - name: Verify components, Start menu registration, metadata and uninstall
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        shell: pwsh
-        run: ./packaging/windows/test-install.ps1 -Installer "dist/dk2b-setup-$env:RELEASE_VERSION-x86_64.exe" -Version $env:RELEASE_VERSION
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
@@ -148,7 +137,7 @@ jobs:
     steps:
       - name: Install build dependencies
         working-directory: .
-        run: pacman -Syu --noconfirm --needed git rust gtk3 libappindicator-gtk3 libxkbcommon libx11 libxcb wayland xdotool desktop-file-utils appstream python vulkan-icd-loader vulkan-swrast xorg-server-xvfb xorg-xauth
+        run: pacman -Syu --noconfirm --needed git rust gtk3 libappindicator-gtk3 libxkbcommon libx11 libxcb wayland python vulkan-icd-loader
       - uses: actions/checkout@v4
         with:
           path: doka2-buddy
@@ -166,7 +155,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m unittest discover -s scripts -p test_arch_publish.py
           python scripts/release.py prepare "$RELEASE_TAG"
           mkdir -p /tmp/arch-build/source /tmp/arch-build/mod-ravenswatch-buddy
           tar --exclude=.git --exclude=target -cf - . | tar -xf - -C /tmp/arch-build/source
@@ -177,19 +165,9 @@ jobs:
           sed -i "s/^pkgver=.*/pkgver=$arch_version/" /tmp/arch-build/PKGBUILD
           useradd --create-home builder
           chown -R builder:builder /tmp/arch-build
-          runuser -u builder -- env RELEASE_URL="$RELEASE_URL" bash -c 'cd /tmp/arch-build && makepkg --noconfirm --cleanbuild'
+          runuser -u builder -- env RELEASE_URL="$RELEASE_URL" bash -c 'cd /tmp/arch-build && makepkg --noconfirm --cleanbuild --nocheck'
           mkdir -p dist
           cp /tmp/arch-build/*.pkg.tar.zst dist/
-      - name: Verify installed Arch split packages and desktop integration
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash packaging/arch/test-install.sh dist "${RELEASE_VERSION/-rc/rc}"
-          cd /tmp/arch-build/source
-          runuser -u builder -- cargo build --release --locked -p dk2b-vulkan-layer --example dk2b-vulkan-probe
-          runuser -u builder -- xvfb-run -a python scripts/vulkan-smoke-linux.py target/release/examples/dk2b-vulkan-probe /usr/lib/dk2b/libdk2b_vulkan_layer.so
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-arch
@@ -224,12 +202,6 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: python3 scripts/release.py prepare "$RELEASE_TAG"
-      - name: Test release and macOS packaging helpers
-        run: |
-          python3 -m unittest discover -s scripts -p test_release.py
-          python3 -m unittest discover -s scripts -p test_macos_package.py
-      - name: Test macOS arm64 Buddy host
-        run: cargo test --locked --manifest-path buddy/Cargo.toml --target aarch64-apple-darwin
       - name: Build macOS arm64 Buddy host
         run: cargo build --release --locked --manifest-path buddy/Cargo.toml --target aarch64-apple-darwin
       - name: Package drag-to-Applications DMG

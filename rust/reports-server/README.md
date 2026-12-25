@@ -111,15 +111,12 @@ Original metadata and raw packets are unchanged. Terrain is resolved only
 against a verified recorded build; the server fetches the pinned reference and
 checks its fingerprint at runtime, never bundles terrain in the image.
 
-CI tests the portable plugin, server, and WASM target independently of package
-publication. The container is built and its assets checked before login.
-The canonical GHCR image is `ghcr.io/house-of-vanity/dk2b-reports`; the original
-Docker Hub `ultradesu/doka2-buddy` is published when its two repository secrets
-are available. Main publishes `latest` and short SHA; release tags publish that
-exact tag and short SHA. On Kubernetes, pin an already published release tag
-(or digest) instead of relying on `imagePullPolicy: Always`, which only pulls
-on pod start. Verify GHCR package visibility/pull access before switching an
-existing cluster. Preserve PostgreSQL, the data volume and Iroh identity.
+CI only builds and publishes the Report Server container directly to Docker Hub
+as `ultradesu/doka2-buddy`. Set the repository secrets `DOCKERHUB_USERNAME` and
+`DOCKERHUB_TOKEN` with write access. Main publishes `latest` and short SHA;
+release tags publish that exact tag and short SHA. On Kubernetes, pin an already
+published release tag (or digest) instead of relying on `imagePullPolicy: Always`,
+which only pulls on pod start. Preserve PostgreSQL, the data volume and Iroh identity.
 
 Run `cargo test --locked -p dota-review -p dk2b-report-types -p dk2b-reports-web -p dk2b-reports`
 and `cargo check --locked -p dk2b-reports-web --target wasm32-unknown-unknown`

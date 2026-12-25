@@ -33,11 +33,10 @@ catalog signing key, or long-running Arch Repo wait job is needed for either.
 ## One-time setup
 
 Enable Actions on the GitHub mirror. GitHub supplies its own release token.
-The separate report-server workflow tests the WASM and native receiver, then
-publishes SHA and release tags to `ghcr.io/house-of-vanity/dk2b-reports`.
-Docker Hub publication remains enabled when `DOCKERHUB_USERNAME` and
-`DOCKERHUB_TOKEN` are configured. A missing Docker Hub secret no longer
-prevents building and validating the image. See rust/reports-server/README.md.
+The separate report-server workflow builds the native receiver and WASM once
+and publishes SHA and release tags directly to `docker.io/ultradesu/doka2-buddy`
+(`latest` on main). Configure `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`
+with Docker Hub push permission. See rust/reports-server/README.md.
 
 The HomeLab deployment generates the dedicated dk2b OIDC policies from
 k8s-ng/apps/openartifact/policies/github-release-publishers.json during
@@ -90,8 +89,8 @@ reinstalling does not overwrite a file held open by Dota. An already running gam
 keeps its loaded layer until exit; its next launch uses the manifest registered
 by the updated app. The installer does not terminate Dota. Older installers that
 replace the unversioned DLL require closing Dota before choosing Try again.
-CI verifies both an upgrade alongside a locked legacy DLL and a same-release
-reinstall with the versioned DLL locked.
+The local installer smoke test covers both an upgrade alongside a locked legacy DLL
+and a same-release reinstall with the versioned DLL locked.
 
 The Windows installer installs per user without elevation, registers dk2b in
 Start menu search and Installed apps, and provides a proper uninstaller.
@@ -156,14 +155,12 @@ publication fails after a partial upload, rerun only that job: already present
 identical packages are reused and the pacman index is verified again. No shared
 catalogue rebuild is triggered.
 
-Platform builds run regression tests before publishing. Windows
-also verifies a real per-user install, Start menu registration, executable metadata
-and uninstall on the disposable runner; Arch installs the base alone, each plugin separately and both together, checks
-exact dependency metadata and runtime registration, then validates its desktop launcher,
-AppStream metadata and Vulkan layer. macOS mounts the built
-DMG read-only and verifies the Applications link, arm64 executable, bundle
-metadata, code signature, bundled resources and both enabled plugins. The app is ad-hoc signed,
-not Developer ID signed or notarized; macOS security prompts may remain.
+CI builds, packages and publishes artifacts only, without test suites, browser
+smoke tests, install/uninstall checks or separate localization/UI contract jobs.
+Run tests locally before tagging. The Arch CI passes `--nocheck`; local makepkg
+still supports its `check()` function. The macOS packaging tool validates the
+DMG as part of packaging. The app is ad-hoc signed, not Developer ID signed or
+notarized; macOS security prompts may remain.
 
 Local checks cover release metadata, publisher fixtures and script syntax.
 End-to-end direct Arch and macOS publication requires the HomeLab policy sync

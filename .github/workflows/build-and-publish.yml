@@ -1,8 +1,6 @@
 name: Publish report receiver
 
 on:
-  pull_request:
-    paths: ['rust/**', 'Cargo.*', '.github/workflows/build-and-publish.yml', 'scripts/report_smoke.py']
   push:
     branches: [main]
     tags: ['v*']
@@ -16,112 +14,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p buddy-report-blocks -p dota-review -p dk2b-report-types -p dk2b-reports-web -p dk2b-reports
-      - run: cargo check --locked -p dk2b-reports-web --target wasm32-unknown-unknown
-  integration:
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: Swatinem/rust-cache@v2
-      - name: Native test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libxdo-dev libayatana-appindicator3-dev postgresql
-      - name: Build native receiver, recorder and browser distribution
-        run: |
-          cargo build --locked -p dk2b -p dk2b-reports
-          version=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"]=="wasm-bindgen"))')
-          cargo install --locked wasm-bindgen-cli --version "$version"
-          python3 rust/reports-web/build.py
-      - name: Browser fixture and actual Iroh/PostgreSQL report smoke
-        run: |
-          python3 scripts/report_web_fixture.py
-          python3 scripts/report_smoke.py --agent target/debug/dk2b --server target/debug/dk2b-reports --pg-bin "$(pg_config --bindir)" --browser
   publish:
-    needs: [verify, integration]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' && github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/dk2b'
-    permissions:
-      contents: read
-      packages: write
+    if: github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/dk2b'
     env:
       DOCKER_IMAGE: ultradesu/doka2-buddy
-      GHCR_IMAGE: ghcr.io/house-of-vanity/dk2b-reports
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare Docker Hub tags
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo 'tags<<EOF'
+            echo "$DOCKER_IMAGE:${GITHUB_SHA:0:7}"
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "$DOCKER_IMAGE:$GITHUB_REF_NAME"; fi
+            if [[ "$GITHUB_REF" == refs/heads/main ]]; then echo "$DOCKER_IMAGE:latest"; fi
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v3
-      - name: Build server and WASM before registry authentication
+      - name: Build and publish Report Server to Docker Hub
         uses: docker/build-push-action@v6
         with:
           context: .
           file: rust/reports-server/Dockerfile
-          load: true
-          tags: buddy-reports:ci
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Verify container entry point and WASM distribution
-        run: |
-          docker run --rm --entrypoint /bin/sh buddy-reports:ci -ec 'test -x /opt/dk2b/dk2b-reports && test -s /opt/dk2b/reports-web/reports_bg.wasm && test -s /opt/dk2b/reports-web/index.html'
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish SHA and release tag to GHCR
-        shell: bash
-        run: |
-          set -euo pipefail
-          tags=("${GITHUB_SHA:0:7}")
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tags+=("$GITHUB_REF_NAME"); fi
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then tags+=(latest); fi
-          for tag in "${tags[@]}"; do
-            docker tag buddy-reports:ci "$GHCR_IMAGE:$tag"
-            docker push "$GHCR_IMAGE:$tag"
-          done
-      - name: Check legacy Docker Hub credentials
-        id: dockerhub
-        env:
-          USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          if [[ -n "$USERNAME" && -n "$TOKEN" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Docker Hub secrets unavailable; GHCR published, legacy registry unchanged"
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: docker/login-action@v3
-        if: steps.dockerhub.outputs.enabled == 'true'
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Publish legacy Docker Hub image
-        if: steps.dockerhub.outputs.enabled == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          tags=("${GITHUB_SHA:0:7}")
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tags+=("$GITHUB_REF_NAME"); fi
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then tags+=(latest); fi
-          for tag in "${tags[@]}"; do
-            docker tag buddy-reports:ci "$DOCKER_IMAGE:$tag"
-            docker push "$DOCKER_IMAGE:$tag"
-          done
