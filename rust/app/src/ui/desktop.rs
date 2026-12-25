@@ -180,12 +180,7 @@ impl BuddyApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icon_action(ui, "gear", l.text("Settings"), true).clicked() {
-                    self.tab = Tab::Settings;
-                }
-                ui.menu_button("⋯", |ui| {
-                    self.overlay_profile_menu(ui);
-                    ui.separator();
+                ui.menu_button(glyph("dots-three"), |ui| {
                     if ui
                         .button(format!("{}  {}", glyph("sign-out"), l.text("Exit DK2B")))
                         .clicked()
@@ -193,7 +188,15 @@ impl BuddyApp {
                         self.quit(ui.ctx());
                     }
                 });
-                Self::opacity_control(ui, &mut self.prefs.opacity);
+                if icon_action(ui, "gear", l.text("Settings"), true).clicked() {
+                    self.tab = Tab::Settings;
+                }
+                ui.menu_button(
+                    format!("{} {}", glyph("desktop"), glyph("caret-down")),
+                    |ui| self.overlay_profile_menu(ui),
+                )
+                .response
+                .on_hover_text(l.text("Overlay profile"));
                 switch(ui, &mut self.overlay, l.text("Overlay")).on_hover_text(
                     crate::plugin::controls(ui.ctx())
                         .map_or_else(|| "Alt+D".to_owned(), |(n, _)| n[0].clone()),
@@ -281,18 +284,11 @@ impl BuddyApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                switcher(ui);
-                let menu = ui.add_sized(
+                let exit = ui.add_sized(
                     shell::HEADER_TOOL,
                     Button::new(RichText::new(glyph("dots-three")).size(20.)).frame(false),
                 );
-                menu.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, l.text("Overlay"))
-                });
-                let menu = menu.on_hover_text(l.text("Overlay"));
-                egui::Popup::menu(&menu).show(|ui| {
-                    self.overlay_profile_menu(ui);
-                    ui.separator();
+                egui::Popup::menu(&exit.on_hover_text(l.text("Exit DK2B"))).show(|ui| {
                     if ui
                         .button(format!("{}  {}", glyph("sign-out"), l.text("Exit DK2B")))
                         .clicked()
@@ -301,6 +297,17 @@ impl BuddyApp {
                         ui.close();
                     }
                 });
+                switcher(ui);
+                let profile = ui.add_sized(
+                    shell::HEADER_TOOL,
+                    Button::new(
+                        RichText::new(format!("{} {}", glyph("desktop"), glyph("caret-down")))
+                            .size(15.),
+                    )
+                    .frame(false),
+                );
+                let profile = profile.on_hover_text(l.text("Overlay profile"));
+                egui::Popup::menu(&profile).show(|ui| self.overlay_profile_menu(ui));
                 let toggle = ui.add_sized(
                     shell::HEADER_TOOL,
                     Button::new(
@@ -321,23 +328,6 @@ impl BuddyApp {
                 if toggle.on_hover_text(l.text("Overlay")).clicked() {
                     self.overlay = !self.overlay;
                 }
-                let drop = ui.add_sized(
-                    shell::HEADER_TOOL,
-                    Button::new(RichText::new(glyph("drop")).size(20.)).frame(false),
-                );
-                drop.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
-                        true,
-                        l.text("Transparency"),
-                    )
-                });
-                egui::Popup::from_toggle_button_response(
-                    &drop.on_hover_text(l.text("Transparency")),
-                )
-                .show(|ui| {
-                    Self::opacity_control(ui, &mut self.prefs.opacity);
-                });
             });
         });
     }
@@ -427,7 +417,7 @@ impl BuddyApp {
                 self.send(target.command());
             }
         }
-        self.overview_pane(ui, id, None, |app, ui| {
+        self.overview_pane(ui, id, None, true, |app, ui| {
             let now = raw
                 .pointer("/map/clock_time")
                 .and_then(serde_json::Value::as_f64);
@@ -476,12 +466,28 @@ impl BuddyApp {
                     }
                     let started = s.matches.iter().find(|m| m.id == id).map(|m| m.first_seen);
                     let background = super::review_map::background(ui, raw, started);
+                    let map_peers: Vec<_> = s
+                        .teammates
+                        .iter()
+                        .map(|m| dota_review::scoreboard::Peer {
+                            state: &m.frame.state,
+                            team: &m.frame.team,
+                            nickname: &m.nickname,
+                            clock: m.frame.clock,
+                            stale: m.stale,
+                        })
+                        .collect();
                     selected = super::review_activity::show(
                         ui,
                         &s.live_activity,
                         now,
                         true,
                         background.as_ref(),
+                        dota_review::review_activity::MapPlayers {
+                            vision: None,
+                            raw,
+                            peers: &map_peers,
+                        },
                         &mut app.icons,
                         &app.chat_text,
                     )
@@ -513,139 +519,186 @@ impl BuddyApp {
         });
     }
 
-    // Both views have a full-width fixed composer. Only the focused conversation
-    // takes over the detail pane. Only the conversation itself can scroll.
+    // The Dota plugin owns a floating AI conversation. It never replaces or resizes the match view.
     pub(super) fn overview_pane(
         &mut self,
         ui: &mut Ui,
         id: i64,
         review: Option<&MatchDetail>,
+        fit_overview: bool,
         overview: impl FnOnce(&mut Self, &mut Ui),
     ) {
         let pane = ui.available_rect_before_wrap();
-        if pane.height() <= 0. {
+        if pane.height() <= 0. || pane.width() <= 0. {
             return;
         }
         let key = egui::Id::new(("overview_chat_expanded", id, review.is_some()));
-        let expanded = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-        let row = (ui.spacing().interact_size.y + 8.)
-            .max(30.)
-            .min(pane.height());
-        let chat = if expanded {
-            pane
-        } else {
-            egui::Rect::from_min_max(egui::pos2(pane.left(), pane.bottom() - row), pane.max)
-        };
-        if !expanded {
-            let footer_h = 16.;
-            let bottom = chat.top() - ui.spacing().item_spacing.y;
-            let footer = egui::Rect::from_min_max(
-                egui::pos2(pane.left(), (bottom - footer_h).max(pane.top())),
-                egui::pos2(pane.right(), bottom.max(pane.top())),
-            );
-            let area = egui::Rect::from_min_max(pane.min, egui::pos2(pane.right(), footer.top()));
-            if footer.is_positive() {
-                let raw = review
-                    .map(|d| &d.latest)
-                    .or_else(|| self.snapshot.as_ref().and_then(|s| s.live.as_ref()));
-                if let Some(raw) = raw {
-                    let (label, tooltip) = super::review_map::technical_label(raw);
-                    ui.painter_at(footer).text(
-                        footer.right_center() - egui::vec2(4., 0.),
-                        egui::Align2::RIGHT_CENTER,
-                        label,
-                        egui::FontId::proportional(10.),
-                        ui.visuals().weak_text_color(),
-                    );
-                    ui.interact(
-                        footer,
-                        ui.id().with("map-technical-footer"),
-                        egui::Sense::hover(),
-                    )
-                    .on_hover_text(tooltip);
-                }
-            }
-            // Start with a minimum readable scene; expand its logical width
-            // to fill the window even when vertical scaling is required.
-            if area.is_positive() {
-                let base_scale = (area.width() / 920.)
-                    .min(area.height() / 610.)
-                    .min(1.)
-                    .max(f32::EPSILON);
-                let fit_id = ui.id().with(("overview_fit", id, review.is_some()));
-                let scale = ui
-                    .data(|d| d.get_temp::<(egui::Vec2, f32)>(fit_id))
-                    .filter(|(old_area, _)| (*old_area - area.size()).length() < 0.5)
-                    .map(|(_, scale)| scale)
-                    .unwrap_or(base_scale)
-                    .min(base_scale);
-                let logical = area.size() / scale;
-                let layer = egui::LayerId::new(ui.layer_id().order, fit_id);
-                ui.ctx().set_sublayer(ui.layer_id(), layer);
-                let transform = egui::emath::TSTransform::from_translation(area.min.to_vec2())
-                    * egui::emath::TSTransform::from_scaling(scale);
-                ui.ctx().set_transform_layer(layer, transform);
-                let mut content = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt(("overview_content", id, review.is_some()))
-                        .layer_id(layer)
-                        .max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, logical)),
-                );
-                content.set_clip_rect(transform.inverse() * area);
-                overview(self, &mut content);
-                let measured = content.min_rect().size();
-                let overflow = (measured.y / logical.y).max(measured.x / logical.x).max(1.);
-                let next_scale = if overflow > 1.002 {
-                    (scale / overflow).max(f32::EPSILON)
-                } else {
-                    scale
-                };
-                ui.data_mut(|d| d.insert_temp(fit_id, (area.size(), next_scale)));
-                if (next_scale - scale).abs() > 0.001 {
-                    ui.ctx().request_repaint();
-                    if !ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
-                        ui.ctx().request_discard("fit match overview");
-                    }
-                }
-                #[cfg(test)]
-                ui.data_mut(|d| {
-                    d.insert_temp(
-                        egui::Id::new("overview-fit-bounds"),
-                        (area, transform * content.min_rect(), transform),
-                    )
-                });
-            }
-        }
-        let mut body = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("overview_chat", id, review.is_some()))
-                .max_rect(chat)
-                .sense(egui::Sense::click()),
+        let mut expanded = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+        let icon = egui::Rect::from_min_size(
+            pane.right_bottom() - egui::vec2(37., 37.),
+            egui::vec2(32., 32.),
         );
-        body.shrink_clip_rect(chat);
-        let toggle = surface()
-            .inner_margin(2)
-            .show(&mut body, |ui| {
-                ui.set_min_size(ui.available_size());
-                self.chat_panel(ui, Some(id), Some(expanded), review)
-            })
-            .inner;
+        let width = (pane.width() * 0.56)
+            .clamp(220., 650.)
+            .min((pane.width() - 12.).max(40.));
+        let height = (pane.height() * 0.78)
+            .clamp(150., 510.)
+            .min((pane.height() - 12.).max(40.));
+        let chat = egui::Rect::from_min_max(icon.max - egui::vec2(width, height), icon.max);
         let composer = desktop_composer_id(Some(id), review.is_some());
-        let input = ui.ctx().read_response(composer);
-        let outside = ui.input(|i| i.pointer.any_pressed()) && !ui.rect_contains_pointer(chat);
+        let outside = ui.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !chat.contains(p) && !icon.contains(p))
+        });
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        let next = if escape || toggle || (outside && !egui::Popup::is_any_open(ui.ctx())) {
+        if expanded && (escape || (outside && !egui::Popup::is_any_open(ui.ctx()))) {
+            expanded = false;
             ui.memory_mut(|m| m.surrender_focus(composer));
-            false
-        } else if expanded {
-            true
-        } else {
-            input.is_some_and(|r| r.has_focus())
-        };
-        if next != expanded {
-            ui.data_mut(|d| d.insert_temp(key, next));
-            ui.ctx().request_repaint();
         }
+        // The dashboard gets the entire view, less its own tiny technical footer, regardless of chat state.
+        let footer_h = 14_f32.min(pane.height());
+        let footer =
+            egui::Rect::from_min_max(egui::pos2(pane.left(), pane.bottom() - footer_h), pane.max);
+        let area = egui::Rect::from_min_max(pane.min, egui::pos2(pane.right(), footer.top()));
+        if let Some(raw) = review
+            .map(|d| &d.latest)
+            .or_else(|| self.snapshot.as_ref().and_then(|s| s.live.as_ref()))
+        {
+            let (label, tooltip) = super::review_map::technical_label(raw);
+            ui.painter_at(footer).text(
+                footer.left_center() + egui::vec2(4., 0.),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(10.),
+                ui.visuals().weak_text_color(),
+            );
+            ui.interact(
+                footer,
+                ui.id().with("map-technical-footer"),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(tooltip);
+        }
+        if area.is_positive() && !fit_overview {
+            let mut content = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("offline-analysis-content", id))
+                    .max_rect(area)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            content.shrink_clip_rect(area);
+            content.set_width(area.width());
+            content.set_max_height(area.height());
+            overview(self, &mut content);
+        } else if area.is_positive() {
+            let fit_id = ui.id().with(("overview_fit", id, review.is_some()));
+            let fit = dota_review::dashboard::fit(
+                ui,
+                area,
+                fit_id,
+                ("overview_content", id, review.is_some()),
+                |content| overview(self, content),
+            );
+            #[cfg(test)]
+            ui.data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("overview-fit-bounds"),
+                    (area, fit.measured, fit.transform),
+                )
+            });
+            #[cfg(not(test))]
+            let _ = fit;
+        }
+        let anim = ui
+            .ctx()
+            .animate_bool_with_time(key.with("animation"), expanded, 0.12);
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("floating-chat-bounds"),
+                (icon, chat, expanded, anim),
+            )
+        });
+        if anim > 0.001 {
+            let visible =
+                egui::Rect::from_min_max(icon.min + (chat.min - icon.min) * anim, chat.max);
+            let ctx = ui.ctx().clone();
+            let mut collapse = false;
+            egui::Area::new(key.with("floating-panel"))
+                .fixed_pos(visible.min)
+                .order(egui::Order::Foreground)
+                .movable(false)
+                .show(&ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(visible.size(), egui::Sense::click());
+                    let p = ui.painter_at(r);
+                    p.rect_filled(r, 7., dota_review::theme::CANVAS);
+                    p.rect_stroke(
+                        r,
+                        7.,
+                        egui::Stroke::new(1.0_f32, dota_review::theme::EDGE),
+                        egui::StrokeKind::Inside,
+                    );
+                    let rect = chat.shrink(7.);
+                    let mut body = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(("overview_chat", id, review.is_some()))
+                            .max_rect(rect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    body.set_clip_rect(visible.shrink(1.));
+                    body.set_width(rect.width());
+                    body.set_max_height(rect.height());
+                    // Keep a stable conversation/composer ID during the reveal, not a new conversation.
+                    collapse = self.chat_panel(&mut body, Some(id), Some(true), review);
+                });
+            if collapse {
+                expanded = false;
+                ui.memory_mut(|m| m.surrender_focus(composer));
+            }
+        } else {
+            let ctx = ui.ctx().clone();
+            let clicked = egui::Area::new(key.with("floating-button"))
+                .fixed_pos(icon.min)
+                .order(egui::Order::Foreground)
+                .movable(false)
+                .show(&ctx, |ui| {
+                    let (r, response) = ui.allocate_exact_size(icon.size(), egui::Sense::click());
+                    let p = ui.painter_at(r);
+                    p.circle_filled(
+                        r.center(),
+                        r.width() * 0.49,
+                        if response.hovered() {
+                            dota_review::theme::SURFACE
+                        } else {
+                            dota_review::theme::INK
+                        },
+                    );
+                    p.circle_stroke(
+                        r.center(),
+                        r.width() * 0.46,
+                        egui::Stroke::new(1.0_f32, dota_review::theme::GOLD),
+                    );
+                    p.text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        glyph("chat-circle"),
+                        egui::FontId::proportional(18.),
+                        dota_review::theme::GOLD,
+                    );
+                    response
+                        .on_hover_text(tr(ui, "Open match assistant"))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                expanded = true;
+                ui.memory_mut(|m| m.request_focus(composer));
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(key, expanded));
         ui.advance_cursor_after_rect(pane);
     }
 }

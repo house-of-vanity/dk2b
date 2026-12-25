@@ -13,18 +13,195 @@ fn zone_label(zone: &str) -> &'static str {
     }
 }
 
+/// Positions at the displayed frame, not predictions. A stale teammate stays
+/// at their last observed coordinate and is visibly dimmed.
+pub struct MapPlayers<'a> {
+    pub raw: &'a serde_json::Value,
+    pub peers: &'a [crate::scoreboard::Peer<'a>],
+    pub vision: Option<&'a crate::vision_actions::VisionActions>,
+}
+#[derive(Clone, Debug)]
+struct PlayerMarker {
+    hero: String,
+    nickname: String,
+    x: f64,
+    y: f64,
+    clock: f64,
+    stale: bool,
+    local: bool,
+    enemy: bool,
+    replay: bool,
+    slot: Option<usize>,
+}
+fn player_markers(
+    players: &MapPlayers<'_>,
+    data: &ActivityAnalytics,
+    cursor: Option<f64>,
+) -> Vec<PlayerMarker> {
+    fn marker(
+        raw: &serde_json::Value,
+        nickname: &str,
+        clock: f64,
+        stale: bool,
+        local: bool,
+    ) -> Option<PlayerMarker> {
+        if raw["hero"]["alive"].as_bool() == Some(false) {
+            return None;
+        }
+        let hero = raw["hero"]["name"]
+            .as_str()?
+            .trim_start_matches("npc_dota_hero_");
+        if !crate::valid_id(hero) {
+            return None;
+        }
+        let (x, y) =
+            crate::lanes::world_position(raw).filter(|(x, y)| x.is_finite() && y.is_finite())?;
+        Some(PlayerMarker {
+            hero: hero.into(),
+            nickname: nickname.into(),
+            x,
+            y,
+            clock,
+            stale,
+            local,
+            enemy: false,
+            replay: false,
+            slot: None,
+        })
+    }
+    let mut markers = Vec::new();
+    let observed = players.raw["map"]["clock_time"].as_f64().or(cursor);
+    if let Some(clock) =
+        observed.filter(|n| n.is_finite() && cursor.is_none_or(|t| *n <= t + 0.001))
+    {
+        if let Some(m) = marker(players.raw, "", clock, false, true) {
+            markers.push(m);
+        } else if players.raw["hero"]["alive"].as_bool() != Some(false) {
+            if let Some(p) = data
+                .route
+                .iter()
+                .rev()
+                .find(|p| p.clock <= clock)
+                .filter(|p| p.alive && !p.death)
+                && let Some(hero) = players.raw["hero"]["name"]
+                    .as_str()
+                    .map(|s| s.trim_start_matches("npc_dota_hero_"))
+                    .filter(|s| crate::valid_id(s))
+            {
+                markers.push(PlayerMarker {
+                    hero: hero.into(),
+                    nickname: String::new(),
+                    x: p.x,
+                    y: p.y,
+                    clock: p.clock,
+                    stale: clock - p.clock > 25.,
+                    local: true,
+                    enemy: false,
+                    replay: false,
+                    slot: None,
+                });
+            }
+        }
+    }
+    // Only the archived spectator replay exposes both teams. Never render
+    // opponent coordinates from live GSI or infer them from unseen players.
+    if players.raw["dk2b_offline_replay"].as_bool() == Some(true) {
+        if let Some(clock) = observed {
+            let local = players.raw["hero"]["name"].as_str();
+            let team = players.raw["player"]["team_name"].as_str();
+            for (offset, key, side) in [(0, "team2", "radiant"), (5, "team3", "dire")] {
+                if let Some(heroes) = players.raw["hero"][key].as_object() {
+                    for (player, hero) in heroes {
+                        if hero["name"].as_str() == local {
+                            continue;
+                        }
+                        if let Some(mut m) =
+                            marker(&serde_json::json!({"hero":hero}), "", clock, false, false)
+                        {
+                            m.enemy = team.is_some_and(|t| t != side);
+                            m.replay = true;
+                            m.slot = player
+                                .strip_prefix("player")
+                                .and_then(|n| n.parse::<usize>().ok())
+                                .filter(|n| *n < 5)
+                                .map(|n| offset + n);
+                            markers.push(m);
+                        }
+                    }
+                }
+            }
+        }
+        return markers;
+    }
+    for peer in players.peers {
+        if !peer.clock.is_finite() || cursor.is_some_and(|t| peer.clock > t + 0.001) {
+            continue;
+        }
+        if let Some(m) = marker(
+            peer.state,
+            peer.nickname,
+            peer.clock,
+            peer.stale || cursor.is_some_and(|t| t - peer.clock > 25.),
+            false,
+        ) {
+            markers.push(m);
+        }
+    }
+    markers
+}
+
+/// Minimal deterministic repulsion for overlapping visual markers. The actual world
+/// coordinates stay unchanged; short leaders show displaced portraits.
+fn separated_centers(mut centers: Vec<Pos2>, bounds: egui::Rect) -> Vec<Pos2> {
+    let b = bounds.shrink(10.);
+    for _ in 0..7 {
+        for i in 0..centers.len() {
+            for j in i + 1..centers.len() {
+                let delta = centers[j] - centers[i];
+                let len = delta.length();
+                if len < 18. {
+                    let dir = if len > 0.01 {
+                        delta / len
+                    } else {
+                        let a = (i + j) as f32 * 2.399963;
+                        vec2(a.cos(), a.sin())
+                    };
+                    let shift = dir * (18. - len) * 0.51;
+                    centers[i] = (centers[i] - shift).clamp(b.min, b.max);
+                    centers[j] = (centers[j] + shift).clamp(b.min, b.max);
+                }
+            }
+        }
+    }
+    centers
+}
 pub fn show(
     ui: &mut Ui,
     data: &ActivityAnalytics,
     cursor: Option<f64>,
     seek: bool,
     background: Option<&MapBackground>,
+    players: MapPlayers<'_>,
     icons: &mut dyn crate::icons::Icons,
     catalog: &dyn crate::icons::Catalog,
 ) -> Option<f64> {
     // The map owns the complete right-hand dashboard column. Keep the
     // terrain square and place its compact legend and item timings below it.
-    let seek_to = map(ui, data, cursor, seek, background);
+    let markers = player_markers(&players, data, cursor);
+    let seek_to = map(
+        ui,
+        data,
+        cursor,
+        seek,
+        background,
+        &markers,
+        Some(icons),
+        &players.raw["dk2b_replay_trails"],
+        players.vision,
+    );
+    if background.is_some_and(|b| b.approximate) && !data.route.is_empty() {
+        ui.small(tr(ui, "Approximate map (7.42 reference)"));
+    }
     summaries(ui, data, cursor, seek, icons, catalog).or(seek_to)
 }
 
@@ -34,10 +211,14 @@ fn map(
     cursor: Option<f64>,
     seek: bool,
     background: Option<&MapBackground>,
+    markers: &[PlayerMarker],
+    mut icons: Option<&mut dyn crate::icons::Icons>,
+    trails: &serde_json::Value,
+    vision: Option<&crate::vision_actions::VisionActions>,
 ) -> Option<f64> {
     let mut requested = None;
-    if data.route.is_empty() {
-        ui.weak(tr(ui, "No observed hero positions"));
+    if data.route.is_empty() && markers.is_empty() {
+        ui.weak(tr(ui, "No hero positions"));
     } else {
         let size = ui.available_width().max(1.);
         let (rect, response) = ui.allocate_exact_size(
@@ -45,7 +226,7 @@ fn map(
             if seek { Sense::click() } else { Sense::hover() },
         );
         let plot = rect.shrink(3.);
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, debug_assertions, feature = "test-probes"))]
         ui.data_mut(|d| d.insert_temp(egui::Id::new("activity-map-rect"), rect));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 5., Color32::from_rgb(20, 28, 34));
@@ -92,30 +273,340 @@ fn map(
         if let Some(texture) = heat_texture(ui, data, cursor, bounds) {
             painter.image(texture.id(), plot, uv, Color32::WHITE);
         }
+        let mut ward_toggle_hover = false;
+        let mut visible_wards = Vec::new();
+        let names_id = ui.id().with("map-hero-names");
+        let mut names = ui.data(|d| d.get_temp::<bool>(names_id)).unwrap_or(false);
+        let has_wards = vision.is_some_and(|v| !v.wards.is_empty());
+        let name_button = egui::Rect::from_min_size(
+            plot.right_bottom() - vec2(if has_wards { 60. } else { 30. }, 30.),
+            vec2(26., 26.),
+        );
+        let name_toggle = ui.interact(name_button, names_id.with("button"), Sense::click());
+        let names_hover = name_toggle.hovered();
+        if name_toggle.clicked() {
+            names = !names;
+            ui.data_mut(|d| d.insert_temp(names_id, names));
+        }
+        name_toggle.on_hover_text("Show hero names beside their map portraits");
+        if let Some(vision) = vision.filter(|v| !v.wards.is_empty()) {
+            let id = ui.id().with("ward_overlay");
+            let mut enabled = ui.data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+            let button =
+                egui::Rect::from_min_size(plot.right_bottom() - vec2(30., 30.), vec2(26., 26.));
+            let toggle = ui.interact(button, id.with("button"), Sense::click());
+            ward_toggle_hover = toggle.hovered();
+            if toggle.clicked() {
+                enabled = !enabled;
+                ui.data_mut(|d| d.insert_temp(id, enabled));
+            }
+            if enabled {
+                let clock = cursor.unwrap_or(vision.duration);
+                for ward in vision.wards.iter().filter(|w| w.active_at(clock)) {
+                    if ward.x < bounds.min_x
+                        || ward.x > bounds.max_x
+                        || ward.y < bounds.min_y
+                        || ward.y > bounds.max_y
+                    {
+                        continue;
+                    }
+                    let at = project(ward.x, ward.y);
+                    visible_wards.push((ward, at));
+                    let radius = if ward.sentry { 1000. } else { 1600. };
+                    let radius = (radius / (bounds.max_x - bounds.min_x)) as f32 * plot.width();
+                    let c = if ward.team == 2 {
+                        Color32::from_rgb(105, 220, 155)
+                    } else {
+                        Color32::from_rgb(239, 114, 121)
+                    };
+                    painter.circle_filled(at, radius, c.gamma_multiply(0.10));
+                    painter.circle_stroke(at, radius, Stroke::new(0.9_f32, c.gamma_multiply(0.75)));
+                    painter.circle_filled(at, 4., Color32::from_gray(22));
+                    painter.circle_stroke(at, 4., Stroke::new(1.3_f32, c));
+                    painter.text(
+                        at,
+                        egui::Align2::CENTER_CENTER,
+                        crate::phosphor::glyph(if ward.sentry { "eye-slash" } else { "eye" }),
+                        egui::FontId::proportional(9.),
+                        c,
+                    );
+                }
+            }
+            painter.rect_filled(
+                button,
+                4.,
+                Color32::from_black_alpha(if enabled { 185 } else { 130 }),
+            );
+            painter.rect_stroke(
+                button,
+                4.,
+                Stroke::new(
+                    1_f32,
+                    if enabled {
+                        Color32::from_rgb(116, 229, 190)
+                    } else {
+                        Color32::from_gray(120)
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                button.center(),
+                egui::Align2::CENTER_CENTER,
+                crate::phosphor::glyph("eye"),
+                egui::FontId::proportional(16.),
+                if enabled {
+                    Color32::from_rgb(116, 229, 190)
+                } else {
+                    Color32::from_gray(180)
+                },
+            );
+            toggle.on_hover_text("Toggle recorded wards and nominal vision / true sight range (terrain and time-of-day effects are not modeled)");
+        }
+        let mouse = response
+            .hover_pos()
+            .filter(|_| !ward_toggle_hover && !names_hover);
+        let origins: Vec<_> = markers.iter().map(|m| project(m.x, m.y)).collect();
+        let centers = separated_centers(origins.clone(), plot);
+        let mut marker_hit_index = mouse.and_then(|m| {
+            centers
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.distance(m) <= 9.)
+                .min_by(|(_, a), (_, b)| a.distance_sq(m).total_cmp(&b.distance_sq(m)))
+                .map(|(i, _)| i)
+        });
+        let mut ward_hit = mouse.and_then(|m| {
+            visible_wards
+                .iter()
+                .filter(|(_, p)| p.distance(m) <= 7.)
+                .min_by(|(_, a), (_, b)| a.distance_sq(m).total_cmp(&b.distance_sq(m)))
+        });
+        if let (Some(m), Some(i), Some((_, w))) = (mouse, marker_hit_index, ward_hit) {
+            if centers[i].distance_sq(m) <= w.distance_sq(m) {
+                ward_hit = None;
+            } else {
+                marker_hit_index = None;
+            }
+        }
+        let marker_hit = marker_hit_index.and_then(|i| markers.get(i));
+        for (origin, at) in origins.iter().zip(&centers) {
+            if origin.distance(*at) > 2. {
+                painter.line_segment(
+                    [*origin, *at],
+                    Stroke::new(0.8_f32, Color32::from_white_alpha(120)),
+                );
+            }
+        }
+        let focusing = marker_hit.is_some_and(|m| m.local || m.slot.is_some());
+        let selected_slot = marker_hit.and_then(|m| m.slot);
         // A fading three-minute movement trail above the heat, below pins.
         // Never join across deaths, missing observations, or large position jumps.
-        draw_recent_trail(&painter, data, cursor, project);
+        if let Some(paths) = trails.as_array() {
+            let highlighted = |path: &&serde_json::Value| {
+                selected_slot.is_some_and(|slot| path["slot"].as_u64() == Some(slot as u64))
+            };
+            // Highlighted path is painted last so it cannot disappear under
+            // intersections with the other nine trails.
+            for path in paths
+                .iter()
+                .filter(|p| !highlighted(p))
+                .chain(paths.iter().filter(highlighted))
+            {
+                let selected =
+                    selected_slot.is_some_and(|slot| path["slot"].as_u64() == Some(slot as u64));
+                let emphasis = trail_emphasis(focusing, selected);
+                let color = if path["enemy"].as_bool() == Some(true) {
+                    [240, 98, 106]
+                } else {
+                    [90, 218, 145]
+                };
+                if let Some(points) = path["points"].as_array() {
+                    let end = cursor
+                        .or_else(|| points.last()?.get(0)?.as_f64())
+                        .unwrap_or(0.);
+                    for pair in points.windows(2) {
+                        let point = |v: &serde_json::Value| {
+                            Some([
+                                v.get(0)?.as_f64()?,
+                                v.get(1)?.as_f64()?,
+                                v.get(2)?.as_f64()?,
+                                v.get(3)?.as_f64()?,
+                            ])
+                        };
+                        if let Some((a, b)) = point(&pair[0]).zip(point(&pair[1])) {
+                            let dt = b[0] - a[0];
+                            let distance = (b[1] - a[1]).hypot(b[2] - a[2]);
+                            if a[3] != 1.
+                                || b[3] != 1.
+                                || dt <= 0.
+                                || dt > 5.
+                                || distance > dt * 700. + 100.
+                                || distance < 4.
+                            {
+                                continue;
+                            }
+                            let fade = (1. - (end - b[0]) / 180.).clamp(0., 1.) as f32;
+                            let alpha = ((35. + fade * 145.) * emphasis).min(255.) as u8;
+                            painter.line_segment(
+                                [project(a[1], a[2]), project(b[1], b[2])],
+                                Stroke::new(
+                                    (1.0_f32 + fade * 0.8) * emphasis.sqrt(),
+                                    Color32::from_rgba_unmultiplied(
+                                        color[0], color[1], color[2], alpha,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        draw_recent_trail(
+            &painter,
+            data,
+            cursor,
+            project,
+            trail_emphasis(focusing, marker_hit.is_some_and(|m| m.local)),
+        );
         // Skull pins stay above the heat and use the same compact circular
         // silhouette as the current-position marker. A nearby death wins
         // the hit test even when many ordinary route samples overlap it.
-        let mouse = response.hover_pos();
-        let hovered_death = mouse.and_then(|mouse| {
-            data.route
+        let hovered_death = mouse
+            .filter(|_| marker_hit.is_none() && ward_hit.is_none())
+            .and_then(|mouse| {
+                data.route
+                    .iter()
+                    .filter(|p| p.death && active(p.clock))
+                    .filter(|p| project(p.x, p.y).distance(mouse) < 12.)
+                    .min_by(|a, b| {
+                        project(a.x, a.y)
+                            .distance_sq(mouse)
+                            .total_cmp(&project(b.x, b.y).distance_sq(mouse))
+                    })
+            });
+        // Recent abrupt moves have their own tiny item/ability markers, independent of route sampling.
+        let mobility_hit = mouse.and_then(|m| {
+            data.mobility
                 .iter()
-                .filter(|p| p.death && active(p.clock))
-                .filter(|p| project(p.x, p.y).distance(mouse) < 12.)
-                .min_by(|a, b| {
-                    project(a.x, a.y)
-                        .distance_sq(mouse)
-                        .total_cmp(&project(b.x, b.y).distance_sq(mouse))
+                .rev()
+                .filter(|event| {
+                    active(event.clock) && cursor.is_none_or(|t| t - event.clock <= TRAIL_SECONDS)
                 })
+                .find(|event| project(event.from[0], event.from[1]).distance(m) < 11.)
         });
-        if let Some(point) = data
-            .route
-            .iter()
-            .rev()
-            .find(|p| active(p.clock))
-            .filter(|p| !p.death)
+        for event in data.mobility.iter().filter(|event| {
+            active(event.clock) && cursor.is_none_or(|t| t - event.clock <= TRAIL_SECONDS)
+        }) {
+            let at = project(event.from[0], event.from[1]);
+            let rect = egui::Rect::from_center_size(at, vec2(13., 13.));
+            painter.rect_filled(rect.expand(1.), 3., Color32::from_black_alpha(230));
+            if let Some(texture) = icons.as_deref_mut().and_then(|icons| {
+                icons.get(
+                    ui.ctx(),
+                    if event.ability { "abilities" } else { "items" },
+                    &event.item,
+                )
+            }) {
+                crate::icons::paint_fitted(
+                    &painter,
+                    rect,
+                    &texture,
+                    if event.evidence {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_gray(180)
+                    },
+                );
+            } else {
+                painter.text(
+                    at,
+                    egui::Align2::CENTER_CENTER,
+                    crate::phosphor::glyph("lightning"),
+                    egui::FontId::proportional(11.),
+                    Color32::LIGHT_YELLOW,
+                );
+            }
+            painter.rect_stroke(
+                rect,
+                2.,
+                Stroke::new(
+                    1.0_f32,
+                    if event.evidence {
+                        Color32::from_rgb(233, 190, 129)
+                    } else {
+                        Color32::GRAY
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let mut draw_marker = |i: usize, selected: bool| {
+            let marker = &markers[i];
+            let at = centers[i];
+            let radius = if selected {
+                14.
+            } else if marker.local {
+                8.5
+            } else {
+                7.5
+            };
+            let color = if marker.stale {
+                Color32::GRAY
+            } else if marker.local {
+                Color32::from_rgb(143, 224, 188)
+            } else if marker.enemy {
+                Color32::from_rgb(237, 107, 105)
+            } else if marker.replay {
+                Color32::from_rgb(110, 220, 150)
+            } else {
+                Color32::from_rgb(116, 188, 255)
+            };
+            painter.circle_filled(at, radius + 2., Color32::from_black_alpha(235));
+            painter.circle_filled(at, radius, Color32::from_rgb(40, 34, 32));
+            if let Some(texture) = icons
+                .as_deref_mut()
+                .and_then(|icons| icons.get(ui.ctx(), "heroes", &marker.hero))
+            {
+                circular_portrait(
+                    &painter,
+                    at,
+                    radius - 1.,
+                    &texture,
+                    if marker.stale {
+                        Color32::from_gray(145)
+                    } else {
+                        Color32::WHITE
+                    },
+                );
+            } else {
+                painter.text(
+                    at,
+                    egui::Align2::CENTER_CENTER,
+                    marker
+                        .hero
+                        .chars()
+                        .take(2)
+                        .collect::<String>()
+                        .to_uppercase(),
+                    egui::FontId::proportional(8.),
+                    color,
+                );
+            }
+            painter.circle_stroke(at, radius, Stroke::new(1.5_f32, color));
+        };
+        for i in 0..markers.len() {
+            if Some(i) != marker_hit_index {
+                draw_marker(i, false);
+            }
+        }
+        if markers.is_empty()
+            && let Some(point) = data
+                .route
+                .iter()
+                .rev()
+                .find(|p| active(p.clock))
+                .filter(|p| !p.death && p.alive)
         {
             let at = project(point.x, point.y);
             painter.circle_filled(at, 5.2, Color32::from_black_alpha(230));
@@ -148,7 +639,139 @@ fn map(
                 Color32::from_rgb(255, 244, 225),
             );
         }
-        if let Some(mouse) = mouse
+        if let Some(i) = marker_hit_index {
+            draw_marker(i, true);
+        }
+        // Place compact labels around the visible centers without overlapping each other.
+        let mut occupied: Vec<egui::Rect> = centers
+            .iter()
+            .map(|p| egui::Rect::from_center_size(*p, vec2(19., 19.)))
+            .collect();
+        let order = marker_hit_index
+            .into_iter()
+            .chain((0..markers.len()).filter(|i| Some(*i) != marker_hit_index && names));
+        for i in order {
+            let at = centers[i];
+            let selected = Some(i) == marker_hit_index;
+            let font = egui::FontId::proportional(if selected { 10. } else { 8.5 });
+            let label = crate::hero_title(&markers[i].hero);
+            let galley = painter.layout_no_wrap(label, font, Color32::WHITE);
+            let size = galley.size() + vec2(4., 2.);
+            let r = if selected { 17. } else { 11. };
+            let candidates = [
+                at + vec2(-size.x / 2., -r - size.y),
+                at + vec2(-size.x / 2., r),
+                at + vec2(r, -size.y / 2.),
+                at + vec2(-r - size.x, -size.y / 2.),
+                at + vec2(r, -r - size.y),
+                at + vec2(-r - size.x, -r - size.y),
+            ];
+            let chosen = candidates
+                .into_iter()
+                .map(|p| egui::Rect::from_min_size(p, size))
+                .find(|r| plot.contains_rect(*r) && !occupied.iter().any(|o| o.intersects(*r)));
+            if let Some(r) = chosen {
+                painter.rect_filled(r, 2., Color32::from_black_alpha(170));
+                painter.galley(r.min + vec2(2., 1.), galley, Color32::WHITE);
+                occupied.push(r);
+            }
+        }
+        painter.rect_filled(
+            name_button,
+            4.,
+            Color32::from_black_alpha(if names { 185 } else { 105 }),
+        );
+        painter.rect_stroke(
+            name_button,
+            4.,
+            Stroke::new(
+                0.8_f32,
+                if names {
+                    Color32::from_rgb(116, 229, 190)
+                } else {
+                    Color32::from_gray(115)
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            name_button.center(),
+            egui::Align2::CENTER_CENTER,
+            "Aa",
+            egui::FontId::proportional(12.),
+            if names {
+                Color32::from_rgb(116, 229, 190)
+            } else {
+                Color32::from_gray(190)
+            },
+        );
+        if hovered_death.is_none()
+            && let Some(marker) = marker_hit
+        {
+            let name = crate::hero_title(&marker.hero);
+            response.clone().on_hover_text(format!(
+                "{} {}\n{} · ({:.0}, {:.0}){}",
+                marker.nickname,
+                name,
+                clock_label(marker.clock),
+                marker.x,
+                marker.y,
+                if marker.stale {
+                    " · last position"
+                } else {
+                    ""
+                }
+            ));
+        } else if let Some((w, _)) = ward_hit {
+            let clock = cursor.unwrap_or_else(|| vision.map(|v| v.duration).unwrap_or(w.placed));
+            let owner = w
+                .owner
+                .and_then(|id| vision.and_then(|v| v.players.get(&id)))
+                .and_then(|p| p.hero.as_deref())
+                .map(crate::hero_title)
+                .unwrap_or_else(|| "Unknown owner".into());
+            let mut hint = format!(
+                "{} · {}\nPlaced {} · age {}",
+                if w.sentry {
+                    "Sentry Ward"
+                } else {
+                    "Observer Ward"
+                },
+                owner,
+                clock_label(w.placed),
+                clock_label((clock - w.placed).max(0.))
+            );
+            if let Some(end) = w.removed {
+                hint.push_str(&format!(
+                    "\nRemoved {} · remaining {}",
+                    clock_label(end),
+                    clock_label((end - clock).max(0.))
+                ));
+            } else {
+                hint.push_str("\nActive at end of recording");
+            }
+            if let Some(k) = &w.killer {
+                hint.push_str(&format!("\nDestroyed by {}", crate::hero_title(k)));
+            }
+            response.clone().on_hover_text(hint);
+        } else if hovered_death.is_none()
+            && let Some(event) = mobility_hit
+        {
+            if seek && response.clicked() {
+                requested = Some(event.clock);
+            }
+            response.clone().on_hover_text(format!(
+                "{} · {}\n{:.0} units · {}",
+                clock_label(event.clock),
+                crate::hero_title(&event.item),
+                event.distance(),
+                if event.evidence {
+                    tr(ui, "Cooldown or charge evidence")
+                } else {
+                    tr(ui, "Likely movement item")
+                }
+            ));
+        } else if let Some(mouse) = mouse
             && let Some(point) = hovered_death.or_else(|| {
                 data.route
                     .iter()
@@ -162,9 +785,9 @@ fn map(
             && project(point.x, point.y).distance(mouse) < 12.
         {
             let death = if point.death {
-                tr(ui, "Observed death position")
+                tr(ui, "Death position")
             } else {
-                tr(ui, "Observed hero position")
+                tr(ui, "Hero position")
             };
             if seek && response.clicked() {
                 requested = Some(point.clock);
@@ -176,7 +799,7 @@ fn map(
                 point.x,
                 point.y
             );
-            if background.is_some() {
+            if background.is_some_and(|b| !b.approximate) {
                 let lane =
                     crate::lanes::calibrated_lane((point.x, point.y)).unwrap_or("unclassified");
                 hint.push_str("\n");
@@ -205,16 +828,45 @@ fn map(
                 ui.painter().rect_filled(r, 2., color);
             }
             ui.small(tr(ui, "Heat intensity (relative dwell)"))
-                .on_hover_text(tr(
-                    ui,
-                    "Heat: observed position time through selected snapshot (15 s buckets)",
-                ));
+                .on_hover_text(tr(ui, "Heat: time spent by location (15 s intervals)"));
         });
     }
     if data.presence_truncated {
         ui.weak(tr(ui, "Earlier heat samples omitted (sample limit)"));
     }
     requested
+}
+
+fn circular_portrait(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    texture: &egui::TextureHandle,
+    tint: Color32,
+) {
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let size = texture.size_vec2();
+    let aspect = size.x / size.y.max(1.);
+    let uv_x = 0.5 / aspect.max(1.);
+    let uv_y = 0.5 * aspect.min(1.);
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: pos2(0.5, 0.5),
+        color: tint,
+    });
+    for i in 0..=32 {
+        let angle = i as f32 * std::f32::consts::TAU / 32.;
+        let (sin, cos) = angle.sin_cos();
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center + vec2(cos, sin) * radius,
+            uv: pos2(0.5 + cos * uv_x, 0.5 + sin * uv_y),
+            color: tint,
+        });
+        if i > 0 {
+            mesh.add_triangle(0, i, i + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 const TRAIL_SECONDS: f64 = 180.;
@@ -253,11 +905,28 @@ fn recent_paths(data: &ActivityAnalytics, cursor: Option<f64>) -> (f64, Vec<Vec<
     }
     (end, paths)
 }
+fn trail_emphasis(focusing: bool, selected: bool) -> f32 {
+    if !focusing {
+        1.
+    } else if selected {
+        2.1
+    } else {
+        0.25
+    }
+}
+#[cfg(test)]
+#[test]
+fn hover_emphasis_distinguishes_selected_route() {
+    assert_eq!(trail_emphasis(false, false), 1.);
+    assert!(trail_emphasis(true, true) > 1.);
+    assert!(trail_emphasis(true, false) < 0.4);
+}
 fn draw_recent_trail(
     painter: &egui::Painter,
     data: &ActivityAnalytics,
     cursor: Option<f64>,
     project: impl Fn(f64, f64) -> Pos2,
+    emphasis: f32,
 ) {
     let (end, paths) = recent_paths(data, cursor);
     for path in paths {
@@ -299,13 +968,26 @@ fn draw_recent_trail(
             painter.line_segment(
                 [a, b],
                 Stroke::new(
-                    4.0_f32,
-                    Color32::from_rgba_unmultiplied(25, 8, 27, (150. * visible) as u8),
+                    4.0_f32 * emphasis.sqrt(),
+                    Color32::from_rgba_unmultiplied(
+                        25,
+                        8,
+                        27,
+                        (150. * visible * emphasis).min(255.) as u8,
+                    ),
                 ),
             );
-            let color = Color32::from_rgba_unmultiplied(255, 154, 208, (235. * visible) as u8);
-            painter.line_segment([a, b], Stroke::new(1.15 + 1.5 * visible, color));
-            painter.circle_filled(b, (1.15 + 1.5 * visible) * 0.5, color);
+            let color = Color32::from_rgba_unmultiplied(
+                255,
+                154,
+                208,
+                (235. * visible * emphasis).min(255.) as u8,
+            );
+            painter.line_segment(
+                [a, b],
+                Stroke::new((1.15 + 1.5 * visible) * emphasis.sqrt(), color),
+            );
+            painter.circle_filled(b, (1.15 + 1.5 * visible) * 0.5 * emphasis.sqrt(), color);
         }
     }
 }
@@ -427,7 +1109,7 @@ fn summaries(
     catalog: &dyn crate::icons::Catalog,
 ) -> Option<f64> {
     let mut requested = None;
-    ui.label(egui::RichText::new(tr(ui, "Observed alive time by location")).strong())
+    ui.label(egui::RichText::new(tr(ui, "Alive time by location")).strong())
         .on_hover_text(tr(
             ui,
             if cursor.is_some() && !data.zone_history.is_empty() {
@@ -484,7 +1166,7 @@ fn summaries(
             "Not confirmed purchase times; starting inventory excluded",
         ));
     if data.items.is_empty() {
-        ui.weak(tr(ui, "No new durable items observed"));
+        ui.weak(tr(ui, "No new items"));
     } else {
         let groups = item_intervals(&data.items);
         let max_rows = ((ui.available_height() - 3.) / 27.).floor().clamp(1., 6.) as usize;
@@ -629,11 +1311,7 @@ fn timing_icon(
         "items",
         name,
         Some((
-            format!(
-                "{}  {}",
-                clock_label(item.clock),
-                tr(ui, "First observed in inventory")
-            ),
+            format!("{}  {}", clock_label(item.clock), tr(ui, "Item appearance")),
             ui.visuals().weak_text_color(),
         )),
     );
@@ -814,6 +1492,23 @@ mod tests {
     use super::*;
     use crate::activity::PresenceCell;
     #[test]
+    fn overlapping_portraits_remain_individually_selectable() {
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260., 260.));
+        for origin in [egui::pos2(130., 130.), egui::pos2(12., 12.)] {
+            let markers = separated_centers(vec![origin; 5], bounds);
+            assert_eq!(markers, separated_centers(vec![origin; 5], bounds));
+            for (i, p) in markers.iter().enumerate() {
+                assert!(bounds.shrink(10.).contains(*p));
+                for other in &markers[i + 1..] {
+                    assert!(
+                        p.distance(*other) > 5.,
+                        "unselectable stacked icons at {origin:?}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
     fn item_intervals_are_chronological_and_keep_boundary_items() {
         use crate::activity::ItemMoment;
         let items: Vec<_> = [650., -12., 599.9, 600., 1200., 10.]
@@ -948,7 +1643,17 @@ fn death_skull_is_visible_at_cursor_and_wins_over_nearby_position_samples() {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    requested = map(ui, &data, Some(15.), true, None);
+                    requested = map(
+                        ui,
+                        &data,
+                        Some(15.),
+                        true,
+                        None,
+                        &[],
+                        None,
+                        &serde_json::Value::Null,
+                        None,
+                    );
                 });
             },
         );

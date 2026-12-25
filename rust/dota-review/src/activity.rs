@@ -13,6 +13,7 @@ const MAX_GAP: f64 = 10.0;
 #[serde(default)]
 pub struct ActivityAnalytics {
     pub route: Vec<RoutePoint>,
+    pub mobility: Vec<MobilityEvent>,
     pub zones: Vec<ZoneTime>,
     pub zone_history: Vec<ZoneSlice>,
     pub items: Vec<ItemMoment>,
@@ -28,6 +29,146 @@ pub struct RoutePoint {
     pub alive: bool,
     pub death: bool,
     pub connected: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct MobilityEvent {
+    pub clock: f64,
+    pub from: [f64; 2],
+    pub to: [f64; 2],
+    pub item: String,
+    pub ability: bool,
+    /// A cooldown increase or charge consumption supports the inference.
+    pub evidence: bool,
+}
+impl MobilityEvent {
+    pub fn distance(&self) -> f64 {
+        (self.to[0] - self.from[0]).hypot(self.to[1] - self.from[1])
+    }
+}
+#[derive(Clone, Debug)]
+struct MobilityItem {
+    id: String,
+    teleport: bool,
+    ability: bool,
+    cooldown: Option<f64>,
+    charges: Option<f64>,
+}
+fn mobility_items(raw: &Value) -> Vec<MobilityItem> {
+    let mut result = Vec::new();
+    let number = |v: &Value| {
+        v.as_f64()
+            .or_else(|| v.as_str()?.parse().ok())
+            .filter(|n: &f64| n.is_finite() && *n >= 0.)
+    };
+    for (key, value) in raw["items"].as_object().into_iter().flatten() {
+        let active = key
+            .strip_prefix("slot")
+            .and_then(|s| s.parse::<u8>().ok())
+            .is_some_and(|n| n < 6)
+            || key.starts_with("teleport");
+        if !active {
+            continue;
+        }
+        let Some(id) = crate::inventory::item_name(value) else {
+            continue;
+        };
+        let teleport = matches!(id, "tpscroll" | "travel_boots" | "travel_boots_2");
+        if teleport
+            || matches!(
+                id,
+                "blink" | "overwhelming_blink" | "swift_blink" | "arcane_blink"
+            )
+        {
+            result.push(MobilityItem {
+                id: id.into(),
+                teleport,
+                ability: false,
+                cooldown: number(&value["cooldown"]),
+                charges: number(&value["charges"]).or_else(|| number(&value["num_charges"])),
+            });
+        }
+    }
+    for value in raw["abilities"]
+        .as_object()
+        .into_iter()
+        .flat_map(|o| o.values())
+    {
+        let Some(id) = value["name"].as_str() else {
+            continue;
+        };
+        let teleport = id == "furion_teleportation";
+        if (teleport || matches!(id, "antimage_blink" | "queenofpain_blink"))
+            && value["level"].as_u64().unwrap_or(0) > 0
+        {
+            result.push(MobilityItem {
+                id: id.into(),
+                teleport,
+                ability: true,
+                cooldown: number(&value["cooldown"]),
+                charges: number(&value["charges"]),
+            });
+        }
+    }
+    result
+}
+fn infer_mobility(
+    p: &Observation,
+    now: &Observation,
+    before: &[MobilityItem],
+    after: &[MobilityItem],
+) -> Option<MobilityEvent> {
+    if p.alive != Some(true) || now.alive != Some(true) || !continuous(p, now) {
+        return None;
+    }
+    let (a, b) = (p.position?, now.position?);
+    let dt = now.clock - p.clock;
+    let distance = (b.0 - a.0).hypot(b.1 - a.1);
+    // High-speed running, sparse observations, respawn and unknown positions are not teleports.
+    if distance < 350. || distance <= 700. * dt.max(0.25) + 180. {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    for item in before {
+        if !item.teleport && distance > 1600. {
+            continue;
+        }
+        if item.teleport && distance < 1400. {
+            continue;
+        }
+        let updated = after.iter().find(|v| v.id == item.id);
+        let cooldown = updated
+            .and_then(|v| v.cooldown)
+            .zip(item.cooldown)
+            .is_some_and(|(a, b)| a > b + 2. && a > if item.teleport { 5. } else { 3.5 });
+        let charge = updated
+            .and_then(|v| v.charges)
+            .zip(item.charges)
+            .is_some_and(|(a, b)| a < b)
+            || (item.id == "tpscroll" && item.charges == Some(1.) && updated.is_none());
+        let evidence = cooldown || charge;
+        let available = item.cooldown.is_none_or(|c| c <= 1.);
+        // Ownership alone is a weak clue; use only for very tight observation intervals.
+        if evidence
+            || (available && dt <= 2.0 && distance >= if item.teleport { 2200. } else { 600. })
+        {
+            candidates.push((item, evidence));
+        }
+    }
+    // Prefer cooldown/charge evidence, then the travel boots for a long jump.
+    candidates.sort_by_key(|(item, evidence)| (!*evidence, !item.id.starts_with("travel_boots")));
+    let (item, evidence) = candidates.first()?;
+    if !*evidence && candidates.len() > 1 && candidates[1].0.teleport != item.teleport {
+        return None;
+    }
+    Some(MobilityEvent {
+        clock: now.clock,
+        from: [a.0, a.1],
+        to: [b.0, b.1],
+        item: item.id.clone(),
+        ability: item.ability,
+        evidence: *evidence,
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -70,6 +211,7 @@ struct Observation {
 pub struct ActivityState {
     pub last_id: i64,
     previous: Option<Observation>,
+    previous_mobility: Vec<MobilityItem>,
     items_seen: HashSet<String>,
     inventory_started: bool,
     presence_index: HashMap<(i64, i32, i32), usize>,
@@ -108,6 +250,7 @@ fn continuous(previous: &Observation, current: &Observation) -> bool {
 impl ActivityState {
     pub fn break_continuity(&mut self) {
         self.previous = None;
+        self.previous_mobility.clear();
     }
     pub fn observe(&mut self, session: i64, clock: f64, raw: &Value) {
         let position =
@@ -129,6 +272,16 @@ impl ActivityState {
         };
         let previous = self.previous;
         let prev = previous.as_ref().filter(|p| continuous(p, &now));
+        let mobility = mobility_items(raw);
+        let jump = prev.and_then(|p| infer_mobility(p, &now, &self.previous_mobility, &mobility));
+        let jumped = jump.is_some();
+        if let Some(event) = jump {
+            self.data.mobility.push(event);
+            if self.data.mobility.len() > 1024 {
+                self.data.mobility.drain(..256);
+            }
+        }
+        self.previous_mobility = mobility;
         // Attribute intervals bracketed by positive alive observations to
         // sampled endpoints, just like heat density. Unknown positions remain
         // unknown rather than being credited to a lane.
@@ -143,8 +296,9 @@ impl ActivityState {
         }
         if let (Some((x, y)), Some(alive)) = (position, alive) {
             let death = !alive && prev.is_some_and(|p| p.alive == Some(true));
-            let connected =
-                alive && prev.is_some_and(|p| p.alive == Some(true) && p.position.is_some());
+            let connected = alive
+                && !jumped
+                && prev.is_some_and(|p| p.alive == Some(true) && p.position.is_some());
             // Dead packets may report a respawn/base location; show only a
             // location explicitly present on the observed transition to dead.
             if alive || death {

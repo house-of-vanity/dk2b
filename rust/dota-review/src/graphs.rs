@@ -69,6 +69,18 @@ fn lead_tick_label(value: f64) -> String {
     }
 }
 
+fn plot_rect(rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(rect.min + vec2(36., 20.), rect.max - vec2(6., 13.))
+}
+fn axis_tick_label(value: f64, signed: bool) -> String {
+    let label = lead_tick_label(value);
+    if signed {
+        label
+    } else {
+        label.trim_start_matches('+').to_owned()
+    }
+}
+
 fn chart(
     ui: &mut Ui,
     points: &[GraphSample],
@@ -134,9 +146,8 @@ fn chart(
         },
     );
     // Keep titles and the time ruler compact so the data gets most of the height.
-    let inset = if teams.is_some() { 36. } else { 6. };
-    let plot = egui::Rect::from_min_max(r.min + vec2(inset, 20.), r.max - vec2(6., 13.));
-    #[cfg(debug_assertions)]
+    let plot = plot_rect(r);
+    #[cfg(any(test, debug_assertions, feature = "test-probes"))]
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::new("graph-test-rect"), plot));
     if min.is_finite() {
@@ -147,35 +158,36 @@ fn chart(
         };
         let x = |t: f64| plot.left() + ((t - first) / (last - first).max(1.)) as f32 * plot.width();
         let y = |v: f64| plot.bottom() - ((v - lo) / (hi - lo)) as f32 * plot.height();
-        if teams.is_some() {
-            let zero = y(0.);
-            let step = lead_tick_step(hi - lo, plot.height());
-            let mut tick = (lo / step).ceil() * step;
-            while tick <= hi {
-                // Leave room around the zero label and title; the grid follows
-                // the same linear projection as the data and hover marker.
-                if tick != 0. && (y(tick) - zero).abs() >= 10. {
-                    p.hline(
-                        plot.x_range(),
-                        y(tick),
-                        Stroke::new(0.7_f32, Color32::from_gray(60)),
-                    );
-                    p.text(
-                        pos2(plot.left() - 4., y(tick)),
-                        egui::Align2::RIGHT_CENTER,
-                        lead_tick_label(tick),
-                        egui::FontId::monospace(9.),
-                        Color32::from_gray(166),
-                    );
-                }
-                tick += step;
+        let zero = y(0.);
+        let step = lead_tick_step(hi - lo, plot.height());
+        let mut tick = (lo / step).ceil() * step;
+        let mut last_tick_y: Option<f32> = None;
+        // Every chart reserves the same axis width. Ordinary metrics have unsigned
+        // numeric labels, signed team lead graphs retain their +/- labels.
+        for _ in 0..24 {
+            if !tick.is_finite() || tick > hi {
+                break;
             }
-        } else if lo < 0. && hi > 0. {
-            p.hline(
-                plot.x_range(),
-                y(0.),
-                Stroke::new(1_f32, Color32::from_gray(88)),
-            );
+            let at = y(tick);
+            if tick != 0.
+                && (at - zero).abs() >= 10.
+                && last_tick_y.is_none_or(|last| (last - at).abs() >= 10.)
+            {
+                p.hline(
+                    plot.x_range(),
+                    at,
+                    Stroke::new(0.7_f32, Color32::from_gray(60)),
+                );
+                p.text(
+                    pos2(plot.left() - 4., at),
+                    egui::Align2::RIGHT_CENTER,
+                    axis_tick_label(tick, teams.is_some()),
+                    egui::FontId::monospace(9.),
+                    Color32::from_gray(166),
+                );
+                last_tick_y = Some(at);
+            }
+            tick += step;
         }
         let mut previous = None;
         for sample in points {
@@ -203,13 +215,16 @@ fn chart(
                 previous = None;
             }
         }
-        if teams.is_some() {
-            // Paint the baseline after the translucent area so it remains
-            // visible even when the advantage stays on one side all match.
+        {
+            // Same zero tick and ruler on signed and ordinary graphs; the
+            // baseline is drawn after the lead fill so it stays visible.
             p.hline(
                 plot.x_range(),
                 y(0.),
-                Stroke::new(1.1_f32, Color32::from_gray(148)),
+                Stroke::new(
+                    if teams.is_some() { 1.1_f32 } else { 0.7_f32 },
+                    Color32::from_gray(if teams.is_some() { 148 } else { 88 }),
+                ),
             );
             p.text(
                 pos2(plot.left() - 4., y(0.)),
@@ -290,7 +305,7 @@ fn chart(
         p.text(
             plot.center() - vec2(0., 10.),
             egui::Align2::CENTER_CENTER,
-            tr(ui, "No observed data"),
+            tr(ui, "No data"),
             egui::FontId::proportional(11.),
             Color32::GRAY,
         );
@@ -312,7 +327,13 @@ fn chart(
             Stroke::new(1_f32, Color32::from_gray(100)),
         );
         p.text(
-            pos2(x.clamp(r.left() + 15., r.right() - 15.), r.bottom() - 2.),
+            pos2(
+                x.clamp(
+                    plot.left() + 12.,
+                    (plot.right() - 12.).max(plot.left() + 12.),
+                ),
+                r.bottom() - 2.,
+            ),
             egui::Align2::CENTER_BOTTOM,
             super::clock_label(time),
             egui::FontId::monospace(9.),
@@ -389,6 +410,16 @@ mod tests {
         assert_eq!(lead_tick_step(34., 48.), 10.);
     }
 
+    #[test]
+    fn unsigned_and_signed_metrics_share_plot_gutter_and_have_labels() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(250., 78.));
+        let plot = plot_rect(rect);
+        assert_eq!(plot.left(), 36.);
+        assert_eq!(plot.right(), 244.);
+        assert_eq!(axis_tick_label(1500., false), "1.5k");
+        assert_eq!(axis_tick_label(1500., true), "+1.5k");
+        assert_eq!(axis_tick_label(500., false), "500");
+    }
     #[test]
     fn signed_lead_chart_has_readable_ticks_and_real_vertical_separation() {
         let ctx = egui::Context::default();

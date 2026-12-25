@@ -157,21 +157,29 @@ async fn receive_one(conn: Connection, db: PgPool) -> Result<()> {
         started.elapsed().as_millis()
     );
     let result = async {
-        let (report, digest) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (header, digest, bytes) = tokio::task::spawn_blocking(move || -> Result<_> {
             let digest = blake3::hash(&bytes).to_hex().to_string();
-            Ok((dk2b_report_wire::decode(&bytes)?, digest))
+            let header = dk2b_report_wire::peek_header(&bytes)?;
+            anyhow::ensure!(
+                uuid::Uuid::parse_str(&header.id).is_ok(),
+                "Invalid report ID"
+            );
+            anyhow::ensure!(
+                crate::plugins::GAMES
+                    .iter()
+                    .any(|g| g.id == header.game_id && g.format == header.version),
+                "Unsupported report format"
+            );
+            Ok((header, digest, bytes))
         })
         .await??;
-        eprintln!(
-            "Report decoded sender={sender} nickname={:?} id={} match={:?} hero={:?} agent={:?} packets={} plans={} teammates={} chat_turns={} comment_bytes={} digest={digest} elapsed_ms={}",
-            report.nickname, report.id, report.summary.dota_match_id, report.summary.hero, report.agent_version,
-            report.packets.len(), report.plans.len(), report.teammates.len(),
-            report.chat.as_ref().map_or(0, Vec::len), report.comment.len(), started.elapsed().as_millis()
-        );
-        let id = crate::db::import(&db, &sender, &digest, report)
+        let id = crate::db::stage(&db, &sender, &digest, &header, &bytes)
             .await
-            .context("Could not store report")?;
-        eprintln!("Report stored sender={sender} id={id} compressed_bytes={size} elapsed_ms={}", started.elapsed().as_millis());
+            .context("Could not durably accept archive")?;
+        eprintln!(
+            "Report archive accepted sender={sender} id={id} compressed_bytes={size} elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
         Ok::<_, anyhow::Error>(Receipt {
             id,
             digest,
@@ -199,7 +207,7 @@ async fn receive_one(conn: Connection, db: PgPool) -> Result<()> {
     if let Err(error) = receipt {
         if result.error.is_none() {
             eprintln!(
-                "Report committed but receipt stream unavailable sender={sender} id={}: {error:#}; sender can recover via receipt lookup",
+                "Report accepted but receipt stream unavailable sender={sender} id={}: {error:#}; sender can recover via receipt lookup",
                 result.id
             );
             return Ok(());

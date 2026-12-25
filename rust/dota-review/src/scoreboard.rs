@@ -260,6 +260,50 @@ fn kda_x(r: egui::Rect, col: usize) -> f32 {
 fn rate_x(r: egui::Rect, col: usize) -> f32 {
     r.right() - (1 - col) as f32 * RATE_COLUMN - RATE_COLUMN / 2.
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct ScoreOrder {
+    column: Option<usize>,
+    ascending: bool,
+}
+impl ScoreOrder {
+    fn click(&mut self, column: usize) {
+        if self.column == Some(column) {
+            self.ascending = !self.ascending;
+        } else {
+            self.column = Some(column);
+            self.ascending = false;
+        }
+    }
+}
+fn order_slots(slots: &[Slot; 10], side: usize, order: ScoreOrder) -> [usize; 5] {
+    let mut indices = std::array::from_fn(|i| side * 5 + i);
+    if let Some(col) = order.column.filter(|c| *c < 5) {
+        let metric = |i: usize| {
+            let s = &slots[i];
+            if col < 3 {
+                s.kda[col]
+                    .map(|n| n.max(s.observed.get(col).copied().unwrap_or(0)))
+                    .or_else(|| s.observed.get(col).copied().filter(|n| *n > 0))
+            } else {
+                s.economy[col - 3]
+            }
+        };
+        indices.sort_by(|a, b| match (metric(*a), metric(*b)) {
+            (Some(a), Some(b)) => {
+                if order.ascending {
+                    a.cmp(&b)
+                } else {
+                    b.cmp(&a)
+                }
+            }
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            _ => std::cmp::Ordering::Equal,
+        });
+    }
+    indices
+}
+
 pub fn scoreboard(
     icons: &mut dyn crate::icons::Icons,
     catalog: &dyn crate::icons::Catalog,
@@ -322,43 +366,66 @@ pub fn scoreboard(
                 egui::FontId::proportional(20.),
                 color,
             );
-            for (col, icon) in ["sword", "skull", "users"].into_iter().enumerate() {
-                let center = egui::pos2(kda_x(header, col), header.center().y);
+            let sort_id = ui.id().with(("scoreboard-order", side));
+            let mut order = ui
+                .data(|d| d.get_temp::<ScoreOrder>(sort_id))
+                .unwrap_or_default();
+            for (col, (icon, name)) in [
+                ("sword", "Kills"),
+                ("skull", "Deaths"),
+                ("users", "Assists"),
+                ("coins", "GPM"),
+                ("lightning", "XPM"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (x, width) = if col < 3 {
+                    (kda_x(header, col), KDA_COLUMN)
+                } else {
+                    (rate_x(header, col - 3), RATE_COLUMN)
+                };
+                let center = egui::pos2(x, header.center().y);
+                let hit = egui::Rect::from_center_size(center, vec2(width, header.height()));
+                let r = ui
+                    .interact(hit, sort_id.with(col), egui::Sense::click())
+                    .on_hover_text(format!("{}: {}", tr(ui, "Sort by"), tr(ui, name)));
+                if r.clicked() {
+                    order.click(col);
+                }
+                let active = order.column == Some(col);
+                let base = match col {
+                    3 => RATE_MID,
+                    4 => Color32::from_rgb(184, 152, 239),
+                    _ => ui.visuals().weak_text_color(),
+                };
+                if r.hovered() || active {
+                    painter.rect_filled(hit.shrink(1.), 3., Color32::from_rgb(62, 45, 36));
+                }
                 painter.text(
-                    center,
+                    center - egui::vec2(0., if active { 2. } else { 0. }),
                     egui::Align2::CENTER_CENTER,
                     crate::phosphor::glyph(icon),
                     egui::FontId::proportional(13.),
-                    ui.visuals().weak_text_color(),
+                    if active { crate::theme::GOLD } else { base },
                 );
+                if active {
+                    let y = header.bottom() - 4.;
+                    let direction = if order.ascending { -1. } else { 1. };
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            egui::pos2(x - 3., y - direction * 2.),
+                            egui::pos2(x + 3., y - direction * 2.),
+                            egui::pos2(x, y + direction * 2.),
+                        ],
+                        crate::theme::GOLD,
+                        egui::Stroke::NONE,
+                    ));
+                }
             }
-            for (col, name) in ["GPM", "XPM"].into_iter().enumerate() {
-                let center = egui::pos2(rate_x(header, col), header.center().y);
-                painter.text(
-                    center,
-                    egui::Align2::CENTER_CENTER,
-                    crate::phosphor::glyph(if col == 0 { "coins" } else { "lightning" }),
-                    egui::FontId::proportional(13.),
-                    if col == 0 {
-                        RATE_MID
-                    } else {
-                        Color32::from_rgb(184, 152, 239)
-                    },
-                );
-                let hit = egui::Rect::from_center_size(center, vec2(RATE_COLUMN, header.height()));
-                ui.interact(
-                    hit,
-                    ui.id().with(("rate-heading", side, col)),
-                    egui::Sense::hover(),
-                )
-                .on_hover_text(format!(
-                    "{} · {}",
-                    tr(ui, name),
-                    tr(ui, "Compared with observed teammates")
-                ));
-            }
+            ui.data_mut(|d| d.insert_temp(sort_id, order));
             ui.separator();
-            for i in side * 5..side * 5 + 5 {
+            for i in order_slots(&slots, side, order) {
                 let slot = &slots[i];
                 let key = slot.hero.as_deref();
                 let (r, response) =
@@ -501,7 +568,7 @@ pub fn stats_tooltip(ui: &mut Ui, stats: &FinalPlayerStats, final_record: bool) 
     if kda.iter().all(|(value, _)| value.is_none())
         && economy.iter().all(|(_, _, v, _)| v.is_none())
     {
-        ui.small(language.text("No observed data"));
+        ui.small(language.text("No data"));
         return;
     }
     let colors = [
@@ -542,7 +609,7 @@ pub fn stats_tooltip(ui: &mut Ui, stats: &FinalPlayerStats, final_record: bool) 
         ui.small(format!(
             "{} {}",
             minimum.join(" "),
-            language.text("Observed minimum")
+            language.text("Minimum")
         ));
     }
     ui.horizontal_wrapped(|ui| {
@@ -562,7 +629,7 @@ pub fn stats_tooltip(ui: &mut Ui, stats: &FinalPlayerStats, final_record: bool) 
         }
     });
     if final_record && let Some(clock) = stats.observed_clock.filter(|clock| clock.is_finite()) {
-        ui.small(language.format("Last observed at {0}", &[crate::clock_label(clock)]));
+        ui.small(language.format("Time {0}", &[crate::clock_label(clock)]));
     }
 }
 
@@ -570,6 +637,21 @@ pub fn stats_tooltip(ui: &mut Ui, stats: &FinalPlayerStats, final_record: bool) 
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn score_sort_keeps_unknown_last_and_original_slot_identity() {
+        let mut slots: [Slot; 10] = std::array::from_fn(|_| Slot::default());
+        slots[0].economy[0] = Some(300);
+        slots[2].economy[0] = Some(100);
+        slots[3].economy[0] = Some(300);
+        slots[5].economy[0] = Some(900);
+        let mut order = ScoreOrder::default();
+        assert_eq!(order_slots(&slots, 0, order), [0, 1, 2, 3, 4]);
+        order.click(3);
+        assert_eq!(order_slots(&slots, 0, order), [0, 3, 2, 1, 4]);
+        order.click(3);
+        assert_eq!(order_slots(&slots, 0, order), [2, 0, 3, 1, 4]);
+        assert_eq!(order_slots(&slots, 1, order), [5, 6, 7, 8, 9]);
+    }
     #[test]
     fn rate_numbers_stay_compact() {
         assert_eq!(compact_rate(999), "999");

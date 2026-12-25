@@ -54,6 +54,70 @@ pub struct TavernInterval {
     pub end: f64,
 }
 
+/// Messages observed in a server replay, not the player's Buddy AI dialogue.
+/// No Steam identifiers are carried; only a match-local slot and visible nickname.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplayChat {
+    pub messages: Vec<ReplayChatMessage>,
+    pub truncated: bool,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayChatChannel {
+    All,
+    Allies,
+    PostGame,
+    Wheel,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReplayChatMessage {
+    pub clock: Option<f64>,
+    pub player_id: Option<u8>,
+    pub nickname: Option<String>,
+    pub hero: Option<String>,
+    pub team: Option<u8>,
+    pub channel: ReplayChatChannel,
+    /// Exact transmitted text, absent when a wheel phrase cannot be resolved.
+    pub text: Option<String>,
+    pub wheel_id: Option<u32>,
+    #[serde(default)]
+    pub wheel_hero: Option<String>,
+    #[serde(default)]
+    pub emoticon_id: Option<u32>,
+}
+impl ReplayChat {
+    pub const MAX_MESSAGES: usize = 4096;
+    pub const MAX_TEXT_BYTES: usize = 2048;
+    pub const MAX_NAME_BYTES: usize = 256;
+    pub fn validate(&self) -> bool {
+        self.messages.len() <= Self::MAX_MESSAGES
+            && self.messages.iter().all(|m| {
+                m.clock
+                    .is_none_or(|t| t.is_finite() && (-1800. ..=24000.).contains(&t))
+                    && m.player_id.is_none_or(|i| i < 24)
+                    && m.team.is_none_or(|t| t == 2 || t == 3)
+                    && m.nickname
+                        .as_ref()
+                        .is_none_or(|s| s.len() <= Self::MAX_NAME_BYTES)
+                    && m.hero
+                        .as_ref()
+                        .is_none_or(|s| s.len() <= Self::MAX_NAME_BYTES)
+                    && m.wheel_hero
+                        .as_ref()
+                        .is_none_or(|s| s.len() <= Self::MAX_NAME_BYTES)
+                    && m.text
+                        .as_ref()
+                        .is_none_or(|s| s.len() <= Self::MAX_TEXT_BYTES)
+                    && if m.channel == ReplayChatChannel::Wheel {
+                        m.wheel_id.is_some() || m.emoticon_id.is_some()
+                    } else {
+                        m.text.is_some() && m.wheel_id.is_none()
+                    }
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
     /// Sealed, immutable game facts used for this match. Absent on legacy reports.
@@ -66,6 +130,7 @@ pub struct Report {
     pub agent_version: String,
     #[serde(default)]
     pub nickname: String,
+    #[serde(default)]
     pub comment: String,
     pub created_ms: i64,
     pub summary: Summary,
@@ -171,7 +236,7 @@ impl Report {
             return Err(format!("Unsupported report format {}", self.version));
         }
         uuid::Uuid::parse_str(&self.id).map_err(|_| "Invalid report UUID")?;
-        if self.comment.trim().is_empty() || self.comment.len() > MAX_COMMENT_BYTES {
+        if self.comment.len() > MAX_COMMENT_BYTES {
             return Err("Invalid report comment".into());
         }
         if self.packets.is_empty()
@@ -207,6 +272,18 @@ impl Report {
                 || !p.state.is_object()
         }) {
             return Err("Invalid teammate observation".into());
+        }
+        // The one consent switch covers both game chat and Buddy AI chat.
+        // A malformed upload must not expose game chat when the sender opted out.
+        if let Some(value) = self.timeline.get("offline_chat").filter(|v| !v.is_null()) {
+            if self.chat.is_none() {
+                return Err("Replay chat was included without chat consent".into());
+            }
+            let chat: ReplayChat =
+                serde_json::from_value(value.clone()).map_err(|_| "Invalid replay chat")?;
+            if !chat.validate() {
+                return Err("Invalid replay chat".into());
+            }
         }
         if self.chat.iter().flatten().any(|turn| {
             turn.packet_id.is_some_and(|id| self.packet(id).is_none())

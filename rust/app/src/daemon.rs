@@ -735,6 +735,7 @@ async fn socket_commands(
                         work.map(|work|{if let Some(work)=work {state.launch_plan(work);}state.ai.notify();})
                     },
                     ClientCommand::Refresh=>Ok(()),
+                    ClientCommand::RetryOfflineReplay(id)=>state.blocking(move |s| crate::store::offline_replay::reset(s.store.connection(),id)).await,
                     // Old confirmations have no effect on recording or retention.
                     ClientCommand::CancelDevExit | ClientCommand::ConfirmDevExit(_)=>Ok(()),
                     ClientCommand::SetDevMode(enabled)=>{
@@ -1121,6 +1122,18 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
     let version_state = state.clone();
     let retention = tokio::spawn(maintain_history(state.clone(), db_path.clone()));
     let compaction = tokio::spawn(compact_history(state.clone(), db_path.clone()));
+    let offline_state=state.clone(); let offline_path=db_path.clone();
+    let offline_worker=tokio::spawn(async move {
+        let mut watcher=crate::store::offline_replay::Watcher::default();
+        loop {
+            tokio::select! { _=offline_state.stop.cancelled()=>break, _=tokio::time::sleep(std::time::Duration::from_secs(3))=>{} }
+            let path=offline_path.clone(); let updates=offline_state.review_updates.clone();
+            match tokio::task::spawn_blocking(move || { let result=watcher.scan(&path,||updates.send_modify(|n|*n=n.wrapping_add(1))); (watcher,result) }).await {
+                Ok((next,result))=> { watcher=next; if let Err(e)=result { eprintln!("Offline replay scan: {e:#}"); } },
+                Err(e)=> {eprintln!("Offline replay worker: {e}"); watcher=Default::default();}
+            }
+        }
+    });
     let auto_reports = state.clone();
     tokio::spawn(async move {
         loop {
@@ -1192,6 +1205,7 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
     party_stop.cancel();
     retention.await?;
     compaction.await?;
+    offline_worker.await?;
     state.party.shutdown().await;
     state.simulations.join().await;
     team_receiver.await?;

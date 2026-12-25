@@ -1,6 +1,6 @@
 [package]
 name = "dk2b-reports-web"
-version = "0.1.1"
+version = "0.1.2-rc1"
 edition = "2024"
 publish = false
 
@@ -8,8 +8,9 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["dota2"]
+default = ["dota2", "ravenswatch"]
 dota2 = []
+ravenswatch = ["dep:ravenswatch-buddy"]
 
 [dependencies]
 dota-review = { path = "../dota-review" }
@@ -30,3 +31,5 @@ js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Document", "Headers", "History", "HtmlCanvasElement", "Location", "Navigator", "Request", "RequestInit", "Response", "Storage", "Window"] }
+
+ravenswatch-buddy = { path = "../../../mod-ravenswatch-buddy", features = ["desktop"], optional = true }

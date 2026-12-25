@@ -2,20 +2,28 @@
 
 In dk2b settings, save the collector's iroh endpoint ID. In **Saved matches**,
 open a recording, move the game clock to the moment you want to discuss, and
-choose **Report**. Enter a comment and send. The player can turn off **Include
+choose **Report**. Enter an optional comment and send. The player can turn off **Include
 match chat**, which starts checked. An interrupted submission offers a retry
 with the same ID. The sender retains the compressed payload locally until the
-collector confirms its PostgreSQL transaction.
+collector confirms its durable PostgreSQL inbox transaction.
 
+The receiver accepts compressed archives into a durable inbox, sends the
+receipt, then processes the archive independently in the background. The
+web list displays the sender, report time and comment immediately with a
+queued or processing status; it automatically opens the complete analysis
+when ready. Interrupted worker jobs are requeued on restart. Failed parsing
+preserves the original archive for diagnosis and displays a failed status.
 The receiver stores up to 64 snapshots in shared versioned Zstandard blocks, with separate immutable packet IDs and times. Opening a packet decompresses one bounded block; existing JSON and single-packet gzip recordings remain readable. The Iroh wire remains unchanged so older receivers and clients can exchange reports. The optional `dk2b/report-status/1` protocol recovers committed receipts
 by authenticated sender, report ID and archive hash. The client checks this
 while waiting and before a retry, so a lost response does not require another
 full upload. Handshake rejections are logged separately from authenticated
-upload failures, and status lookups have capacity even during two full imports.
+upload failures, and status lookups have capacity even during two concurrent uploads.
 
 One upload carries up to 96 MiB of compressed data and 768 MiB of expanded
-JSON. The collector accepts the whole report atomically and returns an error
-when a limit is exceeded.
+JSON. The collector accepts the compressed archive atomically and returns an
+error when an admission limit is exceeded (64 retained inbox archives or 1 GiB
+compressed in total). Full format validation and the expanded-size limit run
+in the background; failures remain visible in the report list.
 
 The collector exposes two interfaces. Friends use iroh to submit reports.
 The reviewer opens the HTTP address in a browser. Put the HTTP service behind
@@ -61,7 +69,9 @@ than the other provider's `DK2B_AI_CLI` override.
 Reports include the sender's configured party nickname. Older reports fall
 back to a shortened sender ID. Select reports using the sidebar checkboxes
 and **Delete** to remove their recordings, observations and conversations in
-one database operation. A confirmation shows the selected count.
+one database operation. A confirmation shows the selected count. Queued and
+processing archives cannot be deleted while the worker is importing them;
+failed archives can be explicitly deleted.
 
 The web page displays a skeleton before WASM loads and reports download bytes.
 The web build emits precompressed gzip files, served through content negotiation.
@@ -75,9 +85,11 @@ a recorded match's historical patch.
 Build the collector image from the repository root:
 
 ```sh
-docker build -f rust/reports-server/Dockerfile -t dk2b-reports .
+docker buildx build --load --build-context ravenswatch=../mod-ravenswatch-buddy \
+  -f rust/reports-server/Dockerfile -t dk2b-reports .
 ```
 
+Use the same pinned sibling Ravenswatch source revision as the release workflow.
 The image includes the browser assets and supports an OpenAI-compatible
 provider. For a CLI provider, add its executable to the image and supply its
 login using the deployment's secret management. Expose the HTTP port only
@@ -96,16 +108,15 @@ python rust/reports-web/build.py --out target/release/reports-web
 
 ## Buddy report plugins and publication
 
-The report host registers compiled game plugins at startup; currently the Dota
-2 implementation is enabled by default (`dota2` Cargo feature). `GET /api/games`
+The report host registers compiled game plugins at startup; Dota 2 and Ravenswatch are enabled by default (`dota2` and `ravenswatch` Cargo features). `GET /api/games`
 lists the supported game IDs and archive versions. The existing Iroh upload
 and receipt ALPNs, stable identity, database and archive version remain intact;
-legacy archives without `game_id` mean Dota 2. A new archive explicitly carries
-`game_id=dota2`. Unknown games are rejected before committing a report.
+legacy archives without `game_id` mean Dota 2. New archives explicitly carry
+`game_id=dota2` or `game_id=ravenswatch`. Unknown games are rejected before committing a report.
 
 `dota-review` supplies the common egui theme, layout, hero card, timeline,
 recommendations, charts, lane geometry, death evidence and heat map. Both
-desktop and WASM use it. The receiver builds a small versioned derived index
+desktop and WASM use it. Dota alone owns its bounded dashboard and scroll policy; other registered games can choose differently. See [plugin UI contract](../../docs/plugin-ui.md). The receiver builds a small versioned derived index
 from the received GSI snapshots, and computes it lazily for old reports.
 Original metadata and raw packets are unchanged. Terrain is resolved only
 against a verified recorded build; the server fetches the pinned reference and
@@ -123,3 +134,13 @@ and `cargo check --locked -p dk2b-reports-web --target wasm32-unknown-unknown`
 before release. For end-to-end testing, use the existing
 `scripts/report_smoke.py --agent ... --server ... --browser` with an isolated
 temporary PostgreSQL instance; never run it against production.
+
+### Ravenswatch recordings
+
+Format 1 uploads contain one to 64 completed original recording archives,
+bounded to 80 MiB compressed and 512 MiB validated decoded data in total.
+The receiver validates the original rows, rejects untrusted paths and duplicate
+filenames, and reconstructs the selected run with the original headless
+Ravenswatch indexer in an isolated temporary library. The resulting portable
+run uses the existing browser viewer. Dota-specific AI tools are not exposed
+for Ravenswatch reports.

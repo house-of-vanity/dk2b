@@ -2,7 +2,6 @@
 mod desktop;
 mod dev;
 mod hotkeys;
-mod kill_feed;
 mod party;
 mod recommendation_log;
 mod review_activity;
@@ -347,7 +346,7 @@ impl BuddyApp {
     ) -> Self {
         rx.attach(ctx);
         let mut toasts = toasts::Toasts::default();
-        let test_preview = offline || std::env::var_os("DOKA_UI_PREVIEW").is_some();
+        let test_preview = offline || std::env::var("DOKA_UI_PREVIEW").is_ok_and(|v| matches!(v.as_str(), "1" | "true"));
         let hotkeys = (!test_preview && crate::plugin::controls(ctx).is_none())
             .then(|| hotkeys::Global::new(ctx, &mut toasts));
         let language = settings::general::hosted_language(ctx).unwrap_or(config.language);
@@ -1010,8 +1009,16 @@ impl BuddyApp {
 
     fn review_actions(&mut self, ui: &mut egui::Ui, detail: &MatchDetail) {
         let l = lang(ui);
+        if detail.summary.dota_match_id.parse::<u64>().is_ok_and(|id|id>0) {
+            use crate::model::OfflineReplayStatus::*;
+            let status=detail.summary.offline_replay;
+            let (r,response)=ui.allocate_exact_size(egui::vec2(23.,22.),egui::Sense::click());
+            crate::history_row::paint_replay_indicator(ui,ui.painter(),r.center(),6.,status,detail.summary.offline_replay_progress);
+            let hint=crate::history_row::replay_indicator_hint(l,status,detail.summary.offline_replay_progress);
+            if response.on_hover_text(hint).clicked(){self.send(if status==Failed{ClientCommand::RetryOfflineReplay(detail.summary.id)}else{ClientCommand::Refresh});}
+        }
         if self.dev_mode()
-            && desktop::icon_action(ui, "database", l.text("Raw snapshot"), true).clicked()
+            && desktop::icon_action(ui, "code", l.text("Raw snapshot"), true).clicked()
         {
             self.raw_snapshot_open = true;
         }
@@ -1043,7 +1050,7 @@ impl BuddyApp {
         }
         if desktop::icon_action(
             ui,
-            "game-controller",
+            "desktop",
             l.text("Open replay overlay"),
             supported,
         )
@@ -1281,116 +1288,53 @@ impl BuddyApp {
         ui.spacing_mut().item_spacing.y = 4.0;
         let id = detail.summary.id;
         self.review_timeline(ui, detail, show_back);
-        self.overview_pane(ui, id, Some(detail), |app, ui| {
-            desktop::overview_columns(ui, false, |ui, column| {
-                if column == desktop::OverviewColumn::Stats {
-                    let l = lang(ui);
-                    desktop::surface().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let (outcome, color) =
-                            crate::history_row::outcome(&detail.summary, false, l);
-                        ui.horizontal(|ui| {
-                            ui.colored_label(color, outcome);
-                            ui.separator();
-                            ui.label(crate::history_row::mode_label(&detail.summary, l));
-                            if let Some(clock) = detail.summary.last_game_clock {
-                                ui.monospace(clock_label(clock));
-                            }
-                        });
-                        crate::hud::review_packet(
-                            ui,
-                            &detail.latest,
-                            &mut app.icons,
-                            &app.chat_text,
-                            true,
-                        );
-                    });
-                    app.scoreboard(
-                        ui,
-                        &detail.latest,
-                        &detail.teammates,
-                        Some(&detail.combat),
-                        detail.clock,
-                    );
-                    if detail.analytics_pending {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.weak(tr(ui, "Loading snapshot…"));
-                        });
-                    } else if let Some(clock) = review_graphs::show(
-                        ui,
-                        &detail.graphs,
-                        detail.requested_clock.or(detail.clock),
-                        true,
-                    ) {
-                        let target = MatchSelection {
-                            id,
-                            clock: Some(clock),
-                        };
-                        app.review_target = Some(target);
-                        app.seek_pending = false;
-                        app.send(target.command());
-                    }
-                } else if detail.analytics_pending {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.weak(tr(ui, "Loading snapshot…"));
-                    });
-                } else if column == desktop::OverviewColumn::Recommendations {
-                    if let Some(clock) = recommendation_log::show(
-                        ui,
-                        &detail.recommendation_history,
-                        detail.requested_clock.or(detail.clock),
-                        &mut app.icons,
-                        &app.chat_text,
-                    ) {
-                        let target = MatchSelection {
-                            id,
-                            clock: Some(clock),
-                        };
-                        app.review_target = Some(target);
-                        app.seek_pending = false;
-                        app.send(target.command());
-                    }
-                } else {
-                    if column == desktop::OverviewColumn::MapWithLog {
-                        if let Some(clock) = recommendation_log::compact(
-                            ui,
-                            &detail.recommendation_history,
-                            detail.requested_clock.or(detail.clock),
-                            &mut app.icons,
-                            &app.chat_text,
-                        ) {
-                            let target = MatchSelection {
-                                id,
-                                clock: Some(clock),
-                            };
-                            app.review_target = Some(target);
-                            app.seek_pending = false;
-                            app.send(target.command());
-                        }
-                    }
-                    let background =
-                        review_map::background(ui, &detail.latest, Some(detail.summary.first_seen));
-                    if let Some(clock) = review_activity::show(
-                        ui,
-                        &detail.activity,
-                        detail.requested_clock.or(detail.clock),
-                        true,
-                        background.as_ref(),
-                        &mut app.icons,
-                        &app.chat_text,
-                    ) {
-                        let target = MatchSelection {
-                            id,
-                            clock: Some(clock),
-                        };
+        let offline = detail.offline_stats.as_ref().filter(|s| s.has_data());
+        let game_chat = detail.offline_chat.as_ref();
+        let analysis = if offline.is_some() || game_chat.is_some() {
+            dota_review::offline_stats::tabs_with_chat(ui, id, game_chat.is_some())
+        } else { dota_review::offline_stats::Tab::Overview };
+        self.overview_pane(ui, id, Some(detail), analysis == dota_review::offline_stats::Tab::Overview, |app, ui| {
+            if analysis == dota_review::offline_stats::Tab::Chat {
+                if let Some(chat) = game_chat {
+                    if let Some(clock) = dota_review::offline_stats::show_chat(ui, chat, &mut app.icons) {
+                        let target = MatchSelection { id, clock: Some(clock) };
                         app.review_target = Some(target);
                         app.seek_pending = false;
                         app.send(target.command());
                     }
                 }
-            });
+                return;
+            }
+            if let Some(stats) = offline.filter(|_|analysis != dota_review::offline_stats::Tab::Overview) {
+                let seek = if analysis == dota_review::offline_stats::Tab::Vision { let bg = review_map::background(ui, &detail.latest, Some(detail.summary.first_seen)); dota_review::vision_actions::show_with_map(ui, &stats.vision_actions, &mut app.icons, bg.as_ref()) } else if analysis == dota_review::offline_stats::Tab::Teamfights { let bg = review_map::background(ui, &detail.latest, Some(detail.summary.first_seen)); dota_review::offline_stats::show_teamfights_with_map(ui,stats,&mut app.icons,bg.as_ref()) } else { dota_review::offline_stats::show(ui, analysis, stats, &mut app.icons) }; if let Some(clock) = seek {
+                    let target = MatchSelection { id, clock: Some(clock) };
+                    app.review_target = Some(target);
+                    app.seek_pending = false;
+                    app.send(target.command());
+                }
+                return;
+            }
+            let peers: Vec<_> = detail.teammates.iter().map(|m| dota_review::scoreboard::Peer {
+                state: &m.frame.state, team: &m.frame.team, nickname: &m.nickname,
+                clock: m.frame.clock, stale: m.stale,
+            }).collect();
+            let combat = app.review_combat_data(&detail.combat);
+            let background = (!detail.analytics_pending).then(|| review_map::background(ui,&detail.latest,Some(detail.summary.first_seen))).flatten();
+            let data = dota_review::dashboard::Overview {
+                raw: &detail.latest, result: &detail.summary.result, mode: &detail.summary.mode,
+                end_clock: detail.summary.last_game_clock, clock: detail.requested_clock.or(detail.clock),
+                peers: &peers, combat: Some(&combat),
+                analytics: (!detail.analytics_pending).then_some(dota_review::dashboard::Analytics {
+                    graphs: &detail.graphs, recommendations: &detail.recommendation_history,
+                    activity: &detail.activity, background: background.as_ref(), vision: offline.map(|s| &s.vision_actions),
+                }),
+            };
+            if let Some(clock) = dota_review::dashboard::show(ui,&data,false,&mut app.icons,&app.chat_text) {
+                let target = MatchSelection { id, clock: Some(clock) };
+                app.review_target = Some(target);
+                app.seek_pending = false;
+                app.send(target.command());
+            }
         });
 
         if self.raw_snapshot_open && self.dev_mode() {

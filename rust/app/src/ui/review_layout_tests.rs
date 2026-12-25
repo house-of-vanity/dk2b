@@ -23,6 +23,8 @@ pub(super) fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::Te
         last_seen: 50_000,
         packets: 805,
         last_game_clock: Some(880.0),
+        offline_replay: Default::default(),
+        offline_replay_progress: None,
     };
     let mut raw = json!({
         "map": {"clock_time":760, "radiant_score":5, "dire_score":4},
@@ -66,6 +68,8 @@ pub(super) fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::Te
         matches: vec![summary.clone()],
         selected: Some(MatchDetail {
             analytics_pending: false,
+            offline_stats: None,
+            offline_chat: None,
             recommendation_history: Default::default(),
             activity: Default::default(),
             death_analytics: Default::default(),
@@ -236,8 +240,28 @@ fn frame_at(
     frame_labels(output)
 }
 
+fn floating_chat_rects(ctx: &egui::Context) -> (Rect, Rect, bool, f32) {
+    ctx.data(|d| d.get_temp(egui::Id::new("floating-chat-bounds")))
+        .unwrap()
+}
+fn settle_chat(ctx: &egui::Context, app: &mut BuddyApp, size: Vec2) -> Vec<Label> {
+    let mut labels = Vec::new();
+    for _ in 0..15 {
+        labels = frame(ctx, app, size, vec![]);
+    }
+    labels
+}
+fn open_floating_chat(ctx: &egui::Context, app: &mut BuddyApp, size: Vec2) -> Vec<Label> {
+    let (icon, _, expanded, _) = floating_chat_rects(ctx);
+    assert!(!expanded);
+    click(ctx, app, size, icon.center());
+    let labels = settle_chat(ctx, app, size);
+    assert!(floating_chat_rects(ctx).2, "floating button did not open");
+    labels
+}
+
 #[test]
-fn live_overview_has_full_width_input_and_expands_only_on_focus() {
+fn live_overview_has_floating_chat_and_preserves_draft() {
     use crate::model::{OverlayPlan, PurchaseOption};
     for size in [egui::vec2(640., 480.), egui::vec2(1200., 760.)] {
         let (mut app, _commands, _dir) = archived_app();
@@ -261,19 +285,19 @@ fn live_overview_has_full_width_input_and_expands_only_on_focus() {
         let ctx = egui::Context::default();
         frame(&ctx, &mut app, size, vec![]);
         let base = frame(&ctx, &mut app, size, vec![]);
-        let input = visible(&base, "Ask about this match…", size).rect;
+        assert!(!base.iter().any(|l| l.text == "Ask about this match…"));
         visible(&base, "Sniper", size);
-        assert!(input.left() < 30.);
         assert!(!base.iter().any(|label| label.text == "Assistant"));
         if size.x > 1000. {
             for name in ["Blink", "Black King Bar", "Refresher", "Force Staff"] {
                 visible(&base, name, size);
             }
         }
-        click(&ctx, &mut app, size, input.center());
-        let open = frame(&ctx, &mut app, size, vec![]);
+        let open = open_floating_chat(&ctx, &mut app, size);
         visible(&open, "Assistant", size);
-        assert_eq!(visible(&open, "Ask about this match…", size).rect, input);
+        let input = visible(&open, "Ask about this match…", size).rect;
+        assert!(floating_chat_rects(&ctx).1.contains_rect(input));
+        click(&ctx, &mut app, size, input.center());
         frame(
             &ctx,
             &mut app,
@@ -281,7 +305,6 @@ fn live_overview_has_full_width_input_and_expands_only_on_focus() {
             vec![egui::Event::Text("live draft".into())],
         );
         assert_eq!(app.question, "live draft");
-        app.question.clear();
         frame(
             &ctx,
             &mut app,
@@ -294,9 +317,10 @@ fn live_overview_has_full_width_input_and_expands_only_on_focus() {
                 modifiers: Default::default(),
             }],
         );
-        let closed = frame(&ctx, &mut app, size, vec![]);
+        let closed = settle_chat(&ctx, &mut app, size);
         assert!(!closed.iter().any(|l| l.text == "Assistant"));
-        assert_eq!(visible(&closed, "Ask about this match…", size).rect, input);
+        assert!(!closed.iter().any(|l| l.text == "Ask about this match…"));
+        assert_eq!(app.question, "live draft");
         visible(&closed, "Sniper", size);
     }
 }
@@ -699,7 +723,7 @@ fn developer_controls_expand_together_and_normal_history_hides_diagnostics() {
         assert!(
             normal
                 .iter()
-                .any(|l| l.text == crate::phosphor::glyph("game-controller"))
+                .any(|l| l.text == crate::phosphor::glyph("desktop"))
         );
         assert!(!app.raw_snapshot_open);
     }
@@ -1010,7 +1034,7 @@ fn teammate_cooldown_repaints_without_a_plan_and_archive_uses_its_own_view() {
     let ctx = egui::Context::default();
     frame(&ctx, &mut app, size, vec![]);
     let archive = frame(&ctx, &mut app, size, vec![]);
-    let header_y = visible(&archive, crate::phosphor::glyph("database"), size)
+    let header_y = visible(&archive, crate::phosphor::glyph("code"), size)
         .rect
         .center()
         .y;
@@ -1374,12 +1398,13 @@ fn language_dropdown_updates_settings_archive_and_chart_without_applying_provide
     let history = frame(&ctx, &mut app, size, vec![]);
     for label in [
         "Sniper",
-        crate::phosphor::glyph("game-controller"),
-        crate::phosphor::glyph("database"),
-        "Вопрос об этом матче…",
+        crate::phosphor::glyph("desktop"),
+        crate::phosphor::glyph("code"),
     ] {
         visible(&history, label, size);
     }
+    let chat = open_floating_chat(&ctx, &mut app, size);
+    visible(&chat, "Вопрос об этом матче…", size);
     app.tab = Tab::Settings;
     let settings = frame(&ctx, &mut app, size, vec![]);
     click(
@@ -1740,40 +1765,41 @@ fn toast_does_not_reflow_settings_and_can_be_dismissed() {
 }
 
 #[test]
-fn archive_overview_collapses_chat_and_sends_at_selected_time() {
+fn archive_overview_floating_chat_sends_at_selected_time() {
     let (mut app, commands, _dir) = archived_app();
     let ctx = egui::Context::default();
     install_font(&ctx);
-    let mut send = Pos2::ZERO;
-    for (width, height) in [(640., 480.), (1100., 820.), (1600., 960.)] {
-        let size = egui::vec2(width, height);
+    for size in [
+        egui::vec2(640., 480.),
+        egui::vec2(1100., 820.),
+        egui::vec2(1600., 960.),
+    ] {
         frame(&ctx, &mut app, size, vec![]);
         let labels = frame(&ctx, &mut app, size, vec![]);
-        let badge = visible(&labels, "805 · 12.3 MB", size);
-        let title = visible(&labels, &format!("Match #{MATCH}"), size);
-        assert!(badge.rect.left() >= title.rect.right());
-        assert!(!labels.iter().any(|l| l.text == "Assistant"));
+        assert!(
+            !labels
+                .iter()
+                .any(|l| l.text == "Assistant" || l.text == "Ask about this match…")
+        );
         for name in ["HP", "MP", "3/0/2", "796", "382", "667"] {
             visible(&labels, name, size);
         }
-        let composer = visible(&labels, "Ask about this match…", size).rect;
-        let footer = visible(&labels, "0/0", size).rect;
-        assert!(composer.bottom() >= footer.top() - 30. && composer.bottom() <= footer.top());
-        click(&ctx, &mut app, size, composer.center());
-        let open = frame(&ctx, &mut app, size, vec![]);
-        let chat = visible(&open, "Assistant", size);
-        assert_eq!(visible(&open, "Ask about this match…", size).rect, composer);
-        let answer = open
-            .iter()
-            .find(|l| l.text.contains("Observation from the recording."))
-            .unwrap();
-        assert!(answer.clip.top() >= chat.rect.bottom() - 2.);
-        assert!(answer.clip.bottom() <= composer.top() + 2.);
-        assert!(answer.clip.height() > 24.);
-        send = visible(&open, crate::phosphor::glyph("arrow-up"), size)
-            .rect
-            .center();
-        assert!(!open.iter().any(|l| l.text.ends_with("Retry")));
+        let open = open_floating_chat(&ctx, &mut app, size);
+        visible(&open, "Assistant", size);
+        let composer = visible(&open, "Ask about this match…", size).rect;
+        assert!(floating_chat_rects(&ctx).1.contains_rect(composer));
+        assert!(
+            open.iter()
+                .any(|l| l.text.contains("Observation from the recording."))
+        );
+        if size.x == 1600. {
+            app.question = "What happened here?".into();
+            let labels = frame(&ctx, &mut app, size, vec![]);
+            let send = visible(&labels, crate::phosphor::glyph("arrow-up"), size)
+                .rect
+                .center();
+            click(&ctx, &mut app, size, send);
+        }
         frame(
             &ctx,
             &mut app,
@@ -1786,56 +1812,46 @@ fn archive_overview_collapses_chat_and_sends_at_selected_time() {
                 modifiers: Default::default(),
             }],
         );
-        frame(&ctx, &mut app, size, vec![]);
+        let closed = settle_chat(&ctx, &mut app, size);
+        assert!(!closed.iter().any(|l| l.text == "Assistant"));
     }
-    let size = egui::vec2(1600., 960.);
-    let labels = frame(&ctx, &mut app, size, vec![]);
-    click(
-        &ctx,
-        &mut app,
-        size,
-        visible(&labels, "Ask about this match…", size)
-            .rect
-            .center(),
-    );
-    app.question = "What happened here?".into();
-    frame(&ctx, &mut app, size, vec![]);
-    click(&ctx, &mut app, size, send);
     assert!(commands.try_iter().any(|cmd|matches!(cmd,ClientCommand::AskAi{match_id:Some(MATCH),cursor:Some(ReviewCursor{packet_id:25,requested_clock:Some(t)}),question,..} if t==REQUESTED && question=="What happened here?")));
 }
+
 #[test]
-fn archive_discussion_keeps_rail_and_full_width_composer_anchored() {
+fn archive_discussion_keeps_rail_and_draft_while_floating() {
     for size in [egui::vec2(640., 480.), egui::vec2(1280., 780.)] {
         let (mut app, _commands, _dir) = archived_app();
         let ctx = egui::Context::default();
         frame(&ctx, &mut app, size, vec![]);
         let before = frame(&ctx, &mut app, size, vec![]);
-        let composer = visible(&before, "Ask about this match…", size).rect;
-        let left = visible(&before, "Match #15", size).rect.left();
-        assert!(composer.left() <= left + 8.);
-        assert!(!before.iter().any(|l| l.text == "Assistant"));
-        click(&ctx, &mut app, size, composer.center());
-        let open = frame(&ctx, &mut app, size, vec![]);
+        let (_, panel, _, _) = floating_chat_rects(&ctx);
+        assert!(panel.width() < size.x * 0.8);
+        let open = open_floating_chat(&ctx, &mut app, size);
         visible(&open, "Assistant", size);
-        for label in ["Ask about this match…", "0:06", "14:40"] {
+        for label in ["0:06", "14:40"] {
             assert_eq!(
                 visible(&open, label, size).rect,
                 visible(&before, label, size).rect
             );
         }
+        app.question = "Saved draft".into();
         click(
             &ctx,
             &mut app,
             size,
             visible(&open, "Match #15", size).rect.center(),
         );
-        let closed = frame(&ctx, &mut app, size, vec![]);
-        assert_eq!(
-            visible(&closed, "Ask about this match…", size).rect,
-            composer
+        let closed = settle_chat(&ctx, &mut app, size);
+        assert!(
+            !closed
+                .iter()
+                .any(|l| l.text == "Assistant" || l.text == "Ask about this match…")
         );
-        assert!(!closed.iter().any(|l| l.text == "Assistant"));
+        assert_eq!(app.question, "Saved draft");
         visible(&closed, "HP", size);
+        open_floating_chat(&ctx, &mut app, size);
+        assert_eq!(app.question, "Saved draft");
     }
 }
 
@@ -2038,7 +2054,7 @@ fn clicking_combat_markers_seeks_the_correct_match_and_clock() {
         let kill = visible(&labels, crate::phosphor::glyph("sword"), size).rect;
         let death = visible(&labels, crate::phosphor::glyph("skull"), size).rect;
         assert!(kill.right() < death.left());
-        visible(&labels, "Ask about this match…", size);
+        assert!(!labels.iter().any(|l| l.text == "Ask about this match…"));
         for (button, clock) in [(kill, 201.25), (death, 506.5)] {
             click(&ctx, &mut app, size, button.center());
             assert!(
@@ -2113,16 +2129,8 @@ fn failed_reply_keeps_partial_text_error_and_retry_when_raw_snapshot_is_opened()
     let ctx = egui::Context::default();
     let size = egui::vec2(1100., 820.);
     frame(&ctx, &mut app, size, vec![]);
-    let collapsed = frame(&ctx, &mut app, size, vec![]);
-    click(
-        &ctx,
-        &mut app,
-        size,
-        visible(&collapsed, "Ask about this match…", size)
-            .rect
-            .center(),
-    );
-    let before = frame(&ctx, &mut app, size, vec![]);
+    frame(&ctx, &mut app, size, vec![]);
+    let before = open_floating_chat(&ctx, &mut app, size);
     visible(&before, "Partial response", size);
     visible(&before, "Connection interrupted", size);
     let retry = format!("{} Retry", crate::phosphor::glyph("arrow-clockwise"));
@@ -2141,7 +2149,7 @@ fn failed_reply_keeps_partial_text_error_and_retry_when_raw_snapshot_is_opened()
         &ctx,
         &mut app,
         size,
-        visible(&before, crate::phosphor::glyph("database"), size)
+        visible(&before, crate::phosphor::glyph("code"), size)
             .rect
             .center(),
     );
@@ -2152,9 +2160,10 @@ fn failed_reply_keeps_partial_text_error_and_retry_when_raw_snapshot_is_opened()
         after.iter().any(|l| l.text.contains("\"abilities\"")),
         "Inspector did not display packet JSON"
     );
-    assert_eq!(
-        visible(&before, "Ask about this match…", size).rect,
-        visible(&after, "Ask about this match…", size).rect
+    assert!(
+        !settle_chat(&ctx, &mut app, size)
+            .iter()
+            .any(|l| l.text == "Assistant")
     );
 }
 
@@ -2223,7 +2232,7 @@ fn recommendation_history_shows_real_items_and_seeks_to_application_time() {
     let size = egui::vec2(1400., 950.);
     frame(&ctx, &mut app, size, vec![]);
     let page = frame(&ctx, &mut app, size, vec![]);
-    visible(&page, "Recommendation history", size);
+    visible(&page, "AI recommendation history", size);
     visible(&page, "fixture", size);
     let stamp = visible(&page, "2:17", size).rect.center();
     click(&ctx, &mut app, size, stamp);
@@ -2373,13 +2382,13 @@ fn archive_actions_fit_both_languages_at_the_minimum_window_width() {
     for (language, raw, overlay) in [
         (
             Language::English,
-            crate::phosphor::glyph("database"),
-            crate::phosphor::glyph("game-controller"),
+            crate::phosphor::glyph("code"),
+            crate::phosphor::glyph("desktop"),
         ),
         (
             Language::Russian,
-            crate::phosphor::glyph("database"),
-            crate::phosphor::glyph("game-controller"),
+            crate::phosphor::glyph("code"),
+            crate::phosphor::glyph("desktop"),
         ),
     ] {
         app.apply_language(&ctx, language);
@@ -2405,30 +2414,32 @@ fn sending_report_from_history_freezes_the_displayed_packet_and_chat_choice() {
             &ctx,
             &mut app,
             size,
-            visible(&initial, crate::phosphor::glyph("warning-circle"), size)
+            visible(&initial, crate::phosphor::glyph("warning"), size)
                 .rect
                 .center(),
         );
         frame(&ctx, &mut app, size, vec![]);
         let form = frame(&ctx, &mut app, size, vec![]);
-        let hint = visible(&form, "What happened at this moment?", size);
+        let hint = visible(&form, "Optional comment", size);
         if !include_chat {
             click(
                 &ctx,
                 &mut app,
                 size,
-                visible(&form, "Include my AI chat for this match", size)
+                visible(&form, "Include game chat and my AI chat", size)
                     .rect
                     .center(),
             );
         }
-        click(&ctx, &mut app, size, hint.rect.center());
-        frame(
-            &ctx,
-            &mut app,
-            size,
-            vec![egui::Event::Text("Why this item?".into())],
-        );
+        if include_chat {
+            click(&ctx, &mut app, size, hint.rect.center());
+            frame(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::Text("Why this item?".into())],
+            );
+        }
         // A refreshed selection arrived while the player was writing.
         let newer = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
             .selected
@@ -2454,7 +2465,10 @@ fn sending_report_from_history_freezes_the_displayed_packet_and_chat_choice() {
                 requested_clock: Some(REQUESTED)
             }
         );
-        assert_eq!(draft.comment, "Why this item?");
+        assert_eq!(
+            draft.comment,
+            if include_chat { "Why this item?" } else { "" }
+        );
         assert_eq!(draft.include_chat, include_chat);
     }
 }
@@ -2643,7 +2657,7 @@ fn desktop_match_dashboard_fits_without_scrolling() {
     ] {
         frame(&ctx, &mut app, size, vec![]);
         let labels = frame(&ctx, &mut app, size, vec![]);
-        let composer = visible(&labels, "Ask about this match…", size);
+        assert!(!labels.iter().any(|l| l.text == "Ask about this match…"));
         let (area, actual, transform) = ctx
             .data(|d| {
                 d.get_temp::<(Rect, Rect, egui::emath::TSTransform)>(egui::Id::new(
@@ -2661,12 +2675,12 @@ fn desktop_match_dashboard_fits_without_scrolling() {
             "Match graphs",
             "Team kill lead",
             "Item appearance",
-            "Observed alive time by location",
+            "Alive time by location",
         ] {
             let widget = visible(&labels, label, size);
             assert!(
-                widget.rect.bottom() <= composer.rect.top(),
-                "{label} below composer at {size:?}"
+                widget.rect.bottom() <= area.bottom() + 1.,
+                "{label} below dashboard at {size:?}"
             );
         }
         let map = transform
@@ -2677,21 +2691,29 @@ fn desktop_match_dashboard_fits_without_scrolling() {
             (map.width() - map.height()).abs() < 1.,
             "map aspect ratio changed"
         );
-        assert!(
-            (actual.right() - map.right()).abs() < 4.,
-            "map does not fill the right column at {size:?}"
-        );
+        if let Some(log) = ctx
+            .data(|d| d.get_temp::<Option<Rect>>(egui::Id::new("overview-log-column")))
+            .flatten()
         {
+            let log = transform * log;
             assert!(
-                (area.right() - map.right()).abs() < 4.,
-                "map must reach the window edge at desktop size: {map:?} vs {area:?}"
+                map.right() <= log.left() + 1. && log.left() - map.right() < 12.,
+                "map must fill middle column before AI recommendations: {map:?} vs {log:?}"
+            );
+            assert!(
+                (log.right() - actual.right()).abs() < 4.
+                    && (log.right() - area.right()).abs() < 4.,
+                "AI recommendation history must reach right edge"
+            );
+        } else {
+            assert!(
+                (area.right() - map.right()).abs() < 4.
+                    && (actual.right() - map.right()).abs() < 4.,
+                "map must reach window edge in compact layout: {map:?} vs {area:?}"
             );
         }
         assert!(
-            map.bottom()
-                < visible(&labels, "Observed alive time by location", size)
-                    .rect
-                    .top(),
+            map.bottom() < visible(&labels, "Alive time by location", size).rect.top(),
             "legend must be under the map"
         );
         let ally_gpm = visible(&labels, "361", size).rect;

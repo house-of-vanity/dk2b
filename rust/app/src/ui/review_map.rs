@@ -3,7 +3,7 @@
 //! The public 7.42 terrain render is NOT proven pixel-identical to the 7.42a
 //! hotfix. Valve's Nov 24 2026 notes mention terrain/pathing and visual-gap
 //! corrections, so the UI identifies both the reference art and recorded build.
-//! Never choose the current patch for an unknown historical build.
+//! Unknown standard matches may display the explicitly labeled approximate reference.
 //!
 //! Provenance:
 //! - Valve 7.42 and 7.42a: https://www.dota2.com/patches/7.42 and
@@ -20,7 +20,7 @@
 //!   conversion to signed GSI coordinates subtracts 16384 on both axes, as in
 //!   crates/gem-core/src/collectors/players/inventory/teleport.rs. Its centered
 //!   square has a small measured calibration error (7.41 landmarks <= 60 units).
-use eframe::egui::{self, ColorImage, TextureHandle, TextureId};
+use eframe::egui::{self, ColorImage, TextureHandle};
 use serde_json::Value;
 use std::{
     fs,
@@ -30,10 +30,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
 use dota_review::review_map::verified_build;
-use dota_review::review_map::{
-    CACHE_NAME, MAX_BYTES, MAX_X, MAX_Y, MIN_X, MIN_Y, SHA256, URL, decode, hash_matches,
-};
+use dota_review::review_map::{CACHE_NAME, MAX_BYTES, SHA256, URL, decode, hash_matches};
+#[cfg(test)]
+use dota_review::review_map::{MAX_X, MAX_Y, MIN_X, MIN_Y};
 pub(super) use dota_review::review_map::{MapBackground, technical_label};
 fn read_bounded(reader: impl Read) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -86,17 +87,6 @@ enum Cached {
     Failed(Instant),
 }
 
-fn result(texture: TextureId, build: &str) -> MapBackground {
-    MapBackground {
-        texture,
-        min_x: MIN_X,
-        max_x: MAX_X,
-        min_y: MIN_Y,
-        max_y: MAX_Y,
-        label: format!("7.42 terrain reference / 7.42a build {build}"),
-    }
-}
-
 /// Loads/decompresses the map off the UI thread; holds a single uploaded
 /// texture in the egui context. A missing/failed/unknown patch falls back.
 pub(super) fn background(
@@ -104,8 +94,9 @@ pub(super) fn background(
     raw: &Value,
     _match_start_ms: Option<i64>,
 ) -> Option<MapBackground> {
-    // Recording date and provider.version alone cannot prove a map version.
-    let build = verified_build(raw)?;
+    if !dota_review::review_map::standard_map(raw) {
+        return None;
+    }
     if cfg!(test) {
         // Rendering tests never create real user cache or network requests.
         return None;
@@ -121,7 +112,7 @@ pub(super) fn background(
     });
     let mut state = cache.lock().ok()?;
     if let Cached::Uploaded(texture) = &*state {
-        return Some(result(texture.id(), build));
+        return dota_review::review_map::background(texture.id(), raw);
     }
     if matches!(*state, Cached::Decoded(_)) {
         let Cached::Decoded(image) = std::mem::replace(&mut *state, Cached::Missing) else {
@@ -130,7 +121,7 @@ pub(super) fn background(
         let texture = ctx.load_texture("dota-7.42-terrain", image, egui::TextureOptions::LINEAR);
         let id = texture.id();
         *state = Cached::Uploaded(texture);
-        return Some(result(id, build));
+        return dota_review::review_map::background(id, raw);
     }
     if matches!(*state, Cached::Loading)
         || matches!(*state, Cached::Failed(at) if at.elapsed() < Duration::from_secs(120))

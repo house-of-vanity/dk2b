@@ -21,6 +21,19 @@ jobs:
       DOCKER_IMAGE: ultradesu/doka2-buddy
     steps:
       - uses: actions/checkout@v4
+      - name: Read pinned Ravenswatch integration revision
+        id: raven
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=$(tr -d '\r' < buddy/ravenswatch-revision.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: house-of-vanity/mod-ravenswatch-buddy
+          ref: ${{ steps.raven.outputs.revision }}
+          path: mod-ravenswatch-buddy
       - name: Prepare Docker Hub tags
         id: meta
         shell: bash
@@ -42,6 +55,8 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          build-contexts: |
+            ravenswatch=./mod-ravenswatch-buddy
           file: rust/reports-server/Dockerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}

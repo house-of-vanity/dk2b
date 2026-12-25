@@ -8,6 +8,7 @@ pub(crate) mod activity_analytics;
 pub(crate) mod blocks;
 pub(crate) mod death_analytics;
 mod graphs;
+pub(crate) mod offline_replay;
 pub use activity_analytics::ActivityAnalytics;
 pub use death_analytics::DeathAnalytics;
 #[path = "local_resume.rs"]
@@ -171,6 +172,8 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchSummary> {
         last_seen: row.get(6)?,
         packets: row.get(7)?,
         last_game_clock: row.get(8)?,
+        offline_replay: Default::default(),
+        offline_replay_progress: None,
     })
 }
 
@@ -239,6 +242,7 @@ impl Store {
         crate::replay::initialize(&db)?;
         crate::dev_notes::initialize(&db)?;
         blocks::initialize(&db)?;
+        offline_replay::initialize(&db)?;
         blocks::install_reader(&db)?;
         Ok(Self {
             db,
@@ -384,7 +388,9 @@ impl Store {
         let mut visible = Vec::with_capacity(rows.len());
         let mut cache = self.history_tail_cache.borrow_mut();
         cache.retain(|id, _| rows.iter().any(|row| row.id == *id));
-        for row in rows {
+        for mut row in rows {
+            row.offline_replay = offline_replay::status(&self.db, row.id)?;
+            row.offline_replay_progress = offline_replay::progress(row.id, row.offline_replay);
             if row.mode.starts_with("Mode unavailable") {
                 let hidden = match cache.get(&row.id) {
                     Some(&(packets, last_seen, hidden))
@@ -509,8 +515,10 @@ impl Store {
             None if pending => Default::default(),
             None => self.compute_review_index(id)?,
         };
-        Ok(MatchDetail {
+        let mut detail = MatchDetail {
             analytics_pending: pending,
+            offline_stats: None,
+            offline_chat: None,
             recommendation_history: index.recommendations,
             activity: index.activity,
             death_analytics: index.deaths,
@@ -532,7 +540,11 @@ impl Store {
             clock,
             clock_bounds,
             requested_clock,
-        })
+        };
+        if let Err(e) = offline_replay::apply(&self.db, &mut detail) {
+            eprintln!("Offline replay review: {e:#}");
+        }
+        Ok(detail)
     }
 
     pub fn close_sessions(&mut self, reason: &str) -> Result<()> {

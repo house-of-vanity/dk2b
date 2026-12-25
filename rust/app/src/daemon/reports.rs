@@ -57,8 +57,7 @@ impl Reports {
             "A recorded snapshot is required"
         );
         ensure!(
-            !draft.comment.trim().is_empty()
-                && draft.comment.len() <= dk2b_report_types::MAX_COMMENT_BYTES,
+            draft.comment.len() <= dk2b_report_types::MAX_COMMENT_BYTES,
             "Invalid report comment"
         );
         let target = dk2b_report_wire::ReportTarget::parse(&destination)?;

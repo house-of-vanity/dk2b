@@ -22,13 +22,51 @@ pub use dk2b_locales::Language as Lang;
 pub struct Entry {
     pub id: String,
     #[serde(default = "crate::plugins::legacy_id")]
-    pub game_id:String,
+    pub game_id: String,
     pub hero: String,
     pub comment: String,
     #[serde(default)]
     pub nickname: Option<String>,
     pub requested_clock: Option<f64>,
+    #[serde(default)]
+    pub created_ms: i64,
+    #[serde(default)]
+    pub received_ms: i64,
+    #[serde(default)]
+    pub match_id: String,
+    #[serde(default = "ready_status")]
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
 }
+fn ready_status() -> String {
+    "ready".into()
+}
+impl Entry {
+    pub fn ready(&self) -> bool {
+        self.status == "ready"
+    }
+    pub fn processing(&self) -> bool {
+        matches!(self.status.as_str(), "queued" | "processing")
+    }
+    pub fn deletable(&self) -> bool {
+        self.ready() || self.status == "failed"
+    }
+}
+pub(crate) use crate::report_filter::game_label;
+
+fn matches_filter(entry: &Entry, search: &str, game: &str, reporter: Option<&str>) -> bool {
+    crate::report_filter::matches_filter(crate::report_filter::Fields {
+        nickname: entry.nickname.as_deref(), hero: &entry.hero, game: &entry.game_id,
+        comment: &entry.comment, match_id: &entry.match_id,
+    }, search, game, reporter)
+}
+fn compact_filter_label(label:&str, limit:usize)->String {
+    if label.chars().count()>limit {
+        label.chars().take(limit.saturating_sub(1)).collect::<String>()+"…"
+    } else {label.to_owned()}
+}
+
 #[derive(Deserialize)]
 pub struct Message {
     pub question: String,
@@ -51,15 +89,25 @@ impl Message {
         )
     }
 }
+#[derive(Deserialize)]
+pub struct ServerStatus {
+    pub endpoint_id: String,
+}
+impl ServerStatus {
+    fn valid(&self) -> bool {
+        self.endpoint_id.len() == 64 && self.endpoint_id.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
 pub enum Event {
-    List(Result<Vec<Entry>, String>),
+    Status(Result<ServerStatus, String>),
+    List(u64, Result<Vec<Entry>, String>),
     Detail(String, Result<Box<Report>, String>),
     Frame(String, Cursor, Result<Frame, String>),
     Chat(String, Result<Vec<Message>, String>),
     Sent(String, Result<(), String>),
     Icon(String, Option<egui::ColorImage>),
     Terrain(Option<egui::ColorImage>),
-    ReviewIndex(String, Result<dota_review::report::ReviewIndex, String>),
+    ReviewIndex(String, Result<serde_json::Value, String>),
     Reference(String, Result<HashMap<String, serde_json::Value>, String>),
     Defaults(Result<AnalystSettings, String>),
     Deleted(Vec<String>, Result<(), String>),
@@ -72,6 +120,7 @@ pub struct Icons {
     pub catalog: Rc<crate::entities::Catalog>,
     pub terrain: Option<TextureHandle>,
     pub terrain_requested: bool,
+    pub terrain_retry_at: f64,
     pub paragraphs: HashMap<u64, (String, std::sync::Arc<crate::chat_layout::MessageLayout>)>,
 }
 impl Default for Icons {
@@ -81,6 +130,7 @@ impl Default for Icons {
             inbox: Default::default(),
             terrain: None,
             terrain_requested: false,
+            terrain_retry_at: 0.,
             catalog: Rc::new(crate::entities::Catalog::from_datasets(HashMap::new())),
             paragraphs: HashMap::new(),
         }
@@ -169,7 +219,16 @@ pub struct Reports {
     inbox: Inbox,
     icons: Icons,
     entries: Vec<Entry>,
+    search: String,
+    game_filter: String,
+    reporter_filter: Option<String>,
     list_loading: bool,
+    list_initialized: bool,
+    server_id: Option<String>,
+    server_id_error: Option<String>,
+    server_id_copied_until: f64,
+    list_generation: u64,
+    next_list_poll: f64,
     selected: String,
     last_hash: String,
     detail: Option<Review>,
@@ -217,6 +276,7 @@ impl Reports {
         crate::phosphor::install(&mut fonts);
         crate::i18n::fonts::append(&mut fonts);
         dota_review::theme::add_display_font(&mut fonts);
+        crate::plugins::append_fonts(&mut fonts);
         ctx.set_fonts(fonts);
         ctx.style_mut(dota_review::theme::theme);
         let window = web_sys::window().expect("browser window");
@@ -236,7 +296,16 @@ impl Reports {
             inbox: Default::default(),
             icons: Default::default(),
             entries: vec![],
+            search: String::new(),
+            game_filter: String::new(),
+            reporter_filter: None,
             list_loading: false,
+            list_initialized: false,
+            server_id: None,
+            server_id_error: None,
+            server_id_copied_until: 0.,
+            list_generation: 0,
+            next_list_poll: 0.,
             selected: String::new(),
             last_hash: String::new(),
             detail: None,
@@ -270,6 +339,7 @@ impl Reports {
             lang: Lang::from_tag(&preferred),
         };
         app.list(ctx);
+        net::get(ctx, &app.inbox, "/api/status".into(), Event::Status);
         net::get(ctx, &app.inbox, "/api/ai/defaults".into(), Event::Defaults);
 
         app.sync_hash(ctx);
@@ -277,9 +347,15 @@ impl Reports {
     }
 
     fn list(&mut self, ctx: &Context) {
+        if self.list_loading || self.deleting {
+            return;
+        }
         self.list_loading = true;
-        self.list_error = None;
-        net::get(ctx, &self.inbox, "/api/reports".into(), Event::List);
+        let generation = self.list_generation;
+        self.next_list_poll = ctx.input(|i| i.time) + 3.;
+        net::get(ctx, &self.inbox, "/api/reports".into(), move |r| {
+            Event::List(generation, r)
+        });
     }
 
     fn sync_hash(&mut self, ctx: &Context) {
@@ -317,8 +393,15 @@ impl Reports {
         self.tab = Tab::Match;
         self.icons.catalog = Rc::new(crate::entities::Catalog::from_datasets(HashMap::new()));
         self.icons.paragraphs.clear();
-        self.detail_loading = !id.is_empty();
-        if self.detail_loading {
+        self.reference_error = None;
+        let pending = self
+            .entries
+            .iter()
+            .any(|entry| entry.id == id && !entry.ready());
+        self.detail_loading = !id.is_empty() && !pending;
+        // A deep link may point to a newly accepted archive. Wait for the first
+        // listing rather than requesting data that the worker has not produced.
+        if self.detail_loading && self.list_initialized {
             let reference_id = id.clone();
             net::get(
                 ctx,
@@ -349,6 +432,16 @@ impl Reports {
         let events = std::mem::take(&mut *self.inbox.borrow_mut());
         for event in events {
             match event {
+                Event::Status(result) => match result {
+                    Ok(status) if status.valid() => {
+                        self.server_id = Some(status.endpoint_id);
+                        self.server_id_error = None;
+                    }
+                    Ok(_) => {
+                        self.server_id_error = Some("Invalid server ID".into());
+                    }
+                    Err(e) => self.server_id_error = Some(e),
+                },
                 Event::Deleted(ids, result) => {
                     self.deleting = false;
                     match result {
@@ -363,29 +456,65 @@ impl Reports {
                         Err(e) => self.list_error = Some(e),
                     }
                 }
-                Event::Reference(id, result) if id == self.selected => match result {
-                    Ok(data) if !data.is_empty() => {
-                        self.icons.paragraphs.clear();
-                        self.icons.catalog = Rc::new(crate::entities::Catalog::from_datasets(data));
-                        self.reference_error = None;
+                Event::Reference(id, result)
+                    if id == self.selected
+                        && !self.entries.iter().any(|e| e.id == id && !e.ready()) =>
+                {
+                    match result {
+                        Ok(data) if !data.is_empty() => {
+                            self.icons.paragraphs.clear();
+                            self.icons.catalog =
+                                Rc::new(crate::entities::Catalog::from_datasets(data));
+                            self.reference_error = None;
+                        }
+                        _ => self.reference_error = Some("Reference data unavailable".into()),
                     }
-                    _ => self.reference_error = Some("Reference data unavailable".into()),
-                },
+                }
                 Event::Defaults(result) => match result {
                     Ok(defaults) => self.defaults = Some(defaults),
                     Err(e) => self.chat_error = Some(e),
                 },
-                Event::List(result) => {
+                Event::List(generation, result) if generation == self.list_generation => {
                     self.list_loading = false;
+                    let first = !self.list_initialized;
+                    self.list_initialized = true;
                     match result {
                         Ok(v) => {
-                            self.checked.retain(|id| v.iter().any(|e| &e.id == id));
+                            let was_pending = self
+                                .entries
+                                .iter()
+                                .any(|e| e.id == self.selected && !e.ready());
+                            let now_pending = v.iter().any(|e| e.id == self.selected && !e.ready());
+                            self.checked
+                                .retain(|id| v.iter().any(|e| &e.id == id && e.deletable()));
                             self.entries = v;
+                            self.list_error = None;
+                            self.next_list_poll = ctx.input(|i| i.time)
+                                + if self.entries.iter().any(Entry::processing) {
+                                    1.
+                                } else {
+                                    3.
+                                };
+                            if now_pending {
+                                self.detail_loading = false;
+                                self.detail_error = None;
+                                self.detail = None;
+                            } else if !self.selected.is_empty() && (first || was_pending) {
+                                self.open(ctx, self.selected.clone());
+                            }
                         }
-                        Err(e) => self.list_error = Some(e),
+                        Err(e) => {
+                            self.list_error = Some(e);
+                            if first && !self.selected.is_empty() {
+                                self.open(ctx, self.selected.clone());
+                            }
+                        }
                     }
                 }
-                Event::Detail(id, result) if self.selected == id => {
+                Event::Detail(id, result)
+                    if self.selected == id
+                        && !self.entries.iter().any(|e| e.id == id && !e.ready()) =>
+                {
                     self.detail_loading = false;
                     match result.and_then(|report| Review::new(*report)) {
                         Ok(review) => {
@@ -403,8 +532,8 @@ impl Reports {
                 }
                 Event::ReviewIndex(id, result) if self.selected == id => {
                     if let Some(review) = self.detail.as_mut() {
-                        match result {
-                            Ok(index) => review.index = Some(index),
+                        match result.and_then(|index| crate::plugins::accept_index(review, index)) {
+                            Ok(()) => review.index_error = None,
                             Err(e) => review.index_error = Some(e),
                         }
                     }
@@ -412,6 +541,11 @@ impl Reports {
                 Event::Terrain(image) => {
                     self.icons.terrain = image
                         .map(|i| ctx.load_texture("dota-terrain", i, egui::TextureOptions::LINEAR));
+                    if self.icons.terrain.is_none() {
+                        self.icons.terrain_requested = false;
+                        self.icons.terrain_retry_at = ctx.input(|i| i.time) + 60.;
+                        ctx.request_repaint_after(Duration::from_secs(60));
+                    }
                 }
                 Event::Frame(report_id, cursor, result) if self.selected == report_id => {
                     let Some(review) = self.detail.as_mut() else {
@@ -430,7 +564,7 @@ impl Reports {
                             }
                         });
                         match state {
-                            Ok(value) => review.frame = Some(value),
+                            Ok(value) => review.accept_frame(cursor, value),
                             Err(e) => {
                                 review.failed_frame = true;
                                 self.detail_error = Some(e);
@@ -483,6 +617,17 @@ impl eframe::App for Reports {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.sync_hash(ctx);
         self.events(ctx);
+        let now = ctx.input(|i| i.time);
+        if now >= self.next_list_poll {
+            self.list(ctx);
+        }
+        ctx.request_repaint_after(Duration::from_secs_f64(
+            if self.list_loading || self.deleting {
+                1.
+            } else {
+                (self.next_list_poll - now).max(0.1)
+            },
+        ));
         let lang = self.lang;
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("reference-language"), lang));
         self.icons.inbox = self.inbox.clone();
@@ -491,7 +636,12 @@ impl eframe::App for Reports {
         let wide = ctx.content_rect().width() >= 780.;
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("DK2B").size(20.).color(MINT).strong());
+                ui.label(
+                    RichText::new("Buddy")
+                        .font(dota_review::theme::display(24.))
+                        .color(dota_review::theme::GOLD),
+                )
+                .on_hover_text(concat!("Report Server ", env!("CARGO_PKG_VERSION")));
                 ui.separator();
                 if !wide && !self.selected.is_empty() {
                     if ui.button(lang.text("‹ Reports")).clicked() {
@@ -525,6 +675,7 @@ impl eframe::App for Reports {
                                 }
                             }
                         });
+                    self.server_id_control(ui, false);
                 });
             });
             ui.add_space(3.);
@@ -538,7 +689,10 @@ impl eframe::App for Reports {
                         .strong(),
                 );
                 if ui
-                    .add_enabled(!self.list_loading, egui::Button::new("↻"))
+                    .add_enabled(
+                        !self.list_loading,
+                        egui::Button::new(crate::phosphor::glyph("arrow-clockwise")),
+                    )
                     .on_hover_text(lang.text("Refresh reports"))
                     .clicked()
                 {
@@ -546,14 +700,89 @@ impl eframe::App for Reports {
                 }
             });
             ui.separator();
+            let search_changed = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text(lang.text("Search reports"))
+                        .desired_width(f32::INFINITY),
+                )
+                .changed();
+            let old_game = self.game_filter.clone();
+            let old_reporter = self.reporter_filter.clone();
+            let mut games: Vec<_> = self.entries.iter().map(|e| e.game_id.as_str()).collect();
+            games.sort_unstable();
+            games.dedup();
+            let reporters=crate::report_filter::reporters(self.entries.iter().map(|e|e.nickname.as_deref()));
+            if !self.game_filter.is_empty() && !games.contains(&self.game_filter.as_str()) {
+                self.game_filter.clear();
+            }
+            if self.reporter_filter.as_ref().is_some_and(|r|!reporters.contains_key(r)) {
+                self.reporter_filter=None;
+            }
+            ui.horizontal(|ui|{
+                let width=((ui.available_width()-ui.spacing().item_spacing.x)/2.).max(50.);
+                let limit=(width/7.).floor().max(5.) as usize;
+                let game_selected=if self.game_filter.is_empty(){lang.text("All games")}else{game_label(&self.game_filter)};
+                egui::ComboBox::from_id_salt("report_game_filter")
+                    .selected_text(compact_filter_label(game_selected,limit))
+                    .width(width)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.game_filter,String::new(),lang.text("All games"));
+                        for game in games {ui.selectable_value(&mut self.game_filter,game.to_owned(),game_label(game));}
+                    }).response.on_hover_text(lang.text("Filter by game"));
+                let name=self.reporter_filter.as_ref().and_then(|r|reporters.get(r));
+                let selected_name=match name {
+                    Some(s) if s.is_empty()=>lang.text("Unknown reporter"),
+                    Some(s)=>s.as_str(),
+                    None=>lang.text("All reporters"),
+                };
+                egui::ComboBox::from_id_salt("report_reporter_filter")
+                    .selected_text(compact_filter_label(selected_name,limit))
+                    .width(width)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.reporter_filter,None,lang.text("All reporters"));
+                        for (key,name) in &reporters {
+                            ui.selectable_value(&mut self.reporter_filter,Some(key.clone()),if name.is_empty(){lang.text("Unknown reporter")}else{name});
+                        }
+                    }).response.on_hover_text(format!("{}: {}",lang.text("Filter by reporter"),selected_name));
+            });
+            if search_changed || old_game != self.game_filter || old_reporter != self.reporter_filter {
+                // Clear bulk selection when the visible scope changes, preventing deletion of hidden matches.
+                self.checked.clear();
+                self.confirm_delete = false;
+            }
+            let visible: Vec<usize> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, e)| {
+                    matches_filter(e, &self.search, &self.game_filter, self.reporter_filter.as_deref()).then_some(idx)
+                })
+                .collect();
+            let visible_count = visible.len();
+            ui.weak(format!("{visible_count} / {}", self.entries.len()));
             ui.add_enabled_ui(!self.deleting, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let mut all =
-                        !self.entries.is_empty() && self.checked.len() == self.entries.len();
-                    if ui.checkbox(&mut all, lang.text("All")).changed() {
+                    let mut eligible = visible
+                        .iter()
+                        .copied()
+                        .filter(|&idx| self.entries[idx].deletable())
+                        .peekable();
+                    let has_eligible = eligible.peek().is_some();
+                    let mut all = has_eligible
+                        && eligible
+                            .clone()
+                            .all(|idx| self.checked.contains(&self.entries[idx].id));
+                    if ui
+                        .add_enabled(
+                            has_eligible,
+                            egui::Checkbox::new(&mut all, lang.text("All")),
+                        )
+                        .changed()
+                    {
                         self.confirm_delete = false;
                         self.checked = if all {
-                            self.entries.iter().map(|e| e.id.clone()).collect()
+                            eligible.map(|idx| self.entries[idx].id.clone()).collect()
                         } else {
                             HashSet::new()
                         };
@@ -585,18 +814,20 @@ impl eframe::App for Reports {
                 view::skeleton(ui, lang.text("Loading reports…"), 4);
             } else if self.entries.is_empty() && self.list_error.is_none() {
                 ui.weak(lang.text("No reports yet"));
+            } else if visible.is_empty() && self.list_error.is_none() {
+                ui.weak(lang.text("No matching reports"));
             }
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .show_rows(ui, 53., self.entries.len(), |ui, range| {
+                .show_rows(ui, 53., visible.len(), |ui, range| {
                     for index in range {
-                        let item = &self.entries[index];
+                        let item = &self.entries[visible[index]];
                         ui.push_id(&item.id, |ui| {
                             ui.horizontal(|ui| {
                                 let mut checked = self.checked.contains(&item.id);
                                 if ui
                                     .add_enabled(
-                                        !self.deleting,
+                                        !self.deleting && item.deletable(),
                                         egui::Checkbox::without_text(&mut checked),
                                     )
                                     .changed()
@@ -614,6 +845,7 @@ impl eframe::App for Reports {
                                     item.id == self.selected,
                                     &mut self.icons,
                                     &self.inbox,
+                                    lang,
                                 ) {
                                     selected = Some(item.id.clone());
                                 }
@@ -643,8 +875,23 @@ impl eframe::App for Reports {
         let mut refresh_chat = false;
         let mut reopen = false;
         egui::CentralPanel::default().show(ctx, |ui| {
+            if let Some(entry) = self
+                .entries
+                .iter()
+                .find(|e| e.id == self.selected && !e.ready())
+            {
+                let description = format!(
+                    "{} | {} | {}",
+                    entry.nickname.as_deref().unwrap_or(""),
+                    crate::review::entity_name(&entry.hero),
+                    view::status_label(entry, lang)
+                );
+                let _ = self.surface.set_attribute("aria-label", &description);
+                view::pending_report(ui, entry, lang, &mut self.icons, &self.inbox);
+                return;
+            }
             if self.detail_loading {
-                view::skeleton(ui, lang.text("Loading match…"), 5);
+                view::loading_card(ui, Some(lang.text("Loading match…")));
                 return;
             }
             if let Some(err) = &self.detail_error {
@@ -664,6 +911,10 @@ impl eframe::App for Reports {
                 }
                 return;
             };
+            if crate::plugins::full_view(&detail.report.game_id) {
+                crate::plugins::snapshot(ui, detail, lang, &mut self.icons, &self.inbox);
+                return;
+            }
             crate::plugins::header(ui, detail, lang, &mut self.icons, &self.inbox);
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Match, lang.text("Snapshot"));
@@ -674,12 +925,14 @@ impl eframe::App for Reports {
                     refresh_chat = true;
                 }
                 if detail.report.chat.is_some() {
-                    ui.selectable_value(&mut self.tab, Tab::Player, lang.text("Player chat"));
+                    ui.selectable_value(&mut self.tab, Tab::Player, lang.text("Player AI chat"));
                 }
             });
             ui.separator();
             match self.tab {
-                Tab::Match => crate::plugins::snapshot(ui, detail, lang, &mut self.icons, &self.inbox),
+                Tab::Match => {
+                    crate::plugins::snapshot(ui, detail, lang, &mut self.icons, &self.inbox)
+                }
                 Tab::Player => view::player_chat(ui, detail, lang, &mut self.icons, &self.inbox),
                 Tab::Analyst => {
                     if let Some(e) = &self.chat_error {
@@ -706,7 +959,8 @@ impl eframe::App for Reports {
             self.open(ctx, self.selected.clone());
         }
         if let Some(r) = self.detail.as_mut() {
-            if r.frame.is_none() && r.loading.is_none() && !r.failed_frame {
+            if r.needs_frame() {
+                self.detail_error = None;
                 let cursor = r.cursor;
                 let id = self.selected.clone();
                 let query = cursor
@@ -727,7 +981,11 @@ impl eframe::App for Reports {
                     doc.set_title(&title);
                 }
                 let description = if r.frame.is_some() {
-                    format!("{title} · {} #{}", lang.text("Packet"), r.cursor.packet_id)
+                    format!(
+                        "{title} · {} #{}",
+                        lang.text("Packet"),
+                        r.displayed_cursor().packet_id
+                    )
                 } else {
                     title
                 };
@@ -762,6 +1020,71 @@ impl Drop for Reports {
 }
 
 impl Reports {
+    fn server_id_control(&mut self, ui: &mut Ui, full: bool) {
+        let lang = self.lang;
+        let time = ui.input(|i| i.time);
+        if let Some(id) = self.server_id.as_ref() {
+            let copied = time < self.server_id_copied_until;
+            let label = if copied {
+                format!(
+                    "{} {}",
+                    crate::phosphor::glyph("check"),
+                    lang.text("Copied")
+                )
+            } else if full {
+                format!(
+                    "{} {}",
+                    crate::phosphor::glyph("copy"),
+                    lang.text("Copy server ID")
+                )
+            } else {
+                format!(
+                    "{} ID {}…{}",
+                    crate::phosphor::glyph("copy"),
+                    &id[..8],
+                    &id[id.len() - 4..]
+                )
+            };
+            if full {
+                ui.label(RichText::new(lang.text("Server ID")).strong());
+                ui.add(
+                    egui::TextEdit::multiline(&mut id.as_str())
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(2)
+                        .desired_width(ui.available_width())
+                        .interactive(true),
+                );
+            }
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(label).size(12.).color(if copied {
+                        MINT
+                    } else {
+                        dota_review::theme::GOLD
+                    }))
+                    .frame(false),
+                )
+                .on_hover_text(format!("{}\n{id}", lang.text("Copy server ID")))
+                .clicked()
+            {
+                ui.ctx().copy_text(id.clone());
+                self.server_id_copied_until = time + 2.;
+                ui.ctx().request_repaint_after(Duration::from_secs(2));
+            }
+        } else {
+            let label = if self.server_id_error.is_some() {
+                "Server ID unavailable"
+            } else {
+                "Server ID…"
+            };
+            if ui.small_button(lang.text(label)).clicked() {
+                self.server_id_error = None;
+                net::get(ui.ctx(), &self.inbox, "/api/status".into(), Event::Status);
+            }
+        }
+    }
+}
+impl Reports {
     fn settings(&mut self, ctx: &Context) {
         let lang = self.lang;
         let mut open = self.settings_open;
@@ -771,6 +1094,8 @@ impl Reports {
             .default_width(370.).max_width((ctx.content_rect().width() - 32.).max(120.))
             .resizable(false).collapsible(false).show(ctx, |ui| {
                 ui.set_max_width((ctx.content_rect().width() - 64.).clamp(120., 370.));
+                self.server_id_control(ui,true);
+                ui.separator();
                 ui.label(lang.text("Provider"));
                 let previous = self.ai_edit.provider.clone();
                 egui::ComboBox::from_id_salt("ai_provider").width(ui.available_width())
@@ -872,6 +1197,8 @@ impl Reports {
                         .clicked()
                     {
                         self.deleting = true;
+                        self.list_generation = self.list_generation.wrapping_add(1);
+                        self.list_loading = false;
                         self.list_error = None;
                         net::delete(ctx, &self.inbox, self.checked.iter().cloned().collect());
                         self.confirm_delete = false;
@@ -910,7 +1237,10 @@ pub struct ReviewCatalog<'a> {
     pub icons: RefCell<Icons>,
 }
 impl Icons {
-    pub fn review_catalog<'a>(&self, reference: Option<&'a serde_json::Value>) -> ReviewCatalog<'a> {
+    pub fn review_catalog<'a>(
+        &self,
+        reference: Option<&'a serde_json::Value>,
+    ) -> ReviewCatalog<'a> {
         ReviewCatalog {
             catalog: self.catalog.clone(),
             reference,
@@ -927,8 +1257,10 @@ impl Icons {
         ctx: &Context,
         raw: &serde_json::Value,
     ) -> Option<dota_review::review_map::MapBackground> {
-        dota_review::review_map::verified_build(raw)?;
-        if !self.terrain_requested {
+        if !dota_review::review_map::standard_map(raw) {
+            return None;
+        }
+        if !self.terrain_requested && ctx.input(|i| i.time) >= self.terrain_retry_at {
             self.terrain_requested = true;
             net::terrain(ctx, &self.inbox);
         }
@@ -978,7 +1310,17 @@ impl dota_review::icons::Catalog for ReviewCatalog<'_> {
         response.clone().on_hover_ui(|ui| {
             let pinned = self
                 .reference
-                .filter(|r| r["verified"] == true && r["version"] == snapshot["dk2b_game_version"] && self.catalog.definition(&crate::entities::Entity{kind:"heroes".into(),name:name.into()}).is_some())
+                .filter(|r| {
+                    r["verified"] == true
+                        && r["version"] == snapshot["dk2b_game_version"]
+                        && self
+                            .catalog
+                            .definition(&crate::entities::Entity {
+                                kind: "heroes".into(),
+                                name: name.into(),
+                            })
+                            .is_some()
+                })
                 .map(|r| (&r["items"], &r["abilities"]));
             let stats =
                 crate::entity_tooltip::HeroStats::from_snapshot(snapshot, &self.catalog, pinned);

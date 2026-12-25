@@ -13,7 +13,7 @@ if (typeof WebSocket === "undefined") {
     process.exit(child.status ?? 1);
 }
 const { values: opt } = parseArgs({ options: Object.fromEntries(
-    ["url", "packet-id", "clock", "hero", "browser", "screenshots"].map(k => [k, {type:"string"}])) });
+    ["url", "packet-id", "clock", "hero", "browser", "screenshots", "expect-pending"].map(k => [k, {type:"string"}])) });
 for (const name of ["url", "packet-id", "clock", "hero"]) {
     if (!opt[name]) throw Error(`Missing --${name}`);
 }
@@ -127,7 +127,8 @@ try {
         }
         assert.fail("Timeline did not load packet "+packet.id+" at "+expectedClock+"; last response "+packets.at(-1)?.url);
     }
-    for(const [width,height] of [[1190,800],[390,710]]){
+    let pendingSeen=false;
+    for(const [width,height] of [[1920,980],[1190,800],[390,710]]){
         packets.length=0; reviewLoaded=false;
         await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
         // Leaving the document ensures both sizes independently restore the bookmarked packet.
@@ -144,6 +145,15 @@ try {
                 status:document.getElementById("startup")?.textContent
             })`,returnByValue:true});
             lastState=data.result.value || {};
+            if(opt["expect-pending"] && !pendingSeen && /Queued for processing|Processing report/.test(lastState.rendered || "")) {
+                assert.equal(packets.length,0,"Pending report requested a snapshot prematurely");
+                assert.equal(reviewLoaded,false,"Pending report requested review index prematurely");
+                pendingSeen=true;
+                if(opt.screenshots){
+                    const image=await cdp("Page.captureScreenshot",{format:"png"});
+                    await writeFile(path.join(opt.screenshots,"reports-pending.png"),Buffer.from(image.data,"base64"));
+                }
+            }
             const right=packets.some(r=>r.status===200 &&
                 r.url.pathname.endsWith("/packets/"+opt["packet-id"]) &&
                 Number(r.url.searchParams.get("clock"))===seconds);
@@ -184,6 +194,7 @@ try {
         }
         console.log(`PASS browser ${width}×${height}: ${lastState.title}, packet ${opt["packet-id"]}`);
     }
+    if(opt["expect-pending"]) assert(pendingSeen,"Browser never displayed the queued/processing report");
     assert.equal(errors.length,0,errors.join("\n"));
 } finally {
     if (ws && ws.readyState===WebSocket.OPEN) ws.close();

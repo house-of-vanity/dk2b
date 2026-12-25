@@ -7,10 +7,19 @@ pub struct MapBackground {
     pub min_y: f64,
     pub max_y: f64,
     pub label: String,
+    pub approximate: bool,
 }
 
 pub fn verified_build(raw: &Value) -> Option<&'static str> {
     crate::lanes::verified_742a_build(raw)
+}
+pub fn standard_map(raw: &Value) -> bool {
+    raw["map"]["name"]
+        .as_str()
+        .is_none_or(|name| matches!(name, "dota" | "dota_8" | "start"))
+        && raw["map"]["customgamename"]
+            .as_str()
+            .is_none_or(str::is_empty)
 }
 pub fn technical_label(raw: &Value) -> (String, String) {
     let build = raw["dk2b_game_version"]["client"]
@@ -23,6 +32,8 @@ pub fn technical_label(raw: &Value) -> (String, String) {
     };
     let detail = if let Some(build) = verified_build(raw) {
         format!("7.42 terrain reference / 7.42a build {build}")
+    } else if standard_map(raw) {
+        "Approximate 7.42 terrain reference when available; recorded build unverified".into()
     } else {
         "World-coordinate schematic (+/- 10000, not game terrain)".into()
     };
@@ -66,13 +77,40 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<ColorImage> {
 }
 
 pub fn background(texture: TextureId, raw: &Value) -> Option<MapBackground> {
-    let build = verified_build(raw)?;
+    if !standard_map(raw) {
+        return None;
+    }
+    let build = verified_build(raw);
     Some(MapBackground {
         texture,
         min_x: MIN_X,
         max_x: MAX_X,
         min_y: MIN_Y,
         max_y: MAX_Y,
-        label: format!("7.42 terrain reference / 7.42a build {build}"),
+        label: build.map_or_else(
+            || "7.42 reference map; recorded terrain may differ".into(),
+            |build| format!("7.42 terrain reference / 7.42a build {build}"),
+        ),
+        approximate: build.is_none(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn standard_unknown_uses_labeled_reference_but_custom_maps_do_not() {
+        let texture = TextureId::Managed(1);
+        let unknown = serde_json::json!({"map":{"name":"dota"}});
+        assert!(background(texture, &unknown).unwrap().approximate);
+        let known = serde_json::json!({"map":{"name":"dota"},"dk2b_game_version":{"client":"7052","server":"7052","revision":"11365878"}});
+        assert!(!background(texture, &known).unwrap().approximate);
+        assert!(
+            background(
+                texture,
+                &serde_json::json!({"map":{"name":"dota","customgamename":"arcade"}})
+            )
+            .is_none()
+        );
+    }
 }

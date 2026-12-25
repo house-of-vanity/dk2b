@@ -20,7 +20,7 @@ pub enum OverviewColumn {
 }
 
 /// Keep the square map and a minimum readable stats column. On wide
-/// windows the recommendation log gets its own compact central column;
+/// windows the recommendation log gets its own compact right column;
 /// on narrow windows its anchored popover preserves the two-column layout.
 pub fn overview_columns(ui: &mut Ui, live: bool, mut render: impl FnMut(&mut Ui, OverviewColumn)) {
     let area = ui.available_rect_before_wrap();
@@ -38,11 +38,27 @@ pub fn overview_columns(ui: &mut Ui, live: bool, mut render: impl FnMut(&mut Ui,
         .max(280.)
         .min(width - 490. - log - between);
     let left = width - right - log - between;
+    #[cfg(any(test, debug_assertions, feature = "test-probes"))]
+    ui.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new("overview-log-column"),
+            (log > 0.).then(|| {
+                egui::Rect::from_min_size(
+                    area.min + egui::vec2(left + right + 2. * gap, 0.),
+                    egui::vec2(log, height),
+                )
+            }),
+        )
+    });
     let mut measured = egui::Rect::from_min_size(area.min, egui::vec2(width, 0.));
     let mut columns = vec![(0., left, OverviewColumn::Stats)];
     if log > 0. {
-        columns.push((left + gap, log, OverviewColumn::Recommendations));
-        columns.push((left + gap + log + gap, right, OverviewColumn::Map));
+        columns.push((left + gap, right, OverviewColumn::Map));
+        columns.push((
+            left + gap + right + gap,
+            log,
+            OverviewColumn::Recommendations,
+        ));
     } else {
         columns.push((left + gap, right, OverviewColumn::MapWithLog));
     }

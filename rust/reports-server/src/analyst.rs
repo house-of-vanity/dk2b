@@ -24,6 +24,13 @@ pub async fn launch(
     workdir: &Path,
     settings: dk2b_report_types::AnalystSettings,
 ) -> Result<i64> {
+    let report = crate::db::metadata(db, id)
+        .await?
+        .context("Report not found")?;
+    ensure!(
+        crate::plugins::for_report(&report)?.analyst_enabled,
+        "Analyst tools are not available for this game"
+    );
     let config = selected_config(&settings)?;
     let question = question.trim();
     ensure!(

@@ -419,7 +419,7 @@ impl Threat {
                 Mechanic::Mobility => "mechanic.escape",
             });
             return language.format(
-                "Situational against {0}’s {1} at their observed {2}/{3} K/D.",
+                "Situational against {0}’s {1} at {2}/{3} K/D.",
                 &[hero, mechanic.into(), k.to_string(), d.to_string()],
             );
         }

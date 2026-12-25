@@ -9,7 +9,7 @@ use crate::{
 use dk2b_report_types::{ArchiveTimeline, LocalCombatKind, Packet, Report};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub const INDEX_VERSION: u32 = 1;
+pub const INDEX_VERSION: u32 = 2;
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ReviewIndex {

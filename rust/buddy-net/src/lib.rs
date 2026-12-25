@@ -25,6 +25,28 @@ pub mod device_identity;
 pub mod invites;
 pub mod recordings;
 
+/// Outbound-only, ephemeral endpoint for a user-requested health check.
+pub async fn probe_endpoint() -> Result<Endpoint> {
+    let endpoint = Endpoint::builder(presets::N0).bind().await?;
+    if let Ok(mdns) = MdnsAddressLookup::builder()
+        .service_name("dk2b-party")
+        .build(endpoint.id())
+    {
+        endpoint.address_lookup()?.add(mdns);
+    }
+    Ok(endpoint)
+}
+
+/// Outbound-only report identity; it carries no party or recording ALPN.
+pub async fn report_endpoint(dir: &Path) -> Result<Endpoint> {
+    fs::create_dir_all(dir)?;
+    let endpoint = Endpoint::builder(presets::N0).secret_key(identity(dir)?).bind().await?;
+    if let Ok(mdns) = MdnsAddressLookup::builder().service_name("dk2b-party").build(endpoint.id()) {
+        endpoint.address_lookup()?.add(mdns);
+    }
+    Ok(endpoint)
+}
+
 /// Typed JSON RPC for game adapters; authorization remains with each protocol.
 pub async fn request_json<Q: serde::Serialize, R: serde::de::DeserializeOwned>(
     net: &Transport,

@@ -399,7 +399,7 @@ No reports yet	Пока нет отчётов
 No saved data for this match. Wait for GSI data or select a recorded match.	Для матча пока нет записанных данных. Дождитесь пакета GSI или выберите сохранённый матч.
 No saved partners yet	Сохранённых напарников пока нет
 No selected match	Матч не выбран
-No spells observed	Нет данных о способностях
+No spell data	Нет данных о способностях
 No target	No target
 None	None
 Nonstandard map excluded: {0}	Нестандартная карта пропущена: {0}
@@ -575,7 +575,7 @@ Simulation produced no overlay	Симуляция не сформировала 
 Simulation request ID already belongs to another cursor	Этот запрос относится к другому снимку матча.
 Simulation request was used for another snapshot	Этот запрос относится к другому снимку матча.
 Single Draft	Одиночный драфт
-Situational against {0}’s {1} at their observed {2}/{3} K/D.	По ситуации против {1} {0}. У героя {2}/{3} по убийствам и смертям.
+Situational against {0}’s {1} at {2}/{3} K/D.	По ситуации против {1} {0}, K/D {2}/{3}.
 Slow	Slow
 SMOKE	СМОК
 Snapshot	Снимок
@@ -4566,7 +4566,7 @@ Gold and experience per minute.	Золото и опыт в минуту.
 Open the hero picker from a small button.	Компактная кнопка открытия окна драфта.
 Refresh all active recommendation tasks.	Обновить все активные рекомендации.
 Live game connection indicator.	Индикатор подключения к игре.
-Observed Roshan location, available to conditions.	Наблюдаемое положение Рошана. Можно использовать в условиях.
+Roshan location, available to conditions.	Положение Рошана для условий.
 Display a game field or another block's output.	Значение из игры или другого блока.
 Your own caption or note.	Свой заголовок или заметка.
 Leave space between blocks.	Отступ между блоками.
@@ -4687,48 +4687,45 @@ Invalid invite identity signature	Подпись кода недействите
 Invalid invite record	Недействительная запись кода
 Invalid invite expiry	Недействительный срок действия кода
 Show overlay	Показывать оверлей
-Observed kills and deaths may be incomplete	Убийства и смерти могут быть записаны неполно
-No observed data	Нет данных
+Partial kill/death data	Неполные данные убийств и смертей
 Match graphs	Графики матча
 Team gold lead	Разница в золоте
 Team kill lead	Разница по убийствам
-First observed in inventory	Впервые замечено в инвентаре
 Item acquisitions	Появление предметов
 Spell status at death	Спеллы в момент смерти
-Observed ready for {0}	Готов наблюдался {0}
+Ready for {0}	Готово {0}
 Movement and item timings	Маршрут и предметы
-No observed hero positions	Нет координат героя
-Observed-position map (normalized, not game terrain)	Карта наблюдаемых позиций (схема, не ландшафт)
-Observed death position	Место смерти
-Observed hero position	Позиция героя
-Observed alive time by location	Время в живых по зонам
+No hero positions	Нет позиций героев
+Position map (schematic)	Схема позиций
+Death position	Место смерти
+Hero position	Позиция героя
+Alive time by location	Время жизни по зонам
 Insufficient continuous observations	Недостаточно данных
 Top lane	Верхняя линия
 Mid lane	Средняя линия
 Bottom lane	Нижняя линия
 Location not classified	Зона не определена
 Unknown location	Неизвестное место
-First observed item appearances	Первые появления предметов
 Not confirmed purchase times; starting inventory excluded	Время покупки не подтверждено; стартовый инвентарь исключён
-No new durable items observed	Новых постоянных предметов не замечено
-Heat: observed position time through selected snapshot (15 s buckets)	Тепловая карта: время присутствия до снимка (15 с)
+No new items	Нет новых предметов
+Heat: time spent by location (15 s intervals)	Тепло: время по зонам (15 с)
 Earlier heat samples omitted (sample limit)	Ранние точки опущены (лимит)
 Totals across recorded match	Всего за матч
-Last observed alive at {0}	Последний снимок живого {0}
-First observed dead at {0}	Первый снимок мёртвого {0}
-Cooldown ended {0} ago (observed)	Кулдаун окончился {0} назад (наблюдение)
+Alive at {0}	Жив в {0}
+Death at {0}	Смерть в {0}
+Cooldown ended {0} ago	Перезарядка завершилась {0} назад
 World-coordinate schematic (+/- 10000, not game terrain)	Схема мировых координат (+/- 10000, не ландшафт)
 Heat intensity (relative dwell)	Плотность присутствия
-Observed minimum	Минимум по логу
+Minimum	Минимум
 Total gold	Всего золота
 Final recorded stats	Итоговые записанные данные
-Last observed at {0}	Последнее наблюдение {0}
+Time {0}	Время {0}
 Kills	Убийства
 Deaths	Смерти
 Assists	Помощь
 Other	Прочее
 Known locations only	Только известные позиции
-Compared with observed teammates	Сравнение с известными данными команды
+Compared with teammates	Сравнение с союзниками
 Open overlay editor	Открыть редактор оверлея
 Generate code	Создать код
 Generate invite code	Создать код приглашения
@@ -4736,7 +4733,7 @@ Copy invite code	Копировать код приглашения
 Invite friend	Пригласить друга
 Add friend	Добавить друга
 Report uploads require plugin support.	Загрузка отчётов требует поддержки плагина.
-Recommendation history	История рекомендаций
+AI recommendation history	История рекомендаций ИИ
 No recorded recommendations yet.	Пока нет записанных рекомендаций.
 Jump to recommendation	Перейти к рекомендации
 Earlier recommendations omitted (display limit)	Ранние рекомендации скрыты (лимит отображения)
@@ -4748,3 +4745,121 @@ Off cooldown	Без кулдауна
 Estimated from earlier cooldown	Расчёт по предыдущему наблюдению
 Item appearance	Появление предметов
 Location time through selected snapshot (15 s buckets)	Время до выбранного кадра (интервалы по 15 с)
+Search reports	Поиск отчётов
+All games	Все игры
+No matching reports	Нет подходящих отчётов
+Approximate map (7.42 reference)	Примерная карта (версия 7.42)
+Cooldown or charge evidence	По кулдауну или расходу заряда
+Likely movement item	Вероятная причина перемещения
+Queued for processing	В очереди на обработку
+Processing report	Обработка отчёта
+Report processing failed	Ошибка обработки отчёта
+Archive received; analysis is running in the background.	Архив принят; анализ выполняется в фоне.
+Original archive retained.	Исходный архив сохранён.
+Received at	Получен
+Report processing failed; original archive retained	Ошибка обработки; исходный архив сохранён
+Overview	Обзор
+Combat	Бой
+Economy	Экономика
+Items & casts	Предметы и способности
+Movement	Перемещения
+Objectives	События
+Offline replay	Офлайн-реплей
+Hero	Герой
+Hero damage	Урон героям
+Damage taken	Полученный урон
+Hero healing	Лечение героев
+Building damage	Урон строениям
+Damage mix	Типы урона
+Other damage	Другой урон
+Attributed replay combat events (real heroes, no illusion damage attribution).	Подтверждённые боевые события реплея (урон иллюзий не приписывается владельцу).
+— = unavailable in replay	— = нет данных в реплее
+Logged disable durations; overlapping effects are not deduplicated.	Записанные длительности контроля; перекрывающиеся эффекты не вычитаются.
+Slow duration	Длительность замедлений
+Silences	Безмолвия
+Roots	Обездвиживания
+Net worth and cumulative experience from the ten-player replay snapshots.	Стоимость имущества и накопленный опыт десяти игроков по реплею.
+Net worth	Общая стоимость
+Total XP	Всего опыта
+Team net worth	Стоимость команды
+Team XP	Опыт команды
+Last hits	Добивания
+Denies	Денаи
+No such observations in replay	В реплее такие данные отсутствуют
+Counts of logged ability casts, item uses and purchases; not inferred from inventory changes.	Число применений способностей, предметов и покупок по журналу событий, а не по изменению инвентаря.
+Ability casts	Применения способностей
+Item uses	Применения предметов
+Purchases	Покупки
+No attributed events	Нет атрибутированных событий
+More	Ещё
+Travel distance excludes teleports and recording gaps.	Дистанция без телепортов и пропусков.
+Distance (map units)	Расстояние (ед. карты)
+Alive time	Время жизни
+Moving share	Доля движения
+Position jumps	Скачки позиции
+Recorded objective events. Select a timestamp to inspect that moment.	События по реплею. Нажмите время для перехода к моменту.
+Building destroyed	Уничтожение строения
+Roshan slain	Рошан убит
+Aegis taken	Подобран Aegis
+First blood	Первая кровь
+Rune picked up	Подобрана руна
+Buyback	Выкуп
+Camp stacked	Стаки крипов
+Team / hero	Команда / герой
+Objective list truncated	Список событий сокращён
+Full match	Весь матч
+Unattributed events	События без точной привязки
+Time	Время
+Event	Событие
+Target	Цель
+No offline replay - download in Dota	Нет офлайн-реплея — скачайте в Dota
+Parsing offline replay	Разбор офлайн-реплея
+Offline replay analytics applied	Аналитика реплея применена
+Replay parsing failed - click to retry	Ошибка разбора реплея — нажмите для повтора
+Team rank	Место в команде
+Unknown action name	Неизвестное название
+Observer wards	Обсервера
+Sentry wards	Сентри
+Wards destroyed	Варды уничтожены
+Camps stacked	Стаков лагерей
+Creeps stacked	Стаков крипов
+Rune pickups	Руны
+Tower kills	Башни
+Roshan kills	Рошаны
+Objective timeline	Хронология событий
+Team objective totals	Цели команд
+Logged team events	События команд
+Inspect this moment	Перейти к моменту
+Metric	Показатель
+Sort by	Сортировать по
+Optional comment	Комментарий (необязательно)
+Sort ascending	По возрастанию
+Sort descending	По убыванию
+Sort by this column	Сортировать по столбцу
+All shown	Все показаны
+Team combat totals	Боевые итоги команд
+Team damage composition	Типы урона команд
+Team control totals	Контроль команд
+Stun sources	Станы / применения
+Total	Всего
+Building	Здание
+Aegis	Аегис
+Rune	Руна
+Stack	Стак
+Chat	Чат
+All messages	Все сообщения
+All chat	Общий чат
+Team chat	Командный чат
+Chat Wheel	Колесо чата
+Player messages recorded in the replay.	Сообщения игроков из реплея.
+No messages in replay	Сообщений нет
+Chat list truncated	Список сообщений сокращён
+Include game chat and my AI chat	Включить игровой чат и мой чат с ИИ
+Player AI chat	Чат игрока с ИИ
+Opening offline replay	Открытие офлайн-реплея
+Indexing replay analytics	Индексация аналитики реплея
+Saving replay analytics	Сохранение аналитики реплея
+All reporters	Все отправители
+Unknown reporter	Неизвестный отправитель
+Filter by game	Фильтр по игре
+Filter by reporter	Фильтр по отправителю

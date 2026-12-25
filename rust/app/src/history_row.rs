@@ -4,7 +4,6 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui};
 
 pub const HEIGHT: f32 = 40.0;
 const SECONDARY: Color32 = Color32::from_rgb(184, 164, 146);
-const ACTIVE: Color32 = Color32::from_rgb(116, 229, 190);
 
 pub fn hero_name(hero: &str, catalog: &ChatText, language: Language) -> String {
     let key = hero.trim_start_matches("npc_dota_hero_");
@@ -42,22 +41,7 @@ fn age(ms: i64, language: Language) -> String {
 }
 
 pub(super) fn mode_label(game: &MatchSummary, language: Language) -> String {
-    let mode = match game.mode.as_str() {
-        "Local bots / test" => language.text("Local bots"),
-        s if s.starts_with("Mode unavailable") => language.text("Online match"),
-        "All Pick" => language.text("All Pick"),
-        "Ranked All Pick" => language.text("Ranked All Pick"),
-        "Captains Mode" => language.text("Captains Mode"),
-        "Random Draft" => language.text("Random Draft"),
-        "Single Draft" => language.text("Single Draft"),
-        "All Random" => language.text("All Random"),
-        "Turbo" => language.text("Turbo"),
-        s => s,
-    };
-    match mode.strip_prefix("Mode ") {
-        Some(code) => format!("{} {code}", language.text("Mode")),
-        None => mode.to_owned(),
-    }
+    dota_review::dashboard::mode_label(&game.mode, language)
 }
 
 pub(super) fn outcome(
@@ -65,12 +49,7 @@ pub(super) fn outcome(
     live: bool,
     language: Language,
 ) -> (&'static str, Color32) {
-    match game.result.as_str() {
-        "Win" => (language.text("Victory"), ACTIVE),
-        "Loss" => (language.text("Defeat"), Color32::from_rgb(239, 146, 138)),
-        _ if live => (language.text("Live"), ACTIVE),
-        _ => (language.text("Partial"), SECONDARY),
-    }
+    dota_review::dashboard::outcome(&game.result, live, language)
 }
 
 pub fn show(
@@ -114,6 +93,28 @@ pub fn show(
             SECONDARY,
         );
     }
+    let mut replay_hovered = false;
+    if !live && game.dota_match_id.parse::<u64>().is_ok_and(|id| id > 0) {
+        let c = egui::pos2(art.right() - 4., art.top() + 4.);
+        if game.offline_replay != crate::model::OfflineReplayStatus::Missing {
+            paint_replay_indicator(
+                ui,
+                &p,
+                c,
+                5.,
+                game.offline_replay,
+                game.offline_replay_progress,
+            );
+            let hit = Rect::from_center_size(c, egui::vec2(14., 14.));
+            let badge = ui.interact(hit, response.id.with("replay_progress"), Sense::hover());
+            replay_hovered = badge.hovered();
+            badge.on_hover_text(replay_indicator_hint(
+                language,
+                game.offline_replay,
+                game.offline_replay_progress,
+            ));
+        }
+    }
     let mode = mode_label(game, language);
     let (result, color) = outcome(game, live, language);
     let result_box = p.text(
@@ -123,7 +124,7 @@ pub fn show(
         FontId::proportional(11.0),
         color,
     );
-    if !key.is_empty() && key != "base" {
+    if !replay_hovered && !key.is_empty() && key != "base" {
         catalog.attach_tooltip(&response, art, "heroes", key, None);
     }
     let clock = game
@@ -164,4 +165,85 @@ pub fn show(
         )
     });
     response.clicked()
+}
+
+/// Draw the same circular status in the compact match row and the review header.
+pub(crate) fn paint_replay_indicator(
+    ui: &Ui,
+    p: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    status: crate::model::OfflineReplayStatus,
+    progress: Option<crate::model::OfflineReplayProgress>,
+) {
+    use crate::model::OfflineReplayStatus::*;
+    const GREEN: Color32 = Color32::from_rgb(81, 210, 157);
+    const GRAY: Color32 = Color32::from_rgb(102, 99, 93);
+    const RED: Color32 = Color32::from_rgb(236, 111, 105);
+    let width = 1.8_f32;
+    match status {
+        Ready => {
+            p.circle_filled(center, radius, GREEN);
+        }
+        Missing => {
+            p.circle_stroke(center, radius, egui::Stroke::new(width, GRAY));
+        }
+        Failed => {
+            p.circle_stroke(center, radius, egui::Stroke::new(width, RED));
+        }
+        Processing => {
+            p.circle_filled(center, radius + 1., Color32::from_black_alpha(105));
+            p.circle_stroke(center, radius, egui::Stroke::new(width, GRAY));
+            if let Some(value) = progress.and_then(|p| p.percent) {
+                let fraction = (value.min(99) as f32) / 100.;
+                if fraction > 0. {
+                    let segments = (fraction * 40.).ceil().max(1.) as usize;
+                    let points = (0..=segments)
+                        .map(|i| {
+                            let theta = -std::f32::consts::FRAC_PI_2
+                                + std::f32::consts::TAU * fraction * i as f32 / segments as f32;
+                            center + egui::vec2(theta.cos(), theta.sin()) * radius
+                        })
+                        .collect();
+                    p.add(egui::Shape::line(points, egui::Stroke::new(width, GREEN)));
+                }
+            } else {
+                let time = ui.input(|i| i.time);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(70));
+                p.circle_stroke(
+                    center,
+                    radius,
+                    egui::Stroke::new(
+                        width,
+                        GREEN.gamma_multiply((0.4 + 0.6 * (time * 5.).sin().abs()) as f32),
+                    ),
+                );
+            }
+        }
+    }
+}
+pub(crate) fn replay_indicator_hint(
+    l: Language,
+    status: crate::model::OfflineReplayStatus,
+    progress: Option<crate::model::OfflineReplayProgress>,
+) -> String {
+    use crate::model::{OfflineReplayStage, OfflineReplayStatus::*};
+    match status {
+        Missing => l.text("No offline replay - download in Dota").into(),
+        Failed => l.text("Replay parsing failed - click to retry").into(),
+        Ready => format!("100% · {}", l.text("Offline replay analytics applied")),
+        Processing => {
+            let stage = match progress.map(|p| p.stage) {
+                Some(OfflineReplayStage::Opening) => l.text("Opening offline replay"),
+                Some(OfflineReplayStage::Indexing) => l.text("Indexing replay analytics"),
+                Some(OfflineReplayStage::Persisting) => l.text("Saving replay analytics"),
+                _ => l.text("Parsing offline replay"),
+            };
+            progress
+                .and_then(|p| p.percent)
+                .map(|n| format!("{n}% · {stage}"))
+                .unwrap_or_else(|| stage.into())
+        }
+    }
 }

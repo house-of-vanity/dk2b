@@ -6,6 +6,8 @@ mod app;
 mod net;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod review;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod report_filter;
 #[cfg(target_arch = "wasm32")]
 mod view;
 

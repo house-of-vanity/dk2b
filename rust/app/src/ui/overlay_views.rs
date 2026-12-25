@@ -1,7 +1,6 @@
 //! One phase resolver and renderer for every external overlay view. Views consume
 //! the same live snapshot; changing presentation never starts/stops telemetry.
 use super::*;
-use crate::icons::Icons;
 use crate::overlay_dashboard::MINT;
 use egui::{Align2, FontId, Rect, Sense};
 
@@ -511,57 +510,7 @@ impl BuddyApp {
     }
 }
 
-pub(super) fn hero_tile(
-    ui: &egui::Ui,
-    icons: &mut Icons,
-    rect: Rect,
-    hero: Option<&str>,
-    slot: u8,
-    hovered: bool,
-) {
-    ui.painter()
-        .rect_filled(rect, 1., Color32::from_rgb(39, 32, 32));
-    if let Some(texture) = hero.and_then(|id| icons.get(ui.ctx(), "heroes", id)) {
-        let size = texture.size_vec2();
-        let aspect = rect.aspect_ratio() / (size.x / size.y);
-        let uv = if aspect < 1. {
-            Rect::from_min_max(
-                egui::pos2((1. - aspect) / 2., 0.),
-                egui::pos2((1. + aspect) / 2., 1.),
-            )
-        } else {
-            Rect::from_min_max(
-                egui::pos2(0., (1. - 1. / aspect) / 2.),
-                egui::pos2(1., (1. + 1. / aspect) / 2.),
-            )
-        };
-        ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
-    } else {
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            hero.map(|s| s.chars().take(3).collect::<String>())
-                .unwrap_or_else(|| (slot % 5 + 1).to_string()),
-            FontId::proportional(8.),
-            Color32::LIGHT_GRAY,
-        );
-    }
-    ui.painter().rect_stroke(
-        rect,
-        1.,
-        egui::Stroke::new(
-            if hovered { 1.5_f32 } else { 0.6_f32 },
-            if hovered {
-                MINT
-            } else if slot < 5 {
-                Color32::from_rgb(80, 120, 90)
-            } else {
-                Color32::from_rgb(140, 80, 70)
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-}
+pub(super) use dota_review::combat_strip::hero_tile;
 
 #[cfg(test)]
 mod tests {

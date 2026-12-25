@@ -31,7 +31,7 @@ manifest = {"game_id": "dota2", "version": 1, "id": ID, "agent_version": "test",
                          "raw": None} for i, t in enumerate(CLOCKS)],
             "plans": [], "teammates": [], "chat": None, "timeline": timeline}
 index = {"version": 1,
-         "activity": {"route": [{"clock": 20, "x": 100, "y": 0, "alive": True,
+         "activity": {"mobility": [{"clock": 50., "from": [200.,100.], "to": [1200.,100.], "item": "blink", "ability": False,"evidence": True}], "route": [{"clock": 20, "x": 100, "y": 0, "alive": True,
                                 "death": False, "connected": False},
                                {"clock": 40, "x": 200, "y": 100, "alive": True,
                                 "death": False, "connected": True}],
@@ -56,6 +56,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/reports":
             result = [{"id": ID, "hero": "sniper", "nickname": "Test",
                        "comment": "Fixture", "requested_clock": 60}]
+            if self.server.pending_first:
+                self.server.list_requests += 1
+                result[0].update(status={1: "queued", 2: "processing"}.get(self.server.list_requests,"ready"),
+                    created_ms=1700000000000, received_ms=1700000005000, match_id="42")
         elif path == prefix:
             result = manifest
         elif path == prefix+"/review":
@@ -64,7 +68,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             result = []
         elif path.startswith(prefix+"/packets/"):
             pid = int(path.rsplit("/", 1)[-1])
-            result = {"id": pid, "raw": {**raw, "map": {**raw["map"], "clock_time": CLOCKS[pid-1]}}, "teammates": []}
+            result = {"id": pid, "raw": {**raw, "map": {**raw["map"], "clock_time": CLOCKS[pid-1]},
+                "hero": {**raw["hero"], "xpos": 1200 if pid>=3 else 200, "ypos": 100}},
+                "teammates": [{"peer":"fixture-peer", "nickname":"Demo ally", "clock":CLOCKS[pid-1], "observed_clock":CLOCKS[pid-1], "received_ms":CLOCKS[pid-1]*1000,"stale":False,
+                "state":{"hero":{"name":"npc_dota_hero_juggernaut","alive":True},"player":{"team_name":"radiant","team_slot":1},"position":{"x":-1600+pid*300,"y":1300}}}]}
         elif path == "/api/reference":
             result = {"heroes": {"1": {"name": "npc_dota_hero_sniper", "localized_name": "Sniper", "base_agi": 27}},
                       "items": {"blink": {"dname": "Blink Dagger"}}, "abilities": {}}
@@ -74,6 +81,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             result = {"endpoint_id": "fixture", "format": 1}
         elif path == "/api/games":
             result = [{"id": "dota2", "name": "Dota 2", "format": 1}]
+        elif path == "/api/terrain/7.42" and self.server.terrain:
+            data = self.server.terrain
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         else:
             return super().do_GET()
         body = json.dumps(result).encode()
@@ -87,14 +102,27 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--web-dir", type=Path, default=ROOT/"target/reports-web")
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--terrain", type=Path, help="Optional cached, pinned 7.42 reference map")
+    parser.add_argument("--serve", action="store_true", help="Keep the synthetic local preview open")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--pending-first", action="store_true", help="Test the inbox transitioning from queued to ready")
     args = parser.parse_args()
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(args.web_dir))) as server:
+    with http.server.ThreadingHTTPServer(("127.0.0.1", args.port), functools.partial(Handler, directory=str(args.web_dir))) as server:
+        server.terrain = args.terrain.read_bytes() if args.terrain else None
+        server.pending_first = args.pending_first
+        server.list_requests = 0
+        if args.serve:
+            print(f"Synthetic preview: http://127.0.0.1:{server.server_port}/#{ID}",flush=True)
+            server.serve_forever()
+            return
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
             cmd = ["node", str(ROOT/"rust/reports-web/browser_smoke.mjs"), "--url",
                    f"http://127.0.0.1:{server.server_port}/#{ID}", "--hero", "sniper",
                    "--packet-id", "3", "--clock", "60"]
+            if args.pending_first:
+                cmd += ["--expect-pending", "yes"]
             if args.screenshots:
                 args.screenshots.mkdir(parents=True,exist_ok=True)
                 cmd += ["--screenshots", str(args.screenshots)]

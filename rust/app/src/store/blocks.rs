@@ -226,7 +226,7 @@ mod tests {
     }
 }
 
-pub const REVIEW_VERSION: i64 = 1;
+pub const REVIEW_VERSION: i64 = dota_review::report::INDEX_VERSION as i64;
 type ReviewKey = (i64, i64, i64);
 fn review_key(db: &Connection, id: i64) -> Result<ReviewKey> {
     Ok(db.query_row("SELECT

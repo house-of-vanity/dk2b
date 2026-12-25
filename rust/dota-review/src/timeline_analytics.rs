@@ -78,7 +78,7 @@ pub fn item_menu_row(
     };
     response.on_hover_text(format!(
         "{time}  {title}\n{}",
-        tr(ui, "First observed in inventory")
+        tr(ui, "Item appearance")
     ))
 }
 
@@ -152,7 +152,7 @@ fn item_row(ui: &mut Ui, analytics: &mut Analytics<'_>, item: &ItemMoment) {
             ui.small(format!(
                 "{}  {}",
                 clock_label(item.clock),
-                tr(ui, "First observed in inventory")
+                tr(ui, "Item appearance")
             ));
         });
     });
@@ -374,7 +374,7 @@ pub fn spell_state(spell: &DeathSpell, language: Language) -> Option<(String, Co
         && let Some(span) = ready_span(spell.ready_elapsed_min, spell.ready_elapsed_max, language)
     {
         text.push_str(" \u{00b7} ");
-        text.push_str(&language.format("Cooldown ended {0} ago (observed)", &[span]));
+        text.push_str(&language.format("Cooldown ended {0} ago", &[span]));
     }
     Some((text, color))
 }
@@ -401,7 +401,7 @@ pub fn spell_icon(
         Ready | OffCooldown => State::Ready,
     };
     let (r, response) = ui.allocate_exact_size(vec2(31., 31.), Sense::hover());
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-probes"))]
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::new(("death-spell-test", &spell.name)), r));
     let observed = serde_json::json!({"max_cooldown": spell.cooldown_total, "level": spell.level});
@@ -542,12 +542,12 @@ pub fn death_details(
                 crate::phosphor::glyph("timer"),
                 clock_label(at)
             ))
-            .on_hover_text(language.format("Last observed alive at {0}", &[clock_label(at)]));
+            .on_hover_text(language.format("Alive at {0}", &[clock_label(at)]));
         }
         if death.estimated && death.clock.is_finite() {
             ui.small(format!("≈{}", clock_label(death.clock)))
                 .on_hover_text(
-                    language.format("First observed dead at {0}", &[clock_label(death.clock)]),
+                    language.format("Death at {0}", &[clock_label(death.clock)]),
                 );
         }
         if let Some(gold) = death.gold {

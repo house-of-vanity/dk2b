@@ -435,7 +435,7 @@ impl BlockPlugin for Builtin {
             "draft_button" => "Open the hero picker from a small button.",
             "refresh" => "Refresh all active recommendation tasks.",
             "connection" => "Live game connection indicator.",
-            "roshan" => "Observed Roshan location, available to conditions.",
+            "roshan" => "Roshan location, available to conditions.",
             "signal" => "Display a game field or another block's output.",
             "text" => "Your own caption or note.",
             "spacer" => "Leave space between blocks.",

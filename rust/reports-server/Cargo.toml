@@ -1,15 +1,18 @@
 [package]
 name = "dk2b-reports"
-version = "0.1.1"
+version = "0.1.2-rc1"
 edition = "2024"
 
 [features]
-default = ["dota2"]
+default = ["dota2", "ravenswatch"]
 dota2 = ["dep:dota-review"]
+ravenswatch = ["dep:ravenswatch-buddy", "dep:base64"]
 
 [dependencies]
 buddy-report-blocks = { path = "../report-blocks" }
 dota-review = { path = "../dota-review", optional = true }
+ravenswatch-buddy = { path = "../../../mod-ravenswatch-buddy", features = ["report-index"], optional = true }
+base64 = { version = "0.22", optional = true }
 futures-util = "0.3"
 dk2b-locales = { path = "../locales" }
 anyhow = "1"
@@ -30,3 +33,6 @@ tempfile = "3"
 tokio = {version="1",features=["full"]}
 tower-http = {version="0.6",features=["fs"]}
 uuid = {version="1",features=["v4"]}
+
+[dev-dependencies]
+zstd = "0.13"

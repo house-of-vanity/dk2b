@@ -33,3 +33,13 @@ CREATE TABLE IF NOT EXISTS dk2b_report_blocks(
 );
 ALTER TABLE dk2b_report_packets ADD COLUMN IF NOT EXISTS block_no bigint;
 ALTER TABLE dk2b_report_packets ADD COLUMN IF NOT EXISTS block_slot smallint;
+
+-- Accepted archives are durable before acknowledgement. The worker claims and
+-- imports them later; a restart requeues any interrupted processing.
+CREATE TABLE IF NOT EXISTS dk2b_report_inbox (
+    id text PRIMARY KEY, sender text NOT NULL, digest text NOT NULL,
+    header jsonb NOT NULL, payload bytea NOT NULL,
+    state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','processing','failed')),
+    error text, received_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS dk2b_inbox_queue ON dk2b_report_inbox(received_at) WHERE state='queued';

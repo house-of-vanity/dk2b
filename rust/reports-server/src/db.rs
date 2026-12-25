@@ -8,26 +8,119 @@ pub async fn initialize(db: &PgPool) -> Result<()> {
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(db)
         .await?;
+    sqlx::query("UPDATE dk2b_report_inbox SET state='queued' WHERE state='processing'")
+        .execute(db)
+        .await?;
     Ok(())
 }
 
-/// A receipt is visible only after the import transaction commits. Never disclose
-/// another sender's report or accept an ID with different archive bytes.
+/// ACK means either the original bytes are durably in the inbox or the full
+/// report has committed. Scope both conditions to sender, id and fingerprint.
 pub async fn has_receipt(db: &PgPool, sender: &str, id: &str, digest: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM dk2b_reports WHERE id=$1 AND sender=$2 AND digest=$3)",
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dk2b_reports WHERE id=$1 AND sender=$2 AND digest=$3 UNION ALL SELECT 1 FROM dk2b_report_inbox WHERE id=$1 AND sender=$2 AND digest=$3)")
+        .bind(id).bind(sender).bind(digest).fetch_one(db).await?)
+}
+
+/// The only latency-critical database write: store compressed bytes and metadata.
+/// No decoded snapshots, graphs, or packet COPY is performed here.
+pub async fn stage(
+    db: &PgPool,
+    sender: &str,
+    digest: &str,
+    header: &dk2b_report_wire::ReportHeader,
+    payload: &[u8],
+) -> Result<String> {
+    let id = &header.id;
+    let mut tx = db.begin().await?;
+    sqlx::query("SET LOCAL synchronous_commit = on")
+        .execute(&mut *tx)
+        .await?;
+    // Serialize the short admission transaction, accounting for bounded retained data.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('dk2b-report-inbox-admission'))")
+        .execute(&mut *tx)
+        .await?;
+    let existing: Option<bool> = sqlx::query_scalar("SELECT sender=$2 AND digest=$3 FROM dk2b_reports WHERE id=$1 UNION ALL SELECT sender=$2 AND digest=$3 FROM dk2b_report_inbox WHERE id=$1 LIMIT 1")
+        .bind(id).bind(sender).bind(digest).fetch_optional(&mut *tx).await?;
+    if let Some(same) = existing {
+        ensure!(same, "Report ID belongs to another archive");
+        tx.commit().await?;
+        return Ok(id.clone());
+    }
+    let (count,bytes):(i64,i64)=sqlx::query_as("SELECT count(*)::bigint,coalesce(sum(octet_length(payload)),0)::bigint FROM dk2b_report_inbox").fetch_one(&mut *tx).await?;
+    ensure!(
+        count < 64 && bytes + payload.len() as i64 <= 1024 * 1024 * 1024,
+        "Report inbox is full; retry later"
+    );
+    sqlx::query(
+        "INSERT INTO dk2b_report_inbox(id,sender,digest,header,payload) VALUES ($1,$2,$3,$4,$5)",
     )
     .bind(id)
     .bind(sender)
     .bind(digest)
-    .fetch_one(db)
-    .await?)
+    .bind(Json(header))
+    .bind(payload)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id.clone())
 }
 
-/// An ACK is issued only after this entire transaction commits, including every packet.
+pub async fn process_inbox(db: PgPool) {
+    loop {
+        match process_next(&db).await {
+            Ok(true) => {}
+            Ok(false) => tokio::time::sleep(std::time::Duration::from_millis(250)).await,
+            Err(error) => {
+                eprintln!("Report inbox worker: {error:#}");
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        }
+    }
+}
+async fn process_next(db: &PgPool) -> Result<bool> {
+    let pending:Option<(String,String,String,Vec<u8>)> = sqlx::query_as("UPDATE dk2b_report_inbox SET state='processing' WHERE id=(SELECT id FROM dk2b_report_inbox WHERE state='queued' ORDER BY received_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id,sender,digest,payload").fetch_optional(db).await?;
+    let Some((id, sender, digest, bytes)) = pending else {
+        return Ok(false);
+    };
+    let outcome = async {
+        let report =
+            tokio::task::spawn_blocking(move || dk2b_report_wire::decode(&bytes)).await??;
+        ensure!(report.id == id, "Archive ID differs from receipt metadata");
+        import(db, &sender, &digest, report).await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    match outcome {
+        Ok(()) => {
+            sqlx::query("DELETE FROM dk2b_report_inbox WHERE id=$1 AND sender=$2 AND digest=$3")
+                .bind(&id)
+                .bind(&sender)
+                .bind(&digest)
+                .execute(db)
+                .await?;
+            eprintln!("Report processing complete id={id}");
+        }
+        Err(error) => {
+            eprintln!("Report processing failed id={id}: {error:#}");
+            // Preserve the original archive. Do not claim successful parsing.
+            sqlx::query("UPDATE dk2b_report_inbox SET state='failed',error='Report processing failed; original archive retained' WHERE id=$1").bind(&id).execute(db).await?;
+        }
+    }
+    Ok(true)
+}
+
+/// The background worker materializes the complete report in one transaction.
 pub async fn import(db: &PgPool, sender: &str, digest: &str, report: Report) -> Result<String> {
     let game = crate::plugins::for_report(&report)?;
-    if has_receipt(db, sender, &report.id, digest).await? {
+    let committed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM dk2b_reports WHERE id=$1 AND sender=$2 AND digest=$3)",
+    )
+    .bind(&report.id)
+    .bind(sender)
+    .bind(digest)
+    .fetch_one(db)
+    .await?;
+    if committed {
         return Ok(report.id.clone());
     }
     let (mut report, review_index) = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -39,7 +132,7 @@ pub async fn import(db: &PgPool, sender: &str, digest: &str, report: Report) -> 
     let packets = std::mem::take(&mut report.packets);
     let peers = std::mem::take(&mut report.teammates);
     let mut tx = db.begin().await?;
-    let inserted = sqlx::query("INSERT INTO dk2b_reports(id,sender,digest,metadata,review_index) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING")
+    let inserted = sqlx::query("INSERT INTO dk2b_reports(id,sender,digest,metadata,review_index,received_at) VALUES ($1,$2,$3,$4,$5,COALESCE((SELECT received_at FROM dk2b_report_inbox WHERE id=$1),now())) ON CONFLICT (id) DO NOTHING")
         .bind(&id).bind(sender).bind(digest).bind(Json(&report)).bind(Json(&review_index)).execute(&mut *tx).await?.rows_affected();
     if inserted == 0 {
         let same: bool =
@@ -65,25 +158,51 @@ pub async fn import(db: &PgPool, sender: &str, digest: &str, report: Report) -> 
 pub async fn listing(db: &PgPool) -> Result<Vec<Value>> {
     let rows = sqlx::query(
         "SELECT r.id, coalesce(nullif(btrim(metadata->>'nickname'),''),left(r.sender,12)) AS nickname, metadata->'summary'->>'hero' AS hero, coalesce(metadata->>'game_id','dota2') AS game_id,
-        metadata->>'comment' AS comment, coalesce((metadata->'cursor'->>'requested_clock')::float8,p.clock) AS clock,
-        (metadata->>'created_ms')::bigint AS created_ms FROM dk2b_reports r
+        metadata->>'comment' AS comment, metadata->'summary'->>'dota_match_id' AS match_id, coalesce((metadata->'cursor'->>'requested_clock')::float8,p.clock) AS clock,
+        (metadata->>'created_ms')::bigint AS created_ms, r.received_at, (extract(epoch from r.received_at)*1000)::bigint AS received_ms, 'ready'::text AS state, NULL::text AS error FROM dk2b_reports r
         JOIN dk2b_report_packets p ON p.report_id=r.id AND p.id=(metadata->'cursor'->>'packet_id')::bigint
-        ORDER BY r.seq DESC",
-    )
-    .fetch_all(db)
-    .await?;
+        UNION ALL SELECT q.id,coalesce(nullif(btrim(header->>'nickname'),''),left(q.sender,12)),coalesce(header->'summary'->>'hero',''),coalesce(header->>'game_id','dota2'),coalesce(header->>'comment',''),coalesce(header->'summary'->>'dota_match_id',''),(header->'cursor'->>'requested_clock')::float8,(header->>'created_ms')::bigint,q.received_at,(extract(epoch from q.received_at)*1000)::bigint,q.state,q.error
+        FROM dk2b_report_inbox q WHERE NOT EXISTS(SELECT 1 FROM dk2b_reports r WHERE r.id=q.id)
+        ORDER BY received_at DESC",
+    ).fetch_all(db).await?;
     Ok(rows.iter().map(|r|json!({"id":r.get::<String,_>("id"),"nickname":r.get::<String,_>("nickname"),
         "hero":r.get::<String,_>("hero"),"game_id":r.get::<String,_>("game_id"),"comment":r.get::<String,_>("comment"),
-        "created_ms":r.get::<i64,_>("created_ms"),"requested_clock":r.get::<Option<f64>,_>("clock")})).collect())
+        "created_ms":r.get::<i64,_>("created_ms"),"match_id":r.get::<String,_>("match_id"),"received_ms":r.get::<i64,_>("received_ms"),"requested_clock":r.get::<Option<f64>,_>("clock"),
+        "status":r.get::<String,_>("state"),"error":r.get::<Option<String>,_>("error")})).collect())
 }
 
-/// Foreign keys remove packets, peers and analyst conversations atomically.
+/// Pending/processing archives cannot be deleted while the worker is importing.
+/// Failed inbox records and ready reports can be explicitly deleted.
 pub async fn delete(db: &PgPool, ids: &[String]) -> Result<u64> {
-    Ok(sqlx::query("DELETE FROM dk2b_reports WHERE id = ANY($1)")
+    let mut tx = db.begin().await?;
+    let locked: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id,state FROM dk2b_report_inbox WHERE id=ANY($1) ORDER BY id FOR UPDATE",
+    )
+    .bind(ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, state) in locked {
+        if state != "failed" {
+            let ready: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dk2b_reports WHERE id=$1)")
+                    .bind(&id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            ensure!(ready, "Report is still processing");
+        }
+    }
+    let removed_inbox=sqlx::query("DELETE FROM dk2b_report_inbox q WHERE q.id=ANY($1) AND NOT EXISTS(SELECT 1 FROM dk2b_reports r WHERE r.id=q.id)").bind(ids).execute(&mut *tx).await?.rows_affected();
+    sqlx::query("DELETE FROM dk2b_report_inbox WHERE id=ANY($1)")
         .bind(ids)
-        .execute(db)
+        .execute(&mut *tx)
+        .await?;
+    let removed = sqlx::query("DELETE FROM dk2b_reports WHERE id=ANY($1)")
+        .bind(ids)
+        .execute(&mut *tx)
         .await?
-        .rows_affected())
+        .rows_affected();
+    tx.commit().await?;
+    Ok(removed + removed_inbox)
 }
 
 pub async fn metadata(db: &PgPool, id: &str) -> Result<Option<Report>> {
@@ -451,7 +570,7 @@ pub async fn review_index(db: &PgPool, id: &str) -> Result<Option<Value>> {
         .await??;
     }
     drop(rows);
-    let index = builder.finish(&report)?;
+    let index = tokio::task::spawn_blocking(move || builder.finish(&report)).await??;
     sqlx::query("UPDATE dk2b_reports SET review_index=$2 WHERE id=$1")
         .bind(id)
         .bind(Json(&index))
@@ -487,5 +606,104 @@ fn report_storage_uses_shared_codec_and_keeps_packet_identity() -> Result<()> {
     assert_eq!(decoded, expected);
     assert_eq!(rows.last().unwrap().packet.id, 130);
     assert_eq!(rows.last().unwrap().block, Some((3, 1)));
+    Ok(())
+}
+
+// Opt-in only: exercise PostgreSQL with an isolated throwaway database.
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated DK2B_INBOX_TEST_DATABASE_URL"]
+async fn durable_receipt_then_background_processing() -> Result<()> {
+    let url = std::env::var("DK2B_INBOX_TEST_DATABASE_URL")?;
+    let db = PgPool::connect(&url).await?;
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&db)
+        .await?;
+    ensure!(
+        database == "dk2b_inbox_test",
+        "Use the isolated dk2b_inbox_test database"
+    );
+    initialize(&db).await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let report: Report = serde_json::from_value(json!({
+        "version": 1, "agent_version":"test", "id":id,
+        "nickname":"Inbox test", "comment":"Check this snapshot", "created_ms":2,
+        "summary":{"dota_match_id":"123","hero":"sniper","mode":"turbo","result":"Win","first_seen":1,"last_seen":2},
+        "cursor":{"packet_id":1,"requested_clock":40.0},
+        "packets":[{"id":1,"session_id":1,"received_ms":1000,"clock":40.0,"raw":{"hero":{"name":"npc_dota_hero_sniper","level":1},"player":{"gpm":100},"map":{"clock_time":40}}}],
+        "plans":[],"teammates":[],"chat":null,"timeline":{}
+    }))?;
+    let bytes = dk2b_report_wire::encode(&report)?;
+    let header = dk2b_report_wire::peek_header(&bytes)?;
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    assert_eq!(
+        stage(&db, "test-sender", &digest, &header, &bytes).await?,
+        id
+    );
+    assert_eq!(
+        stage(&db, "test-sender", &digest, &header, &bytes).await?,
+        id
+    );
+    assert!(has_receipt(&db, "test-sender", &id, &digest).await?);
+    assert!(!has_receipt(&db, "wrong-sender", &id, &digest).await?);
+    assert!(!has_receipt(&db, "test-sender", &id, &"0".repeat(64)).await?);
+    assert!(
+        stage(&db, "wrong-sender", &digest, &header, &bytes)
+            .await
+            .is_err()
+    );
+    assert!(metadata(&db, &id).await?.is_none());
+    let queued = listing(&db)
+        .await?
+        .into_iter()
+        .find(|r| r["id"] == id)
+        .unwrap();
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(queued["nickname"], "Inbox test");
+    assert_eq!(queued["match_id"], "123");
+    assert!(delete(&db, &[id.clone()]).await.is_err());
+    // Recovery must requeue a job interrupted after its claim.
+    sqlx::query("UPDATE dk2b_report_inbox SET state='processing' WHERE id=$1")
+        .bind(&id)
+        .execute(&db)
+        .await?;
+    initialize(&db).await?;
+    assert!(process_next(&db).await?);
+    assert!(has_receipt(&db, "test-sender", &id, &digest).await?);
+    let ready = listing(&db)
+        .await?
+        .into_iter()
+        .find(|r| r["id"] == id)
+        .unwrap();
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(ready["received_ms"], queued["received_ms"]);
+    assert!(packet(&db, &id, 1).await?.is_some());
+    assert!(review_index(&db, &id).await?.is_some());
+    let inbox_count: i64 = sqlx::query_scalar("SELECT count(*) FROM dk2b_report_inbox WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(inbox_count, 0);
+    // Invalid content is accepted into durable storage, not reported as ready.
+    let mut broken = header.clone();
+    broken.id = uuid::Uuid::new_v4().to_string();
+    let bad_bytes = b"damaged archive";
+    let bad_digest = blake3::hash(bad_bytes).to_hex().to_string();
+    stage(&db, "test-sender", &bad_digest, &broken, bad_bytes).await?;
+    assert!(process_next(&db).await?);
+    let failed = listing(&db)
+        .await?
+        .into_iter()
+        .find(|r| r["id"] == broken.id)
+        .unwrap();
+    assert_eq!(failed["status"], "failed");
+    assert!(failed["error"].is_string());
+    assert!(has_receipt(&db, "test-sender", &broken.id, &bad_digest).await?);
+    let retained: Vec<u8> = sqlx::query_scalar("SELECT payload FROM dk2b_report_inbox WHERE id=$1")
+        .bind(&broken.id)
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(retained, bad_bytes);
+    assert_eq!(delete(&db, &[id, broken.id]).await?, 2);
     Ok(())
 }

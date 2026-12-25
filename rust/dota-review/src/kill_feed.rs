@@ -1,9 +1,10 @@
-use super::clock_label;
-use crate::chat_text::ChatText;
-use crate::i18n::{lang, tr};
-use crate::icons::Icons;
-use crate::model::{HeroKill, MatchDetail};
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
+use crate::{
+    clock_label,
+    i18n::{lang, tr},
+    icons::{Catalog, Icons},
+    scoreboard::{Combat, HeroKill},
+};
+use egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
 const HEIGHT: f32 = 22.;
 const ROW_HEIGHT: f32 = 25.;
@@ -21,14 +22,14 @@ fn participant<'a>(
     ui: &Ui,
     slot: Option<u8>,
     heroes: &'a [Option<String>; 10],
-    catalog: &ChatText,
+    catalog: &dyn Catalog,
 ) -> Participant<'a> {
     let slot = slot.filter(|s| usize::from(*s) < heroes.len());
     let hero = slot
         .and_then(|s| heroes.get(usize::from(s))?.as_deref())
         .map(|key| key.trim_start_matches("npc_dota_hero_"));
     let name = match (hero, slot) {
-        (Some(hero), _) => crate::history_row::hero_name(hero, catalog, lang(ui)),
+        (Some(hero), _) => crate::hud::hero_name(hero, catalog, lang(ui)),
         (_, Some(slot)) => format!(
             "{} {}",
             if slot < 5 { "Radiant" } else { "Dire" },
@@ -106,7 +107,7 @@ fn portrait(
     }
 }
 
-fn player(ui: &Ui, rect: Rect, participant: &Participant<'_>, names: bool, icons: &mut Icons) {
+fn player(ui: &Ui, rect: Rect, participant: &Participant<'_>, names: bool, icons: &mut dyn Icons) {
     let texture = participant
         .hero
         .and_then(|hero| icons.get(ui.ctx(), "heroes", hero));
@@ -148,7 +149,7 @@ fn players(
     killer: &Participant<'_>,
     victim: &Participant<'_>,
     names: bool,
-    icons: &mut Icons,
+    icons: &mut dyn Icons,
 ) {
     let cell = ((rect.width() - ARROW - GAP * 2.) * 0.5).max(0.);
     if cell < 10. {
@@ -189,19 +190,19 @@ fn selected_event(
         })
 }
 
-pub(super) fn show(
+pub fn show(
     ui: &mut Ui,
-    detail: &MatchDetail,
+    id: impl std::hash::Hash,
+    feed: &Combat,
     cursor: Option<f64>,
-    icons: &mut Icons,
-    catalog: &ChatText,
+    icons: &mut dyn Icons,
+    catalog: &dyn Catalog,
 ) -> Option<f64> {
-    let feed = &detail.combat;
     if feed.kills.is_empty() {
         return None;
     }
-    ui.push_id(("kill_feed", detail.summary.id), |ui| {
-        let clock = cursor.or(detail.clock);
+    ui.push_id(("kill_feed", id), |ui| {
+        let clock = cursor;
         let choice_id = ui.id().with("chosen_kill");
         let chosen = ui.data_mut(|d| {
             let chosen = d.get_temp::<HeroKill>(choice_id);

@@ -142,6 +142,21 @@ pub struct Health {
     pub message: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum OfflineReplayStatus { #[default] Missing, Processing, Ready, Failed }
+
+/// Ephemeral progress of the current background import. Percentage is absent
+/// while opening or if the replay header has no usable total tick count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum OfflineReplayStage { Opening, Parsing, Indexing, Persisting }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineReplayProgress {
+    pub stage: OfflineReplayStage,
+    pub percent: Option<u8>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatchSummary {
     pub id: i64,
@@ -154,12 +169,20 @@ pub struct MatchSummary {
     pub packets: i64,
     #[serde(default)]
     pub last_game_clock: Option<f64>,
+    #[serde(default)]
+    pub offline_replay: OfflineReplayStatus,
+    #[serde(default)]
+    pub offline_replay_progress: Option<OfflineReplayProgress>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatchDetail {
     #[serde(default)]
     pub analytics_pending: bool,
+    #[serde(default)]
+    pub offline_stats: Option<dota_review::offline_stats::OfflineStats>,
+    #[serde(default)]
+    pub offline_chat: Option<dk2b_report_types::ReplayChat>,
     #[serde(default)]
     pub recommendation_history: crate::replay::RecommendationHistory,
     #[serde(default)]
@@ -540,6 +563,7 @@ pub enum ClientCommand {
     RefreshOverlayPlan {
         match_id: i64,
     },
+    RetryOfflineReplay(i64),
     SelectMatch(i64),
     SeekMatch {
         match_id: i64,

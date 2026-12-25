@@ -399,7 +399,7 @@ No reports yet	No reports yet
 No saved data for this match. Wait for GSI data or select a recorded match.	No saved data for this match. Wait for GSI data or select a recorded match.
 No saved partners yet	No saved partners yet
 No selected match	No selected match
-No spells observed	No spells observed
+No spell data	No spell data
 No target	No target
 None	None
 Nonstandard map excluded: {0}	Nonstandard map excluded: {0}
@@ -575,7 +575,7 @@ Simulation produced no overlay	Simulation produced no overlay
 Simulation request ID already belongs to another cursor	Simulation request ID already belongs to another cursor
 Simulation request was used for another snapshot	Simulation request was used for another snapshot
 Single Draft	Single Draft
-Situational against {0}’s {1} at their observed {2}/{3} K/D.	Situational against {0}’s {1} at their observed {2}/{3} K/D.
+Situational against {0}’s {1} at {2}/{3} K/D.	Situational against {0}’s {1} at {2}/{3} K/D.
 Slow	Slow
 SMOKE	SMOKE
 Snapshot	Snapshot
@@ -4566,7 +4566,7 @@ Gold and experience per minute.	Gold and experience per minute.
 Open the hero picker from a small button.	Open the hero picker from a small button.
 Refresh all active recommendation tasks.	Refresh all active recommendation tasks.
 Live game connection indicator.	Live game connection indicator.
-Observed Roshan location, available to conditions.	Observed Roshan location, available to conditions.
+Roshan location, available to conditions.	Roshan location, available to conditions.
 Display a game field or another block's output.	Display a game field or another block's output.
 Your own caption or note.	Your own caption or note.
 Leave space between blocks.	Leave space between blocks.
@@ -4687,48 +4687,45 @@ Invalid invite identity signature	Invalid invite identity signature
 Invalid invite record	Invalid invite record
 Invalid invite expiry	Invalid invite expiry
 Show overlay	Show overlay
-Observed kills and deaths may be incomplete	Observed kills and deaths may be incomplete
-No observed data	No observed data
+Partial kill/death data	Partial kill/death data
 Match graphs	Match graphs
 Team gold lead	Team gold lead
 Team kill lead	Team kill lead
-First observed in inventory	First observed in inventory
 Item acquisitions	Item acquisitions
 Spell status at death	Spell status at death
-Observed ready for {0}	Observed ready for {0}
+Ready for {0}	Ready for {0}
 Movement and item timings	Movement and item timings
-No observed hero positions	No observed hero positions
-Observed-position map (normalized, not game terrain)	Observed-position map (normalized, not game terrain)
-Observed death position	Observed death position
-Observed hero position	Observed hero position
-Observed alive time by location	Observed alive time by location
+No hero positions	No hero positions
+Position map (schematic)	Position map (schematic)
+Death position	Death position
+Hero position	Hero position
+Alive time by location	Alive time by location
 Insufficient continuous observations	Insufficient continuous observations
 Top lane	Top lane
 Mid lane	Mid lane
 Bottom lane	Bottom lane
 Location not classified	Location not classified
 Unknown location	Unknown location
-First observed item appearances	First observed item appearances
 Not confirmed purchase times; starting inventory excluded	Not confirmed purchase times; starting inventory excluded
-No new durable items observed	No new durable items observed
-Heat: observed position time through selected snapshot (15 s buckets)	Heat: observed position time through selected snapshot (15 s buckets)
+No new items	No new items
+Heat: time spent by location (15 s intervals)	Heat: time spent by location (15 s intervals)
 Earlier heat samples omitted (sample limit)	Earlier heat samples omitted (sample limit)
 Totals across recorded match	Totals across recorded match
-Last observed alive at {0}	Last observed alive at {0}
-First observed dead at {0}	First observed dead at {0}
-Cooldown ended {0} ago (observed)	Cooldown ended {0} ago (observed)
+Alive at {0}	Alive at {0}
+Death at {0}	Death at {0}
+Cooldown ended {0} ago	Cooldown ended {0} ago
 World-coordinate schematic (+/- 10000, not game terrain)	World-coordinate schematic (+/- 10000, not game terrain)
 Heat intensity (relative dwell)	Heat intensity (relative dwell)
-Observed minimum	Observed minimum
+Minimum	Minimum
 Total gold	Total gold
 Final recorded stats	Final recorded stats
-Last observed at {0}	Last observed at {0}
+Time {0}	Time {0}
 Kills	Kills
 Deaths	Deaths
 Assists	Assists
 Other	Other
 Known locations only	Known locations only
-Compared with observed teammates	Compared with observed teammates
+Compared with teammates	Compared with teammates
 Open overlay editor	Open overlay editor
 Generate code	Generate code
 Generate invite code	Generate invite code
@@ -4736,7 +4733,7 @@ Copy invite code	Copy invite code
 Invite friend	Invite friend
 Add friend	Add friend
 Report uploads require plugin support.	Report uploads require plugin support.
-Recommendation history	Recommendation history
+AI recommendation history	AI recommendation history
 No recorded recommendations yet.	No recorded recommendations yet.
 Jump to recommendation	Jump to recommendation
 Earlier recommendations omitted (display limit)	Earlier recommendations omitted (display limit)
@@ -4748,3 +4745,121 @@ Off cooldown	Off cooldown
 Estimated from earlier cooldown	Estimated from earlier cooldown
 Item appearance	Item appearance
 Location time through selected snapshot (15 s buckets)	Location time through selected snapshot (15 s buckets)
+Search reports	Search reports
+All games	All games
+No matching reports	No matching reports
+Approximate map (7.42 reference)	Approximate map (7.42 reference)
+Cooldown or charge evidence	Cooldown or charge evidence
+Likely movement item	Likely movement item
+Queued for processing	Queued for processing
+Processing report	Processing report
+Report processing failed	Report processing failed
+Archive received; analysis is running in the background.	Archive received; analysis is running in the background.
+Original archive retained.	Original archive retained.
+Received at	Received at
+Report processing failed; original archive retained	Report processing failed; original archive retained
+Overview	Overview
+Combat	Combat
+Economy	Economy
+Items & casts	Items & casts
+Movement	Movement
+Objectives	Objectives
+Offline replay	Offline replay
+Hero	Hero
+Hero damage	Hero damage
+Damage taken	Damage taken
+Hero healing	Hero healing
+Building damage	Building damage
+Damage mix	Damage mix
+Other damage	Other damage
+Attributed replay combat events (real heroes, no illusion damage attribution).	Attributed replay combat events (real heroes, no illusion damage attribution).
+— = unavailable in replay	— = unavailable in replay
+Logged disable durations; overlapping effects are not deduplicated.	Logged disable durations; overlapping effects are not deduplicated.
+Slow duration	Slow duration
+Silences	Silences
+Roots	Roots
+Net worth and cumulative experience from the ten-player replay snapshots.	Net worth and cumulative experience from the ten-player replay snapshots.
+Net worth	Net worth
+Total XP	Total XP
+Team net worth	Team net worth
+Team XP	Team XP
+Last hits	Last hits
+Denies	Denies
+No such observations in replay	No such observations in replay
+Counts of logged ability casts, item uses and purchases; not inferred from inventory changes.	Counts of logged ability casts, item uses and purchases; not inferred from inventory changes.
+Ability casts	Ability casts
+Item uses	Item uses
+Purchases	Purchases
+No attributed events	No attributed events
+More	More
+Travel distance excludes teleports and recording gaps.	Travel distance excludes teleports and recording gaps.
+Distance (map units)	Distance (map units)
+Alive time	Alive time
+Moving share	Moving share
+Position jumps	Position jumps
+Recorded objective events. Select a timestamp to inspect that moment.	Recorded objective events. Select a timestamp to inspect that moment.
+Building destroyed	Building destroyed
+Roshan slain	Roshan slain
+Aegis taken	Aegis taken
+First blood	First blood
+Rune picked up	Rune picked up
+Buyback	Buyback
+Camp stacked	Camp stacked
+Team / hero	Team / hero
+Objective list truncated	Objective list truncated
+Full match	Full match
+Unattributed events	Unattributed events
+Time	Time
+Event	Event
+Target	Target
+No offline replay - download in Dota	No offline replay - download in Dota
+Parsing offline replay	Parsing offline replay
+Offline replay analytics applied	Offline replay analytics applied
+Replay parsing failed - click to retry	Replay parsing failed - click to retry
+Team rank	Team rank
+Unknown action name	Unknown action name
+Observer wards	Observer wards
+Sentry wards	Sentry wards
+Wards destroyed	Wards destroyed
+Camps stacked	Camps stacked
+Creeps stacked	Creeps stacked
+Rune pickups	Rune pickups
+Tower kills	Tower kills
+Roshan kills	Roshan kills
+Objective timeline	Objective timeline
+Team objective totals	Team objective totals
+Logged team events	Logged team events
+Inspect this moment	Inspect this moment
+Metric	Metric
+Sort by	Sort by
+Optional comment	Optional comment
+Sort ascending	Sort ascending
+Sort descending	Sort descending
+Sort by this column	Sort by this column
+All shown	All shown
+Team combat totals	Team combat totals
+Team damage composition	Team damage composition
+Team control totals	Team control totals
+Stun sources	Stuns / uses
+Total	Total
+Building	Building
+Aegis	Aegis
+Rune	Rune
+Stack	Stack
+Chat	Chat
+All messages	All messages
+All chat	All chat
+Team chat	Team chat
+Chat Wheel	Chat Wheel
+Player messages recorded in the replay.	Player messages recorded in the replay.
+No messages in replay	No messages in replay
+Chat list truncated	Chat list truncated
+Include game chat and my AI chat	Include game chat and my AI chat
+Player AI chat	Player AI chat
+Opening offline replay	Opening offline replay
+Indexing replay analytics	Indexing replay analytics
+Saving replay analytics	Saving replay analytics
+All reporters	All reporters
+Unknown reporter	Unknown reporter
+Filter by game	Filter by game
+Filter by reporter	Filter by reporter

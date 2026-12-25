@@ -10,9 +10,15 @@ When introducing a plugin, extend the cross-plugin test in `buddy/src/platform/t
 
 The read-only `Plugin UI contract` CI runs on relevant pull requests and main pushes, without publishing packages. Both the UI check and releases consume `buddy/ravenswatch-revision.txt`; push the fork revision first when updating it.
 
+## Match review policy (desktop and reports)
+
+Buddy and Report Server own the outer shell, game selection, common transport and storage. Each game registers its own review renderer (desktop plugin and `rust/reports-web/src/plugins.rs` viewer); the plugin owns layout, interaction, visual style, and scroll policy. Reuse shared widgets for familiar controls where useful, but a game may choose its own layout, colors, or scrolling.
+
+Dota's `rust/dota-review` is the reference implementation: both desktop history and WASM reports use its shared renderer. Dota detailed analytics use a bounded, non-scrolling viewport; long event lists scroll only inside their own widgets. `offline_stats::bounded_page` and the compact-mode layout tests apply only to Dota. They must not be imposed by the Buddy or Report Server host on Ravenswatch or future plugins. Shared report fields are optional/versioned so older GSI-only archives remain readable.
+
 ## Dota overview telemetry
 
-The live and history views share their player/scoreboard layout and full-width input; history charts and event icons seek the matching stored clock. Charts use bounded sampled observations and signed Radiant-minus-Dire lead. If complete ten-player net worth is unavailable, the dashboard shows observed XPM instead of an empty team-gold chart. GPM/XPM omit the first 30 game seconds because the near-zero clock produces extreme startup rates; stored packets are unchanged. The hover ruler previews a clock and only a click seeks. A missing measurement is not a zero. The known per-player KDA is preferred; kill-log-only counts are lower bounds and assists remain unknown. Both the pick strip and scoreboard use the same icon-based stat tooltip. Use the shared aspect-preserving icon painter for rectangular artwork.
+The live and history views share their player/scoreboard layout and floating AI assistant; history charts and event icons seek the matching stored clock. Charts use bounded sampled observations and signed Radiant-minus-Dire lead. If complete ten-player net worth is unavailable, the dashboard shows observed XPM instead of an empty team-gold chart. GPM/XPM omit the first 30 game seconds because the near-zero clock produces extreme startup rates; stored packets are unchanged. The hover ruler previews a clock and only a click seeks. A missing measurement is not a zero. The known per-player KDA is preferred; kill-log-only counts are lower bounds and assists remain unknown. Both the pick strip and scoreboard use the same icon-based stat tooltip. Use the shared aspect-preserving icon painter for rectangular artwork.
 
 Movement, dwell heat and durable item first appearances derive incrementally from stored GSI packets. Gaps, deaths and unknown locations do not become fabricated routes, purchases or elapsed times; the death tooltip identifies the last observed alive snapshot, cooldown observations and uncertainty bounds. Item timing means first observed possession, not necessarily a purchase. Heat is relative dwell through completed time buckets; zone totals cover the recording, and the ranked lane legend divides only by time with a known position (including other locations).
 
@@ -60,9 +66,13 @@ plugin can snapshot its configured target and call
 `ReportTarget::upload_with_progress` with its authenticated Iroh endpoint and
 compatible encoded report. Dota uses the exact same target API, retaining its
 existing outbox, export and receipt validation. Explicit report submissions require a configured destination, not developer mode; automatic developer-note submissions remain gated by developer mode.
-The current v1 server still accepts the existing Dota report schema; no server
-or web rewrite and no new Ravenswatch uploads are enabled. A future plugin must
-negotiate a supported report schema before sending its own payload.
+The server and web register each game independently. A completed Ravenswatch run
+uses its original compressed recording and the same game-specific analysis and
+egui saved-run view as the desktop plugin. Uploading does not depend on a Dota
+snapshot or database, and no live Raven report is supported. Server and desktop
+builds use the same pinned integration-fork revision; commit and publish that
+revision before advancing `buddy/ravenswatch-revision.txt` for a release.
+A future plugin must negotiate a supported report schema before sending its own payload.
 
 ## Settings design system
 

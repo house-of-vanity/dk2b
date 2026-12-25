@@ -109,7 +109,7 @@ impl BuddyApp {
         } else {
             l.text("Configure a report server in Settings.")
         };
-        let anchor = desktop::icon_action(ui, "warning-circle", hint, supported && configured);
+        let anchor = desktop::icon_action(ui, "warning", hint, supported && configured);
         if !configured {
             self.report_ui.open = false;
             return;
@@ -176,13 +176,13 @@ impl BuddyApp {
                         .desired_width(width)
                         .desired_rows(3)
                         .char_limit(4000)
-                        .hint_text(l.text("What happened at this moment?")),
+                        .hint_text(l.text("Optional comment")),
                 );
                 ui.add_enabled(
                     !pending && !failed,
                     egui::Checkbox::new(
                         &mut draft.include_chat,
-                        l.text("Include my AI chat for this match"),
+                        l.text("Include game chat and my AI chat"),
                     ),
                 );
                 ui.small(l.text("The full recorded match will be sent to the report server."));
@@ -248,10 +248,7 @@ impl BuddyApp {
                                     l.text("Shorten the comment"),
                                 );
                             }
-                            let enabled = !sending_other
-                                && !draft.comment.trim().is_empty()
-                                && fits
-                                && (!failed || same_server);
+                            let enabled = !sending_other && fits && (!failed || same_server);
                             let label = if failed {
                                 l.text("Retry upload")
                             } else {

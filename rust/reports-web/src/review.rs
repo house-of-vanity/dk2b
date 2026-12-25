@@ -2,11 +2,17 @@ use dk2b_report_types::{Cursor, Packet, PeerObservation, Report};
 use serde_json::Value;
 
 pub struct Review {
+    #[cfg(all(feature = "ravenswatch", target_arch = "wasm32"))]
+    pub raven: Option<ravenswatch_buddy::plugin::ReportViewer>,
+    offline_tracks: Option<dota_review::replay_tracks::Tracks>,
     pub report: Report,
+    pub offline_stats: Option<dota_review::offline_stats::OfflineStats>,
+    pub offline_chat: Option<dk2b_report_types::ReplayChat>,
     pub cursor: Cursor,
     /// The ids are ordered by game time, then by capture order during a pause.
     times: Vec<(f64, i64)>,
     pub frame: Option<(Value, Vec<PeerObservation>)>,
+    pub frame_cursor: Option<Cursor>,
     pub formatted: Option<String>,
     pub failed_frame: bool,
     pub loading: Option<Cursor>,
@@ -31,6 +37,29 @@ impl Review {
             .collect();
         times.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         Ok(Self {
+            #[cfg(all(feature = "ravenswatch", target_arch = "wasm32"))]
+            raven: None,
+            // The sender's consent covers both Buddy AI and replay game chat.
+            offline_chat: report
+                .chat
+                .as_ref()
+                .and_then(|_| report.timeline.get("offline_chat"))
+                .and_then(|v| {
+                    serde_json::from_value::<dk2b_report_types::ReplayChat>(v.clone()).ok()
+                })
+                .filter(|chat| chat.validate()),
+            offline_tracks: report
+                .timeline
+                .get("offline_tracks")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
+            offline_stats: report
+                .timeline
+                .get("offline_stats")
+                .and_then(|v| {
+                    serde_json::from_value::<dota_review::offline_stats::OfflineStats>(v.clone())
+                        .ok()
+                })
+                .filter(|s| s.has_data()),
             heroes: report
                 .timeline
                 .get("heroes")
@@ -43,10 +72,65 @@ impl Review {
             index: None,
             index_error: None,
             frame: None,
+            frame_cursor: None,
             formatted: None,
             loading: None,
             failed_frame: false,
         })
+    }
+
+    pub fn combat(&self) -> dota_review::scoreboard::Combat {
+        let empty = Value::Null;
+        let raw = self.frame.as_ref().map(|(raw, _)| raw).unwrap_or(&empty);
+        dota_review::scoreboard::Combat {
+            heroes: self.heroes.clone(),
+            party_names: serde_json::from_value::<[Option<String>; 10]>(
+                self.report.timeline["party_names"].clone(),
+            )
+            .unwrap_or_default()
+            .map(|name| {
+                name.map(|n| {
+                    if n.is_empty() {
+                        self.report.nickname.clone()
+                    } else {
+                        n
+                    }
+                })
+            }),
+            kills: serde_json::from_value(self.report.timeline["kills"].clone()).unwrap_or_else(
+                |_| {
+                    let local = dota_review::player_slot(
+                        &raw["player"],
+                        raw["player"]["team_name"].as_str(),
+                    )
+                    .map(|n| n as u8);
+                    self.timeline
+                        .events
+                        .iter()
+                        .filter_map(|e| {
+                            let actor = local?;
+                            let other = e
+                                .other_slot
+                                .and_then(|n| u8::try_from(n).ok())
+                                .filter(|n| *n < 10);
+                            Some(dota_review::scoreboard::HeroKill {
+                                clock: e.clock,
+                                killer: if e.kind == dk2b_report_types::LocalCombatKind::Kill {
+                                    Some(actor)
+                                } else {
+                                    other
+                                },
+                                victim: if e.kind == dk2b_report_types::LocalCombatKind::Death {
+                                    Some(actor)
+                                } else {
+                                    other
+                                },
+                            })
+                        })
+                        .collect()
+                },
+            ),
+        }
     }
 
     pub fn packet(&self) -> &Packet {
@@ -56,6 +140,8 @@ impl Review {
     }
 
     pub fn clock(&self) -> Option<f64> {
+        #[cfg(all(feature = "ravenswatch", target_arch = "wasm32"))]
+        if let Some(raven) = &self.raven { return Some(raven.clock()); }
         self.cursor.requested_clock.or(self.packet().clock)
     }
 
@@ -92,10 +178,38 @@ impl Review {
         }
     }
 
+    pub fn displayed_cursor(&self) -> Cursor {
+        self.frame_cursor.unwrap_or(self.cursor)
+    }
+
+    pub fn displayed_clock(&self) -> Option<f64> {
+        let cursor = self.displayed_cursor();
+        cursor
+            .requested_clock
+            .or_else(|| self.report.packet(cursor.packet_id).and_then(|p| p.clock))
+    }
+
+    pub fn needs_frame(&self) -> bool {
+        !crate::plugins::full_view(&self.report.game_id) && self.frame_cursor != Some(self.cursor) && self.loading.is_none() && !self.failed_frame
+    }
+
+    pub fn accept_frame(&mut self, cursor: Cursor, mut value: (Value, Vec<PeerObservation>)) {
+        if self.cursor == cursor {
+            if let Some(tracks) = &self.offline_tracks {
+                let clock = cursor
+                    .requested_clock
+                    .or_else(|| self.report.packet(cursor.packet_id).and_then(|p| p.clock));
+                dota_review::replay_tracks::apply_recent(&mut value.0, tracks, clock);
+            }
+            self.frame = Some(value);
+            self.frame_cursor = Some(cursor);
+            self.formatted = None;
+        }
+    }
+
     pub fn set_cursor(&mut self, cursor: Cursor) {
         if self.cursor != cursor {
-            self.frame = None;
-            self.formatted = None;
+            // Keep the entire last complete dashboard visible until its replacement arrives.
             self.failed_frame = false;
         }
         self.cursor = cursor;
@@ -172,5 +286,18 @@ mod tests {
                 && !view.failed_frame
                 && view.loading.is_none()
         );
+        let anchor = view.cursor;
+        view.accept_frame(anchor, (json!({"hero":"weaver"}), vec![]));
+        view.formatted = Some("old snapshot".into());
+        view.seek(120.);
+        assert_eq!(view.displayed_cursor(), anchor);
+        assert!(view.needs_frame());
+        assert_eq!(view.frame.as_ref().unwrap().0["hero"], "weaver");
+        view.accept_frame(anchor, (json!({"hero":"stale"}), vec![]));
+        assert_eq!(view.frame.as_ref().unwrap().0["hero"], "weaver");
+        view.accept_frame(view.cursor, (json!({"hero":"new"}), vec![]));
+        assert!(!view.needs_frame());
+        assert_eq!(view.frame.as_ref().unwrap().0["hero"], "new");
+        assert!(view.formatted.is_none());
     }
 }

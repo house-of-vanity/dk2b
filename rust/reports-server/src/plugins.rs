@@ -3,6 +3,10 @@ use anyhow::{Result, ensure};
 use dk2b_report_types::{Packet, Report};
 use serde_json::Value;
 
+#[cfg(feature = "ravenswatch")]
+#[path = "ravenswatch.rs"]
+mod ravenswatch;
+
 pub trait IndexBuilder: Send {
     fn observe(&mut self, packet: &Packet);
     fn finish(self: Box<Self>, report: &Report) -> Result<Value>;
@@ -15,6 +19,7 @@ pub struct GamePlugin {
     pub builder: fn(&Report) -> Box<dyn IndexBuilder>,
     pub reference: fn(&Report) -> Value,
     pub analyst_prompt: fn(&str) -> String,
+    pub analyst_enabled: bool,
 }
 #[cfg(feature = "dota2")]
 mod dota {
@@ -49,11 +54,14 @@ mod dota {
         builder: |r| Box::new(dota_review::report::Builder::new(r)),
         reference,
         analyst_prompt: prompt,
+        analyst_enabled: true,
     };
 }
 pub static GAMES: &[GamePlugin] = &[
     #[cfg(feature = "dota2")]
     dota::PLUGIN,
+    #[cfg(feature = "ravenswatch")]
+    ravenswatch::PLUGIN,
 ];
 pub fn for_report(report: &Report) -> Result<&'static GamePlugin> {
     let game = GAMES
@@ -96,5 +104,7 @@ mod tests {
         }
         #[cfg(feature = "dota2")]
         assert!(ids.contains("dota2"));
+        #[cfg(feature = "ravenswatch")]
+        assert!(ids.contains("ravenswatch"));
     }
 }

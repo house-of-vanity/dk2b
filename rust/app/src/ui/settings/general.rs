@@ -365,6 +365,7 @@ pub struct GeneralSettings {
     last_dev_attempt: Cell<Option<Instant>>,
     last_report_attempt: Cell<Option<Instant>>,
     report_draft: Option<String>,
+    report_probe: super::report_probe::Probe,
 }
 
 impl GeneralSettings {
@@ -450,6 +451,7 @@ impl GeneralSettings {
             last_dev_attempt: Cell::new(None),
             last_report_attempt: Cell::new(None),
             report_draft: None,
+            report_probe: Default::default(),
         }
     }
 
@@ -556,8 +558,9 @@ impl GeneralSettings {
                 &mut draft,
                 "iroh Endpoint ID",
                 false,
-                26. + ui.spacing().item_spacing.x,
+                52. + 2. * ui.spacing().item_spacing.x,
             );
+            self.report_probe.button(ui, &draft);
             let dirty = draft.trim() != saved;
             commit = action(ui, "check", l.text("Save"), dirty && !self.load_failed).clicked()
                 || (dirty
@@ -565,6 +568,7 @@ impl GeneralSettings {
                     && field.lost_focus()
                     && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         });
+        self.report_probe.status(ui, &draft);
         if commit {
             let value = if draft.trim().is_empty() {
                 Ok(String::new())

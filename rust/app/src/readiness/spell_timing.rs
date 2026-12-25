@@ -40,7 +40,7 @@ impl Reason {
     pub(crate) fn text(self, language: Language) -> &'static str {
         use Reason::*;
         let en = match self {
-            MissingAbilities => "No spells observed",
+            MissingAbilities => "No spell data",
             MissingLevel => "Spell level unknown",
             CooldownUnknown => "Cooldown unknown",
             AvailabilityUnknown => "Cast availability unknown",

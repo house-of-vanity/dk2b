@@ -1,12 +1,19 @@
+# syntax=docker/dockerfile:1
 FROM rust:bookworm AS build
 WORKDIR /build
-ARG BUDDY_REPORT_GAMES=dota2
+ARG BUDDY_REPORT_GAMES=dota2,ravenswatch
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 COPY Cargo.lock ./
 RUN rustup target add wasm32-unknown-unknown \
     && cargo install wasm-bindgen-cli --locked --version "$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"]=="wasm-bindgen"))')"
 COPY Cargo.toml ./
 COPY rust/ rust/
+# Both Cargo workspace manifests resolve the same pinned sibling plugin used by Buddy.
+# Copy source/assets, never build caches, credentials or Git metadata.
+COPY --from=ravenswatch Cargo.toml /mod-ravenswatch-buddy/Cargo.toml
+COPY --from=ravenswatch src/ /mod-ravenswatch-buddy/src/
+COPY --from=ravenswatch data/ /mod-ravenswatch-buddy/data/
+COPY --from=ravenswatch packaging/ /mod-ravenswatch-buddy/packaging/
 RUN python3 rust/reports-web/build.py --games "$BUDDY_REPORT_GAMES" \
     && cargo build --locked --release -p dk2b-reports --no-default-features --features "$BUDDY_REPORT_GAMES"
 

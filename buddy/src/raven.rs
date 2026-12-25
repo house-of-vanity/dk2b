@@ -15,6 +15,9 @@ pub struct Raven {
     commands: mpsc::Sender<Control>,
     suspended: bool,
     results: mpsc::Receiver<Result<(), String>>,
+    report_access: dk2b::plugin::reports::ReportAccess,
+    report_result: Option<mpsc::Receiver<Result<(), String>>>,
+    report_name: String,
 }
 fn toggle(control: &mut Control, action: Action) {
     match action {
@@ -60,6 +63,9 @@ impl Raven {
             commands,
             results,
             suspended: false,
+            report_access: Default::default(),
+            report_result: None,
+            report_name: buddy_net::device_identity::default_name(),
         };
         this.sync();
         this
@@ -208,6 +214,11 @@ impl Game for Raven {
         names: &std::collections::BTreeMap<String, String>,
     ) {
         self.app.set_device_names(local, names);
+        self.report_name = local.to_owned();
+    }
+    fn sync_report_access(&mut self, reports: &dk2b::plugin::reports::ReportAccess) {
+        self.report_access = reports.clone();
+        self.app.report_enabled(self.report_access.enabled());
     }
     fn apply_renderer(&mut self, mode: crate::overlay_renderer::Mode) {
         Raven::apply_renderer(self, mode);
@@ -225,7 +236,15 @@ impl Game for Raven {
                 }
             }
         }
+        self.poll_report(ctx);
         self.app.draw(ctx, Some(switch));
+        if let Some(request) = self.app.take_report_request() {
+            if self.report_result.is_some() {
+                crate::platform::toast(ctx, "A recording is already being uploaded", false);
+            } else if let Some(target) = self.report_access.target() {
+                self.start_report(ctx, target, request);
+            }
+        }
     }
     fn suspend_game(&mut self, _: &Context) {
         self.suspended = true;
@@ -236,7 +255,8 @@ impl Game for Raven {
         self.suspended = false;
         self.sync();
     }
-    fn background_tick(&mut self, _: &Context) {
+    fn background_tick(&mut self, ctx: &Context) {
+        self.poll_report(ctx);
         self.app.background();
     }
     fn game_settings(&mut self, ui: &mut Ui) {
@@ -259,6 +279,123 @@ impl Game for Raven {
     fn can_leave(&self) -> bool {
         self.app.can_switch()
     }
+}
+
+impl Raven {
+    fn start_report(
+        &mut self,
+        ctx: &Context,
+        target: dk2b::plugin::reports::ReportTarget,
+        request: ravenswatch_buddy::plugin::ReportRequest,
+    ) {
+        let (send, receive) = mpsc::channel();
+        self.report_result = Some(receive);
+        let nickname = self.report_name.clone();
+        let wake = ctx.clone();
+        crate::platform::toast(ctx, "Preparing Ravenswatch report…", false);
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<()> {
+                let recording = request
+                    .prepare()
+                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                let report = raven_report(recording, nickname)?;
+                let bytes = dk2b::plugin::reports::encode(&report)?;
+                let dir = directories::ProjectDirs::from("io", "Buddy", "Buddy")
+                    .ok_or_else(|| anyhow::anyhow!("No local data directory"))?
+                    .data_local_dir()
+                    .join("report-client-v1");
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()?;
+                runtime.block_on(async {
+                    let endpoint = buddy_net::report_endpoint(&dir).await?;
+                    let result = target
+                        .upload_with_progress(&endpoint, &bytes, &report.id, |_| {})
+                        .await;
+                    endpoint.close().await;
+                    result
+                })
+            })()
+            .map_err(|e| e.to_string());
+            let _ = send.send(result);
+            wake.request_repaint();
+        });
+    }
+    fn poll_report(&mut self, ctx: &Context) {
+        if let Some(result) = self
+            .report_result
+            .as_ref()
+            .and_then(|r| match r.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err("Report worker stopped".into())),
+                Err(mpsc::TryRecvError::Empty) => None,
+            })
+        {
+            self.report_result = None;
+            match result {
+                Ok(()) => crate::platform::toast(ctx, "Ravenswatch report uploaded", false),
+                Err(error) => crate::platform::toast(ctx, error, true),
+            }
+        } else if self.report_result.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+}
+
+fn raven_report(
+    recording: ravenswatch_buddy::plugin::PreparedReport,
+    nickname: String,
+) -> anyhow::Result<dk2b_report_types::Report> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use dk2b_report_types::{Cursor, Packet, Report, Summary, VERSION};
+    let clock = recording.duration_ms as f64 / 1000.;
+    let count = recording.archives.len() as i64;
+    let mut packets = Vec::new();
+    for (i, archive) in recording.archives.into_iter().enumerate() {
+        let id = (i + 1) as i64;
+        let raw = serde_json::value::RawValue::from_string(serde_json::to_string(
+            &serde_json::json!({"name": archive.name, "modified_ms": archive.modified_ms, "archive_b64": STANDARD.encode(archive.bytes)}),
+        )?)?;
+        packets.push(Packet {
+            id,
+            session_id: 1,
+            received_ms: archive.modified_ms,
+            clock: (id == count).then_some(clock),
+            raw,
+        });
+    }
+    let created_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    Ok(Report {
+        reference: None,
+        game_id: "ravenswatch".into(),
+        version: VERSION,
+        id: uuid::Uuid::new_v4().to_string(),
+        agent_version: env!("CARGO_PKG_VERSION").into(),
+        nickname,
+        comment: String::new(),
+        created_ms,
+        summary: Summary {
+            dota_match_id: recording.recording_id.clone(),
+            hero: recording.hero,
+            mode: "Run".into(),
+            result: recording.result,
+            first_seen: recording.start_ms,
+            last_seen: recording.end_ms,
+        },
+        cursor: Cursor {
+            packet_id: count,
+            requested_clock: Some(clock),
+        },
+        packets,
+        plans: vec![],
+        teammates: vec![],
+        chat: None,
+        timeline: serde_json::json!({"recording_id": recording.recording_id, "offset_ms": recording.offset_ms}),
+    })
 }
 
 struct Vulkan {
@@ -414,4 +551,101 @@ fn raster_reaches_layer_with_origin_texture_and_passive_input() -> anyhow::Resul
     assert!(!driver.draw(Paint::Hide));
     assert!(!poll()?.visible);
     Ok(())
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use eframe::egui;
+    use ravenswatch_buddy::plugin::{PreparedReport, ReportArchive, ReportViewer};
+
+    #[test]
+    fn finished_recording_report_roundtrips_into_original_view() -> anyhow::Result<()> {
+        let id = "run-20261224-184808-905610";
+        let file_name = format!("{id}.jsonl.zst");
+        let mut rows = Vec::new();
+        for (ms, row) in [
+            (
+                0,
+                serde_json::json!({"hero_name":"Scarlet","hp":100,"max_hp":100,"chapter":0,"level":1}),
+            ),
+            (
+                1000,
+                serde_json::json!({"hero_name":"Scarlet","hp":80,"max_hp":100,"chapter":0,"level":2}),
+            ),
+            (1500, serde_json::json!({"buddy_status":"defeat"})),
+        ] {
+            serde_json::to_writer(
+                &mut rows,
+                &serde_json::json!({"version":1,"elapsed_ms":ms,"snapshot":{"status":"fresh","data":row}}),
+            )?;
+            rows.push(b'\n');
+        }
+        let bytes = zstd::encode_all(rows.as_slice(), 1)?;
+        let report = raven_report(
+            PreparedReport {
+                recording_id: id.into(),
+                offset_ms: 0,
+                hero: "Scarlet".into(),
+                result: "Defeat".into(),
+                start_ms: 1000,
+                end_ms: 2500,
+                duration_ms: 1000,
+                archives: vec![ReportArchive {
+                    name: file_name.clone(),
+                    modified_ms: 2500,
+                    bytes: bytes.clone(),
+                }],
+            },
+            "Test".into(),
+        )?;
+        report.validate().map_err(anyhow::Error::msg)?;
+        let payload = report.packets[0].state()?;
+        assert_eq!(report.game_id, "ravenswatch");
+        assert_eq!(
+            STANDARD.decode(payload["archive_b64"].as_str().unwrap())?,
+            bytes
+        );
+        assert_eq!(report.timeline["recording_id"], id);
+        let dir = tempfile::tempdir()?;
+        let recordings = dir.path().join("recordings");
+        std::fs::create_dir(&recordings)?;
+        let path = recordings.join(&file_name);
+        std::fs::write(&path, bytes)?;
+        ravenswatch_buddy::plugin::verify_archive(&mut std::fs::File::open(&path)?)
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let value = ravenswatch_buddy::plugin::index_report(dir.path(), id, 0)
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        assert_eq!(value["result"], "Defeat");
+        assert_eq!(value["frames"].as_array().unwrap().len(), 2);
+        assert!(value.get("file").is_none());
+        let mut viewer =
+            ReportViewer::from_index(value).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        assert_eq!(viewer.clock(), 1.);
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        ravenswatch_buddy::plugin::add_fonts(&mut fonts);
+        ctx.set_fonts(fonts);
+        let original = ctx.style().visuals.panel_fill;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1050., 720.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| viewer.draw(ui));
+            },
+        );
+        assert!(!output.shapes.is_empty());
+        assert_eq!(
+            ctx.style().visuals.panel_fill,
+            original,
+            "Plugin theme escaped its pane"
+        );
+        Ok(())
+    }
 }

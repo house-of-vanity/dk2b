@@ -1,4 +1,5 @@
 mod discovery;
+mod report_probe;
 pub(crate) mod general;
 
 use super::{AiConfig, BuddyApp, ClientCommand, GREEN, MUTED, desktop, diagnostic, lang};
@@ -13,6 +14,7 @@ pub(super) struct State {
     pending_name: Option<String>,
     pending_recording: Option<bool>,
     report_endpoint: Option<String>,
+    report_probe: report_probe::Probe,
     pub(super) pending_endpoint: Option<String>,
     pending_dev_mode: Option<bool>,
     limit_draft: Option<u32>,
@@ -527,8 +529,9 @@ impl BuddyApp {
                 draft,
                 "iroh Endpoint ID",
                 false,
-                26. + ui.spacing().item_spacing.x,
+                52. + 2. * ui.spacing().item_spacing.x,
             );
+            self.settings_ui.report_probe.button(ui, draft);
             if draft.trim() != saved {
                 let ready = self.settings_ui.pending_endpoint.is_none();
                 save = action(ui, "check", l.text("Save"), ready).clicked()
@@ -537,6 +540,7 @@ impl BuddyApp {
                         && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             }
         });
+        self.settings_ui.report_probe.status(ui, draft);
         if save {
             let result = if draft.trim().is_empty() {
                 Ok(String::new())

@@ -16,7 +16,7 @@ pub(crate) fn export(
 ) -> Result<Report> {
     let comment = comment.trim();
     ensure!(
-        !comment.is_empty() && comment.len() <= dk2b_report_types::MAX_COMMENT_BYTES,
+        comment.len() <= dk2b_report_types::MAX_COMMENT_BYTES,
         "Invalid report comment"
     );
     uuid::Uuid::parse_str(id).context("Invalid report ID")?;
@@ -50,6 +50,18 @@ pub(crate) fn export(
             })
         },
     )?;
+    let mut combat = crate::kill_events::history(&db, match_id)?;
+    let offline = crate::store::offline_replay::ExportReplay::load(&db, match_id)?;
+    if let Some(replay) = offline.as_ref() {
+        replay.combat(&mut combat);
+    }
+    // Nicknames only: never serialize contact endpoint IDs into the draft strip.
+    let party_names: [Option<String>; 10] =
+        std::array::from_fn(|i| match combat.party_slots[i].as_ref()? {
+            crate::model::ArchivedParticipant::Local => Some(String::new()),
+            crate::model::ArchivedParticipant::Peer { nickname, .. } => Some(nickname.clone()),
+        });
+    let hero = summary.hero.clone();
     let report = Report {
         game_id: dk2b_report_types::DOTA_GAME_ID.into(),
         version: dk2b_report_types::VERSION,
@@ -66,15 +78,20 @@ pub(crate) fn export(
             packet_id: cursor.packet_id,
             requested_clock: cursor.requested_clock,
         },
-        packets: packets(&db, match_id)?,
+        packets: packets(&db, match_id, &hero, offline.as_ref())?,
         plans: plans(&db, match_id)?,
         teammates: teammates(&db, match_id)?,
         chat: include_chat.then(|| chat(&db, match_id)).transpose()?,
         timeline: json!({
+            "offline_stats": offline.as_ref().and_then(|o|o.stats()),
+            "offline_chat": if include_chat {offline.as_ref().and_then(|o|o.chat())} else {None},
+            "offline_tracks":offline.as_ref().map(|o|o.tracks()),
             "notes": crate::dev_notes::notes(&db, match_id)?,
-            "heroes": crate::kill_events::heroes(&db, match_id)?,
+            "heroes": combat.heroes,
+            "party_names": party_names,
+            "final_stats": combat.final_stats,
             "events": crate::kill_events::local_marks(&db, match_id)?,
-            "kills": crate::kill_events::kills(&db, match_id, i64::MAX,None,-1)?,
+            "kills": combat.kills,
             "tavern": crate::tavern::intervals(&db, match_id)?,
             "sessions": sessions(&db, match_id)?,
         }),
@@ -84,7 +101,12 @@ pub(crate) fn export(
     Ok(report)
 }
 
-fn packets(db: &Connection, id: i64) -> Result<Vec<Packet>> {
+fn packets(
+    db: &Connection,
+    id: i64,
+    hero: &str,
+    offline: Option<&crate::store::offline_replay::ExportReplay>,
+) -> Result<Vec<Packet>> {
     let mut q = db.prepare(
         "SELECT id,session_id,received_at,game_clock,
          json_remove(raw_json,'$.auth','$.previously.auth','$.added.auth','$.removed.auth')
@@ -93,12 +115,19 @@ fn packets(db: &Connection, id: i64) -> Result<Vec<Packet>> {
     let mut rows = q.query([id])?;
     let mut packets = Vec::new();
     while let Some(row) = rows.next()? {
+        let clock = row.get(3)?;
+        let mut raw: String = row.get(4)?;
+        if let Some(replay) = offline {
+            let mut data = serde_json::from_str(&raw)?;
+            replay.enrich(&mut data, clock, hero);
+            raw = serde_json::to_string(&data)?;
+        }
         packets.push(Packet {
             id: row.get(0)?,
             session_id: row.get(1)?,
             received_ms: row.get(2)?,
-            clock: row.get(3)?,
-            raw: RawValue::from_string(row.get(4)?)?,
+            clock,
+            raw: RawValue::from_string(raw)?,
         });
     }
     Ok(packets)

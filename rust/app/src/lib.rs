@@ -30,6 +30,7 @@ mod model;
 #[allow(unsafe_code)] // Audited Win32 calls operate only on our own overlay HWND.
 mod native_overlay;
 mod observed_enemies;
+mod offline_metrics;
 mod overlay_coach;
 mod overlay_dashboard;
 mod overlay_metrics;
@@ -45,6 +46,8 @@ mod purchase_context;
 mod purchase_progress;
 mod readiness;
 mod replay;
+mod replay_chat_capture;
+mod replay_vision_actions;
 mod report_export;
 #[path = "../../stats-rs/src/port.rs"]
 mod stats_port;

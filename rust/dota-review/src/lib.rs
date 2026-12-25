@@ -2,6 +2,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub mod graphs;
+pub mod dashboard;
+pub mod kill_feed;
+pub mod combat_strip;
 pub mod theme;
 pub mod i18n {
     pub use dk2b_locales::Language;
@@ -115,6 +118,10 @@ pub fn graph_sample(clock: f64, raw: &Value) -> GraphSample {
     }
 }
 pub mod activity;
+pub mod offline_stats;
+pub mod advanced_stats;
+pub mod vision_actions;
+pub mod replay_tracks;
 pub mod deaths;
 mod entities;
 pub mod icons;

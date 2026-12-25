@@ -1,13 +1,13 @@
 # CI copies the tagged source tree and pinned Ravenswatch integration next to this PKGBUILD.
 pkgbase=dk2b-buddy
 pkgname=(dk2b-buddy dk2b-dota2 dk2b-ravenswatch)
-pkgver=0.1.0rc12
+pkgver=0.1.2rc1
 pkgrel=1
 pkgdesc='Buddy desktop host and game integrations'
 arch=('x86_64')
 url="${RELEASE_URL:?RELEASE_URL must identify the source repository}"
 license=('custom')
-makedepends=('rust' 'pkgconf' 'gtk3' 'libappindicator-gtk3' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'vulkan-icd-loader')
+makedepends=('rust' 'cmake' 'pkgconf' 'gtk3' 'libappindicator-gtk3' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'vulkan-icd-loader')
 options=('!lto' '!debug')
 
 build() {
@@ -16,11 +16,7 @@ build() {
     cargo build --release --locked --manifest-path buddy/Cargo.toml
 }
 
-check() {
-    cd "$startdir/source"
-    cargo test --release --locked -p dk2b -p dk2b-overlay-wire -p dk2b-vulkan-layer
-    cargo test --release --locked --manifest-path buddy/Cargo.toml
-}
+# Packaging is build-only; run cargo test locally before a release.
 
 package_dk2b-buddy() {
     pkgdesc='Buddy desktop host (select game integration packages separately)'

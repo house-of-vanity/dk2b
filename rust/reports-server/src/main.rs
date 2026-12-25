@@ -60,11 +60,14 @@ async fn main() -> Result<()> {
         assets,
     };
     let incoming = tokio::spawn(receive::serve(endpoint.clone(), db.clone()));
+    let processor = tokio::spawn(db::process_inbox(db.clone()));
     let result = axum::serve(listener, http::router(state, web))
         .with_graceful_shutdown(shutdown())
         .await;
     endpoint.close().await;
     incoming.await?;
+    processor.abort();
+    let _ = processor.await;
     drop(owner);
     db.close().await;
     result?;

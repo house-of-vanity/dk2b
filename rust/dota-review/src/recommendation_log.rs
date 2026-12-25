@@ -22,13 +22,13 @@ pub fn show(
                 ui.colored_label(GREEN, glyph("clock-counter-clockwise"));
                 ui.add(
                     egui::Label::new(
-                        RichText::new(tr(ui, "Recommendation history"))
+                        RichText::new(tr(ui, "AI recommendation history"))
                             .size(12.)
                             .strong(),
                     )
                     .truncate(),
                 )
-                .on_hover_text(tr(ui, "Recommendation history"));
+                .on_hover_text(tr(ui, "AI recommendation history"));
             });
             ui.separator();
             list(ui, history, cursor, (height - 44.).max(36.), icons, catalog)
@@ -48,7 +48,7 @@ pub fn compact(
         egui::Button::new(format!(
             "{}  {}  ({})",
             glyph("clock-counter-clockwise"),
-            tr(ui, "Recommendation history"),
+            tr(ui, "AI recommendation history"),
             history.entries.len()
         ))
         .frame(false),
@@ -58,7 +58,7 @@ pub fn compact(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_width(260.);
-            ui.strong(tr(ui, "Recommendation history"));
+            ui.strong(tr(ui, "AI recommendation history"));
             ui.separator();
             let height = (ui.ctx().content_rect().height() * 0.65).clamp(100., 410.);
             let clock = list(ui, history, cursor, height, icons, catalog);
@@ -263,7 +263,7 @@ fn list(
     });
     let max_offset = (output.content_size.y - output.inner_rect.height()).max(0.);
     ui.data_mut(|d| d.insert_temp(scroll_key, (output.state.offset.y, max_offset)));
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-probes"))]
     ui.data_mut(|d| {
         d.insert_temp(
             egui::Id::new("recommendation-log-scroll-test"),

@@ -150,6 +150,18 @@ def submit(ws, draft):
     return wait_ws(ws, finished)
 
 
+def wait_ready(base, report_id):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        entry = next((r for r in http(base, "/api/reports") if r["id"] == report_id), None)
+        if entry:
+            require(entry.get("status") != "failed", f"Report processing failed: {entry.get('error')}")
+            if entry.get("status", "ready") == "ready":
+                return entry
+        time.sleep(0.25)
+    raise RuntimeError(f"Timed out waiting for report {report_id}")
+
+
 def sample(clock, gold):
     value = packet(clock=clock)
     value["hero"]["name"] = "npc_dota_hero_sniper"
@@ -210,6 +222,7 @@ def exercise(args, root, collector, model):
             draft = {"report_id":str(uuid.uuid4()), "match_id":match, "cursor":anchor,
                      "comment":"Why was Blink recommended on this frame?", "include_chat":True}
             submit(ws, draft)
+            wait_ready(collector.base, draft["report_id"])
             full_path = "/api/reports/" + draft["report_id"]
             manifest = http(collector.base, full_path)
             require(manifest.get("game_id") == "dota2", "Game plugin identity is missing")
@@ -267,6 +280,7 @@ def exercise(args, root, collector, model):
                     BEGIN INSERT OR REPLACE INTO smoke_wire VALUES (NEW.id,NEW.payload); END;""")
             private = {**draft, "report_id":str(uuid.uuid4()), "include_chat":False}
             submit(ws, private)
+            wait_ready(collector.base, private["report_id"])
             require(http(collector.base, "/api/reports/"+private["report_id"])["chat"] is None,
                     "Opted-out conversation reached the report")
 
@@ -281,10 +295,13 @@ def exercise(args, root, collector, model):
         agent.start()
         with closing(WebSocket(agent.port)) as ws:
             submit(ws,private)
+            wait_ready(collector.base, private["report_id"])
         receiver_log = (collector.directory / "smoke.log").read_text(encoding="utf-8", errors="replace")
         require("Report committed receipt recovered" in receiver_log, "Lost receipt was not recovered")
-        require(sum("Report decoded" in line and private["report_id"] in line for line in receiver_log.splitlines()) == 1,
-                "Retry resent and decoded an already committed archive")
+        require(sum("Report archive accepted" in line and private["report_id"] in line for line in receiver_log.splitlines()) == 1,
+                "Retry resent an already accepted archive")
+        require(sum("Report database packets copied" in line and private["report_id"] in line for line in receiver_log.splitlines()) == 1,
+                "Retry imported the same archive again")
         listing = http(collector.base, "/api/reports")
         for report_id in (draft["report_id"], private["report_id"]):
             require(sum(row["id"] == report_id for row in listing) == 1, "Missing or duplicated report")

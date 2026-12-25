@@ -24,7 +24,19 @@ impl BuddyApp {
                 stale: m.stale,
             })
             .collect();
-        let data = combat.map(|c| dota_review::scoreboard::Combat {
+        let data = combat.map(|c| self.review_combat_data(c));
+        dota_review::scoreboard::scoreboard(
+            &mut self.icons,
+            &self.chat_text,
+            ui,
+            raw,
+            &peers,
+            data.as_ref(),
+            clock,
+        );
+    }
+    pub(super) fn review_combat_data(&self, c: &CombatHistory) -> dota_review::scoreboard::Combat {
+        dota_review::scoreboard::Combat {
             heroes: c.heroes.clone(),
             kills: c.kills.clone(),
             party_names: std::array::from_fn(|i| match &c.party_slots[i] {
@@ -47,15 +59,6 @@ impl BuddyApp {
                 ),
                 _ => None,
             }),
-        });
-        dota_review::scoreboard::scoreboard(
-            &mut self.icons,
-            &self.chat_text,
-            ui,
-            raw,
-            &peers,
-            data.as_ref(),
-            clock,
-        );
+        }
     }
 }

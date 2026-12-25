@@ -3,8 +3,9 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::{StatusCode, header},
+    middleware,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, get_service, post},
 };
 use dk2b_report_types::{Packet, PeerObservation, Report};
 use serde::{Deserialize, Serialize};
@@ -35,7 +36,15 @@ pub fn router(state: Service, web: PathBuf) -> Router {
         .route("/api/reports/{id}/chat", get(chat).post(ask))
         .route("/api/icons/{kind}/{key}", get(icon))
         .route("/api/terrain/7.42", get(terrain))
-        .fallback_service(ServeDir::new(web).precompressed_gzip())
+        .fallback_service(get_service(ServeDir::new(web).precompressed_gzip()).layer(
+            middleware::map_response(|mut response: Response| async move {
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-cache"),
+                );
+                response
+            }),
+        ))
         .with_state(state)
 }
 
@@ -62,7 +71,9 @@ fn absent() -> Error {
 }
 
 async fn status(State(s): State<Service>) -> Json<Value> {
-    Json(json!({"endpoint_id":s.endpoint_id,"format":dk2b_report_types::VERSION}))
+    Json(
+        json!({"endpoint_id":s.endpoint_id,"format":dk2b_report_types::VERSION,"server_version":env!("CARGO_PKG_VERSION")}),
+    )
 }
 
 async fn games() -> Json<Value> {

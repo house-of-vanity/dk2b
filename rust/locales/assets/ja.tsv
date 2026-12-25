@@ -399,7 +399,7 @@ No reports yet	レポートはまだありません
 No saved data for this match. Wait for GSI data or select a recorded match.	この対戦の保存データがありません。GSIデータを待つか記録済みの対戦を選択してください。
 No saved partners yet	保存済みの連絡先はありません
 No selected match	対戦が選択されていません
-No spells observed	スキルの観測データがありません
+No spell data	スキル情報なし
 No target	対象指定なし
 None	なし
 Nonstandard map excluded: {0}	非標準マップは記録対象外です: {0}
@@ -575,7 +575,7 @@ Simulation produced no overlay	シミュレーションでオーバーレイを�
 Simulation request ID already belongs to another cursor	このシミュレーションIDは別の時点で使用済みです
 Simulation request was used for another snapshot	このリクエストは別の記録時点で使用済みです
 Single Draft	シングルドラフト
-Situational against {0}’s {1} at their observed {2}/{3} K/D.	確認済みK/D {2}/{3}の{0}の{1}への状況別対策。
+Situational against {0}’s {1} at {2}/{3} K/D.	{0}の{1}（K/D {2}/{3}）に有効。
 Slow	スロー
 SMOKE	スモーク
 Snapshot	記録時点
@@ -4566,7 +4566,7 @@ Gold and experience per minute.	毎分のゴールドと経験値。
 Open the hero picker from a small button.	小さなボタンからドラフトを開きます。
 Refresh all active recommendation tasks.	有効な提案をすべて更新します。
 Live game connection indicator.	ゲームとの接続状態。
-Observed Roshan location, available to conditions.	観測したロシャンの位置。条件にも使えます。
+Roshan location, available to conditions.	ロシャンの位置（条件で使用可能）。
 Display a game field or another block's output.	ゲーム情報や他のブロックの値を表示します。
 Your own caption or note.	自由な見出しやメモ。
 Leave space between blocks.	ブロック間の余白。
@@ -4687,48 +4687,45 @@ Invalid invite identity signature	招待コードの署名が無効です
 Invalid invite record	招待コードのレコードが無効です
 Invalid invite expiry	招待コードの有効期限が無効です
 Show overlay	オーバーレイを表示
-Observed kills and deaths may be incomplete	キルとデスの記録は不完全な場合があります
-No observed data	観測データなし
+Partial kill/death data	キル・デスの一部データ
 Match graphs	対戦グラフ
 Team gold lead	チームゴールド差
 Team kill lead	チームキル差
-First observed in inventory	インベントリで初めて確認
 Item acquisitions	アイテム取得
 Spell status at death	死亡時のスキル状態
-Observed ready for {0}	{0} 利用可能
+Ready for {0}	{0} 利用可能
 Movement and item timings	移動とアイテムのタイミング
-No observed hero positions	ヒーローの位置情報なし
-Observed-position map (normalized, not game terrain)	観測位置の地図（概略）
-Observed death position	死亡地点
-Observed hero position	観測位置
-Observed alive time by location	場所別生存時間
+No hero positions	ヒーローの位置情報なし
+Position map (schematic)	位置マップ（概略）
+Death position	死亡地点
+Hero position	ヒーローの位置
+Alive time by location	場所別生存時間
 Insufficient continuous observations	連続観測が不足
 Top lane	上レーン
 Mid lane	中央レーン
 Bottom lane	下レーン
 Location not classified	場所未分類
 Unknown location	位置不明
-First observed item appearances	アイテムの初回観測
 Not confirmed purchase times; starting inventory excluded	購入時刻は未確定、初期装備は除外
-No new durable items observed	新しい恒久アイテムなし
-Heat: observed position time through selected snapshot (15 s buckets)	観測位置の滞在時間（15秒単位）
+No new items	新しいアイテムなし
+Heat: time spent by location (15 s intervals)	滞在時間（15秒単位）
 Earlier heat samples omitted (sample limit)	初期サンプルは上限のため省略
 Totals across recorded match	記録対戦の合計
-Last observed alive at {0}	最後の生存観測 {0}
-First observed dead at {0}	最初の死亡観測 {0}
-Cooldown ended {0} ago (observed)	クールダウン終了から {0}（観測）
+Alive at {0}	生存 {0}
+Death at {0}	死亡 {0}
+Cooldown ended {0} ago	クールダウン終了から {0}
 World-coordinate schematic (+/- 10000, not game terrain)	ワールド座標図 (+/- 10000, 地形ではない)
 Heat intensity (relative dwell)	滞在時間の相対強度
-Observed minimum	観測した最小値
+Minimum	最小値
 Total gold	総ゴールド
 Final recorded stats	最終記録データ
-Last observed at {0}	最後の観測 {0}
+Time {0}	時刻 {0}
 Kills	キル
 Deaths	デス
 Assists	アシスト
 Other	その他
 Known locations only	確認できた位置のみ
-Compared with observed teammates	確認できたチームメイトとの比較
+Compared with teammates	チームメイトとの比較
 Open overlay editor	オーバーレイエディターを開く
 Generate code	コードを生成
 Generate invite code	招待コードを生成
@@ -4736,7 +4733,7 @@ Copy invite code	招待コードをコピー
 Invite friend	フレンドを招待
 Add friend	フレンドを追加
 Report uploads require plugin support.	レポート送信にはプラグインの対応が必要です。
-Recommendation history	推奨履歴
+AI recommendation history	AIの推奨履歴
 No recorded recommendations yet.	記録された推奨はまだありません。
 Jump to recommendation	推奨時点に移動
 Earlier recommendations omitted (display limit)	表示上限により以前の推奨を省略
@@ -4748,3 +4745,121 @@ Off cooldown	クールダウン完了
 Estimated from earlier cooldown	以前のクールダウンから推定
 Item appearance	アイテム出現
 Location time through selected snapshot (15 s buckets)	選択した時点までの滞在時間（15秒単位）
+Search reports	レポートを検索
+All games	すべてのゲーム
+No matching reports	一致するレポートはありません
+Approximate map (7.42 reference)	概略マップ（7.42参考）
+Cooldown or charge evidence	クールダウンまたはチャージの変化
+Likely movement item	推定される移動アイテム
+Queued for processing	処理待ち
+Processing report	レポートを処理中
+Report processing failed	レポートの処理に失敗しました
+Archive received; analysis is running in the background.	アーカイブを受信しました。バックグラウンドで解析中です。
+Original archive retained.	元のアーカイブは保持されています。
+Received at	受信日時
+Report processing failed; original archive retained	処理に失敗しました。元のアーカイブは保持されています。
+Overview	概要
+Combat	戦闘
+Economy	経済
+Items & casts	アイテム・スキル
+Movement	移動
+Objectives	目標イベント
+Offline replay	リプレイ
+Hero	ヒーロー
+Hero damage	ヒーローへのダメージ
+Damage taken	被ダメージ
+Hero healing	ヒーローへの回復
+Building damage	建造物へのダメージ
+Damage mix	ダメージの内訳
+Other damage	その他のダメージ
+Attributed replay combat events (real heroes, no illusion damage attribution).	リプレイから帰属を確認できた戦闘イベント（幻影のダメージは所有者に加算しません）。
+— = unavailable in replay	— = リプレイにデータなし
+Logged disable durations; overlapping effects are not deduplicated.	ログの行動妨害時間（重複する効果は除外していません）。
+Slow duration	スロー時間
+Silences	サイレンス
+Roots	ルート
+Net worth and cumulative experience from the ten-player replay snapshots.	10人のリプレイのスナップショットに基づく純資産と累積経験値。
+Net worth	純資産
+Total XP	累積経験値
+Team net worth	チーム純資産
+Team XP	チーム経験値
+Last hits	ラストヒット
+Denies	ディナイ
+No such observations in replay	リプレイにこのデータはありません
+Counts of logged ability casts, item uses and purchases; not inferred from inventory changes.	ログに記録されたスキル使用、アイテム使用、購入の回数（インベントリの変化からの推測ではありません）。
+Ability casts	スキル使用
+Item uses	アイテム使用
+Purchases	購入
+No attributed events	帰属を確認できたイベントなし
+More	その他
+Travel distance excludes teleports and recording gaps.	移動距離はテレポートと記録の欠落を除く。
+Distance (map units)	距離（マップ単位）
+Alive time	生存時間
+Moving share	移動割合
+Position jumps	位置の飛び
+Recorded objective events. Select a timestamp to inspect that moment.	記録されたイベント。時刻を選択するとその場面を確認できます。
+Building destroyed	建造物破壊
+Roshan slain	ロシャン討伐
+Aegis taken	イージス取得
+First blood	ファーストブラッド
+Rune picked up	ルーン取得
+Buyback	バイバック
+Camp stacked	キャンプスタック
+Team / hero	チーム／ヒーロー
+Objective list truncated	イベント一覧の一部を省略
+Full match	試合全体
+Unattributed events	帰属不明のイベント
+Time	時刻
+Event	イベント
+Target	対象
+No offline replay - download in Dota	オフラインリプレイなし — Dotaでダウンロード
+Parsing offline replay	リプレイ解析中
+Offline replay analytics applied	リプレイ解析を適用済み
+Replay parsing failed - click to retry	リプレイ解析失敗 — クリックで再試行
+Team rank	チーム内順位
+Unknown action name	名前不明
+Observer wards	オブザーバーワード
+Sentry wards	セントリーワード
+Wards destroyed	破壊したワード
+Camps stacked	スタックしたキャンプ
+Creeps stacked	スタックしたクリープ
+Rune pickups	取得したルーン
+Tower kills	破壊したタワー
+Roshan kills	ロシャン討伐
+Objective timeline	イベント時系列
+Team objective totals	チーム目標の合計
+Logged team events	記録されたチームイベント
+Inspect this moment	この時刻を表示
+Metric	指標
+Sort by	並べ替え
+Optional comment	コメント（任意）
+Sort ascending	昇順で並べ替え
+Sort descending	降順で並べ替え
+Sort by this column	この列で並べ替え
+All shown	すべて表示済み
+Team combat totals	チーム戦闘統計
+Team damage composition	チームダメージ内訳
+Team control totals	チーム行動妨害統計
+Stun sources	スタン / 使用回数
+Total	合計
+Building	建造物
+Aegis	イージス
+Rune	ルーン
+Stack	スタック
+Chat	チャット
+All messages	全メッセージ
+All chat	全体チャット
+Team chat	チームチャット
+Chat Wheel	チャットホイール
+Player messages recorded in the replay.	リプレイに記録されたメッセージ。
+No messages in replay	メッセージなし
+Chat list truncated	メッセージ一覧が省略されました
+Include game chat and my AI chat	ゲームチャットと自分の AI チャットを含める
+Player AI chat	プレイヤーの AI チャット
+Opening offline replay	リプレイを開いています
+Indexing replay analytics	リプレイ分析を索引化中
+Saving replay analytics	リプレイ分析を保存中
+All reporters	すべての送信者
+Unknown reporter	不明な送信者
+Filter by game	ゲームで絞り込み
+Filter by reporter	送信者で絞り込み
