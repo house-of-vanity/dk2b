@@ -270,9 +270,10 @@ pub(super) fn show(
     ];
     let cols = if ui.available_width() >= 350. { 2 } else { 1 };
     let rows = specs.len().div_ceil(cols);
-    let height = ((ui.available_height() - ui.spacing().item_spacing.y * rows as f32 - 3.)
+    let height = (((ui.available_height() - ui.spacing().item_spacing.y * rows as f32 - 3.)
         / rows as f32)
-        .max(75.);
+        * 0.66)
+        .clamp(64., 110.);
     let mut target = None;
     for group in specs.chunks(cols) {
         ui.columns(cols, |columns| {

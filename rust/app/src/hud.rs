@@ -101,12 +101,12 @@ pub(crate) fn review_packet(
         .unwrap_or("")
         .trim_start_matches("npc_dota_hero_");
     ui.horizontal_top(|ui| {
-        portrait(ui, icons, knowledge, hero, egui::vec2(50., 33.), 1.);
+        portrait(ui, icons, knowledge, hero, egui::vec2(60., 40.), 1.);
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(crate::history_row::hero_name(hero, knowledge, lang(ui)))
-                        .size(15.)
+                        .size(17.)
                         .strong(),
                 );
                 ui.label(
@@ -138,7 +138,7 @@ pub(crate) fn review_packet(
                     .hud_hover(tr(ui, "Buyback cost / remaining cooldown"));
                 }
             });
-            bars(ui, v, 1., 11.);
+            bars(ui, v, 1., 15.);
         });
     });
     ui.add_space(2.);
@@ -151,21 +151,21 @@ pub(crate) fn review_packet(
             let width =
                 (label_width - (cols - 1) as f32 * ui.spacing().item_spacing.x) / cols as f32;
             for (label, value, color) in row {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(width, 27.), egui::Sense::hover());
+                let (r, _) = ui.allocate_exact_size(egui::vec2(width, 32.), egui::Sense::hover());
                 let p = ui.painter_at(r);
                 p.rect_filled(r, 3., Color32::from_rgb(46, 37, 35));
                 p.text(
                     r.left_top() + egui::vec2(4., 1.),
                     Align2::LEFT_TOP,
                     *label,
-                    FontId::proportional(9.),
+                    FontId::proportional(10.),
                     MUTED,
                 );
                 p.text(
                     r.left_bottom() + egui::vec2(4., -1.),
                     Align2::LEFT_BOTTOM,
                     value,
-                    FontId::proportional(14.),
+                    FontId::proportional(16.),
                     *color,
                 );
             }
@@ -261,7 +261,7 @@ fn archive_slots(
     let tile_width = ((width - label_width) / 8.0 - ui.spacing().item_spacing.x).clamp(
         17.0,
         if historical {
-            34.
+            39.
         } else {
             egui::lerp(32.0..=27.0, focus)
         },

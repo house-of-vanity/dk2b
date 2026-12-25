@@ -22,8 +22,8 @@ pub(super) fn overview_columns(ui: &mut Ui, live: bool, mut render: impl FnMut(&
     let width = area.width();
     let height = area.height();
     let gap = ui.spacing().item_spacing.x;
-    let reserve = if live { 275. } else { 185. };
-    let right = (height - reserve).max(280.).min(width - 460. - gap);
+    let reserve = if live { 335. } else { 245. };
+    let right = (height - reserve).max(280.).min(width - 490. - gap);
     let left = width - right - gap;
     let mut measured = egui::Rect::from_min_size(area.min, egui::vec2(width, 0.));
     for (x, w, first) in [(0., left, true), (left + gap, right, false)] {

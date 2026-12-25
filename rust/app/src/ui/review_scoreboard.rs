@@ -239,10 +239,10 @@ impl BuddyApp {
                 };
                 let ranges = rate_ranges(&slots[side * 5..side * 5 + 5]);
                 let (header, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 25.), egui::Sense::hover());
+                    ui.allocate_exact_size(vec2(ui.available_width(), 28.), egui::Sense::hover());
                 let painter = ui.painter_at(header);
                 let label =
-                    painter.layout_no_wrap(team.into(), egui::FontId::proportional(14.), color);
+                    painter.layout_no_wrap(team.into(), egui::FontId::proportional(16.), color);
                 let text_x = header.left() + 3.;
                 let score_x = text_x + label.size().x + 5.;
                 let title_clip = egui::Rect::from_min_max(
@@ -270,7 +270,7 @@ impl BuddyApp {
                     egui::pos2(score_x, header.center().y),
                     egui::Align2::LEFT_CENTER,
                     score,
-                    egui::FontId::proportional(18.),
+                    egui::FontId::proportional(20.),
                     color,
                 );
                 for (col, icon) in ["sword", "skull", "users"].into_iter().enumerate() {
@@ -279,7 +279,7 @@ impl BuddyApp {
                         center,
                         egui::Align2::CENTER_CENTER,
                         crate::phosphor::glyph(icon),
-                        egui::FontId::proportional(12.),
+                        egui::FontId::proportional(13.),
                         ui.visuals().weak_text_color(),
                     );
                 }
@@ -314,7 +314,7 @@ impl BuddyApp {
                     let slot = &slots[i];
                     let key = slot.hero.as_deref();
                     let (r, response) = ui
-                        .allocate_exact_size(vec2(ui.available_width(), 23.), egui::Sense::hover());
+                        .allocate_exact_size(vec2(ui.available_width(), 27.), egui::Sense::hover());
                     let p = ui.painter_at(r);
                     let participant = combat.and_then(|c| c.party_slots[i].as_ref());
                     if slot.local {
@@ -330,7 +330,7 @@ impl BuddyApp {
                         p.rect_filled(r, 3., Color32::from_rgb(59, 43, 35));
                     }
                     let art =
-                        egui::Rect::from_min_size(r.left_top() + vec2(3., 2.), vec2(30., 19.));
+                        egui::Rect::from_min_size(r.left_top() + vec2(3., 2.), vec2(35., 23.));
                     if let Some(texture) = key.and_then(|k| app.icons.get(ui.ctx(), "heroes", k)) {
                         crate::icons::paint_fitted(&p, art, &texture, Color32::WHITE);
                     } else {
@@ -339,7 +339,7 @@ impl BuddyApp {
                             art.center(),
                             egui::Align2::CENTER_CENTER,
                             (i % 5 + 1).to_string(),
-                            egui::FontId::proportional(12.),
+                            egui::FontId::proportional(13.),
                             Color32::GRAY,
                         );
                     }
@@ -353,7 +353,7 @@ impl BuddyApp {
                             center,
                             egui::Align2::CENTER_CENTER,
                             &number,
-                            egui::FontId::monospace(11.),
+                            egui::FontId::monospace(12.),
                             kda_color(slot, col, ui.visuals().weak_text_color()),
                         );
                     }
@@ -365,7 +365,7 @@ impl BuddyApp {
                             center,
                             egui::Align2::CENTER_CENTER,
                             value.map_or_else(|| "\u{00b7}".into(), compact_rate),
-                            egui::FontId::proportional(10.),
+                            egui::FontId::proportional(11.),
                             color,
                         );
                     }
@@ -380,7 +380,7 @@ impl BuddyApp {
                         nr.left_center(),
                         egui::Align2::LEFT_CENTER,
                         &name,
-                        egui::FontId::proportional(12.),
+                        egui::FontId::proportional(13.),
                         if slot.local {
                             Color32::from_rgb(179, 216, 249)
                         } else {

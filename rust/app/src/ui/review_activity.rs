@@ -291,75 +291,65 @@ fn summaries(
     if data.items.is_empty() {
         ui.weak(tr(ui, "No new durable items observed"));
     } else {
-        ui.horizontal_wrapped(|ui| {
-            // Keep the dashboard bounded: every event remains available in the
-            // interactive timeline, while this strip shows up to two rows.
-            let per_row = (ui.available_width() / (44. + ui.spacing().item_spacing.x))
-                .floor()
-                .max(1.) as usize;
-            let limit = per_row * 2;
-            let overflow = data.items.len().saturating_sub(limit.saturating_sub(1));
-            let shown = if data.items.len() > limit {
-                limit.saturating_sub(1)
-            } else {
-                data.items.len()
-            };
-            for item in data.items.iter().take(shown) {
-                let name = item.item.trim_start_matches("item_");
-                let (r, response) = ui.allocate_exact_size(
-                    vec2(44., 34.),
-                    if seek { Sense::click() } else { Sense::hover() },
+        let groups = item_intervals(&data.items);
+        let max_rows = ((ui.available_height() - 3.) / 27.).floor().clamp(1., 6.) as usize;
+        let shown = if groups.len() > max_rows {
+            max_rows.saturating_sub(1)
+        } else {
+            groups.len()
+        };
+        for (interval, items) in groups.iter().take(shown) {
+            let width = ui.available_width();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.;
+                let (label, _) = ui.allocate_exact_size(vec2(48., 24.), Sense::hover());
+                ui.painter().text(
+                    label.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    interval_label(*interval),
+                    egui::FontId::monospace(11.),
+                    Color32::from_rgb(233, 190, 129),
                 );
-                let art = egui::Rect::from_min_size(r.min, vec2(r.width(), 23.));
-                let painter = ui.painter_at(r);
-                if let Some(texture) = icons.get(ui.ctx(), "items", name) {
-                    crate::icons::paint_fitted(&painter, art, &texture, Color32::WHITE);
+                let capacity = ((width - 51.) / 34.).floor().max(1.) as usize;
+                let count = if items.len() > capacity {
+                    capacity.saturating_sub(1)
                 } else {
-                    let initials: String = name
-                        .split('_')
-                        .filter_map(|p| p.chars().next())
-                        .take(3)
-                        .collect::<String>()
-                        .to_uppercase();
-                    painter.text(
-                        art.center(),
-                        egui::Align2::CENTER_CENTER,
-                        initials,
-                        egui::FontId::proportional(12.),
-                        ui.visuals().text_color(),
-                    );
+                    items.len()
+                };
+                for item in items.iter().take(count) {
+                    if timing_icon(ui, item, seek, icons, catalog) {
+                        requested = Some(item.clock);
+                    }
                 }
-                painter.text(
-                    pos2(r.center().x, r.bottom() - 1.),
-                    egui::Align2::CENTER_BOTTOM,
-                    clock_label(item.clock),
-                    egui::FontId::proportional(10.),
-                    ui.visuals().text_color(),
-                );
-                if seek && response.clicked() {
-                    requested = Some(item.clock);
+                if count < items.len() {
+                    ui.menu_button(format!("+{}", items.len() - count), |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(240.)
+                            .show(ui, |ui| {
+                                for item in items.iter().skip(count) {
+                                    if super::timeline_analytics::item_menu_row(
+                                        ui, item, icons, catalog,
+                                    )
+                                    .clicked()
+                                        && seek
+                                    {
+                                        requested = Some(item.clock);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                    });
                 }
-                catalog.attach_tooltip(
-                    &response,
-                    r,
-                    "items",
-                    name,
-                    Some((
-                        format!(
-                            "{}  {}",
-                            clock_label(item.clock),
-                            tr(ui, "First observed in inventory")
-                        ),
-                        ui.visuals().weak_text_color(),
-                    )),
-                );
-            }
-            if shown < data.items.len() {
-                ui.menu_button(format!("+{overflow}"), |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(240.)
-                        .show(ui, |ui| {
-                            for item in data.items.iter().skip(shown) {
+            });
+        }
+        if shown < groups.len() {
+            ui.menu_button(format!("+{} · 10 min", groups.len() - shown), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(260.)
+                    .show(ui, |ui| {
+                        for (interval, items) in groups.iter().skip(shown) {
+                            ui.strong(interval_label(*interval));
+                            for item in items {
                                 if super::timeline_analytics::item_menu_row(
                                     ui, item, icons, catalog,
                                 )
@@ -370,12 +360,82 @@ fn summaries(
                                     ui.close();
                                 }
                             }
-                        });
-                });
-            }
-        });
+                        }
+                    });
+            });
+        }
     }
     requested
+}
+
+fn item_intervals(
+    items: &[crate::store::activity_analytics::ItemMoment],
+) -> Vec<(i64, Vec<&crate::store::activity_analytics::ItemMoment>)> {
+    let mut groups = std::collections::BTreeMap::<i64, Vec<_>>::new();
+    for item in items.iter().filter(|item| item.clock.is_finite()) {
+        let interval = (item.clock / 600.).floor() as i64;
+        groups.entry(interval).or_default().push(item);
+    }
+    groups
+        .into_iter()
+        .map(|(interval, mut items)| {
+            items.sort_by(|a, b| a.clock.total_cmp(&b.clock));
+            (interval, items)
+        })
+        .collect()
+}
+fn interval_label(interval: i64) -> String {
+    format!(
+        "{}–{}",
+        interval.saturating_mul(10),
+        interval.saturating_add(1).saturating_mul(10)
+    )
+}
+fn timing_icon(
+    ui: &mut Ui,
+    item: &crate::store::activity_analytics::ItemMoment,
+    seek: bool,
+    icons: &mut crate::icons::Icons,
+    catalog: &crate::chat_text::ChatText,
+) -> bool {
+    let name = item.item.trim_start_matches("item_");
+    let (r, response) = ui.allocate_exact_size(
+        vec2(31., 24.),
+        if seek { Sense::click() } else { Sense::hover() },
+    );
+    let painter = ui.painter_at(r);
+    if let Some(texture) = icons.get(ui.ctx(), "items", name) {
+        crate::icons::paint_fitted(&painter, r, &texture, Color32::WHITE);
+    } else {
+        let initials = name
+            .split('_')
+            .filter_map(|p| p.chars().next())
+            .take(3)
+            .collect::<String>()
+            .to_uppercase();
+        painter.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            initials,
+            egui::FontId::proportional(11.),
+            ui.visuals().text_color(),
+        );
+    }
+    catalog.attach_tooltip(
+        &response,
+        r,
+        "items",
+        name,
+        Some((
+            format!(
+                "{}  {}",
+                clock_label(item.clock),
+                tr(ui, "First observed in inventory")
+            ),
+            ui.visuals().weak_text_color(),
+        )),
+    );
+    seek && response.clicked()
 }
 
 const HEAT_SIZE: usize = 192;
@@ -544,6 +604,30 @@ fn raster(data: &ActivityAnalytics, cursor: Option<f64>, bounds: Bounds) -> egui
 mod tests {
     use super::*;
     use crate::store::activity_analytics::PresenceCell;
+    #[test]
+    fn item_intervals_are_chronological_and_keep_boundary_items() {
+        use crate::store::activity_analytics::ItemMoment;
+        let items: Vec<_> = [650., -12., 599.9, 600., 1200., 10.]
+            .into_iter()
+            .map(|clock| ItemMoment {
+                clock,
+                item: "item_blink".into(),
+            })
+            .collect();
+        let groups = item_intervals(&items);
+        assert_eq!(
+            groups.iter().map(|(bucket, _)| *bucket).collect::<Vec<_>>(),
+            vec![-1, 0, 1, 2]
+        );
+        assert_eq!(
+            groups[1].1.iter().map(|i| i.clock).collect::<Vec<_>>(),
+            vec![10., 599.9]
+        );
+        assert_eq!(
+            groups[2].1.iter().map(|i| i.clock).collect::<Vec<_>>(),
+            vec![600., 650.]
+        );
+    }
     #[test]
     fn gaussian_density_fades_and_respects_cursor_and_world_bounds() {
         let bounds = Bounds::new(-5000., 5000., -5000., 5000.).unwrap();
