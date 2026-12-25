@@ -10,6 +10,13 @@ fn frame(host: &mut Host, ctx: &Context, size: Vec2, events: Vec<Event>) {
         |ctx| host.show(ctx),
     );
     assert!(!output.shapes.is_empty());
+    assert!(
+        !output.shapes.iter().any(|s| match &s.shape {
+            eframe::egui::Shape::Text(text) => text.galley.job.text.contains("use of widget ID"),
+            _ => false,
+        }),
+        "Egui reported a widget ID collision"
+    );
 }
 
 fn click(host: &mut Host, ctx: &Context, size: Vec2, target: Rect) {
@@ -107,6 +114,21 @@ fn switch_both_games_at_minimum_and_wide_sizes() {
                             "General content exceeds modal: {available:?} / {actual:?}"
                         );
                         let prior = rect(Id::new(("binding", 0usize)));
+                        let developer_before = host.general.developer_mode().unwrap_or(false);
+                        assert!(host.general.set_developer_mode(!developer_before));
+                        for _ in 0..4 {
+                            frame(&mut host, &ctx, size, vec![]);
+                        }
+                        assert_eq!(
+                            prior,
+                            rect(Id::new(("binding", 0usize))),
+                            "Developer mode moved unrelated controls"
+                        );
+                        assert!(host.general.set_developer_mode(developer_before));
+                        for _ in 0..4 {
+                            frame(&mut host, &ctx, size, vec![]);
+                        }
+                        assert_eq!(prior, rect(Id::new(("binding", 0usize))));
                         frame(
                             &mut host,
                             &ctx,

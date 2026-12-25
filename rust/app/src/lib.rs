@@ -252,7 +252,7 @@ pub mod plugin {
         let generate = icon_action(
             ui,
             glyph("arrow-clockwise"),
-            l.text("Generate code"),
+            l.text("Generate invite code"),
             !endpoint.is_empty() && !pending,
         );
         if !endpoint.is_empty() {
@@ -263,7 +263,12 @@ pub mod plugin {
                 }
             });
         }
-        let copy = icon_action(ui, glyph("copy"), l.text("Copy my ID"), code.is_some());
+        let copy = icon_action(
+            ui,
+            glyph("copy"),
+            l.text("Copy invite code"),
+            code.is_some(),
+        );
         if generate.clicked() {
             InviteAction::Generate
         } else if copy.clicked()

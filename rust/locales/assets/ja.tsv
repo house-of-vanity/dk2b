@@ -508,6 +508,7 @@ Report delivery failed	レポートの送信失敗
 Report moment	報告した場面
 Report not found	レポートが見つかりません
 Report server	レポートサーバー
+Report Server Endpoint	レポートサーバーエンドポイント
 Report settings saved	レポート設定を保存しました
 Report this moment	この場面を報告
 Report worker interrupted	レポート処理が中断されました
@@ -4373,6 +4374,7 @@ Comment (optional)	コメント（任意）
 Cancel note	メモを取り消す
 Done	完了
 Enable developer mode and configure a report server in Settings.	設定で開発者モードを有効にし、レポートサーバーを設定してください。
+Configure a report server in Settings.	設定でレポートサーバーを構成してください。
 Network	ネットワーク
 Network profile	ネットワークプロフィール
 Online contacts	オンラインの連絡先
@@ -4729,6 +4731,12 @@ Known locations only	確認できた位置のみ
 Compared with observed teammates	確認できたチームメイトとの比較
 Open overlay editor	オーバーレイエディターを開く
 Generate code	コードを生成
+Generate invite code	招待コードを生成
+Copy invite code	招待コードをコピー
 Invite friend	フレンドを招待
 Add friend	フレンドを追加
 Report uploads require plugin support.	レポート送信にはプラグインの対応が必要です。
+Recommendation history	推奨履歴
+No recorded recommendations yet.	記録された推奨はまだありません。
+Jump to recommendation	推奨時点に移動
+Earlier recommendations omitted (display limit)	表示上限により以前の推奨を省略

@@ -4,6 +4,7 @@ mod dev;
 mod hotkeys;
 mod kill_feed;
 mod party;
+mod recommendation_log;
 mod review_activity;
 mod review_draft;
 mod review_graphs;
@@ -1281,8 +1282,8 @@ impl BuddyApp {
         let id = detail.summary.id;
         self.review_timeline(ui, detail, show_back);
         self.overview_pane(ui, id, Some(detail), |app, ui| {
-            desktop::overview_columns(ui, false, |ui, left| {
-                if left {
+            desktop::overview_columns(ui, false, |ui, column| {
+                if column == desktop::OverviewColumn::Stats {
                     let l = lang(ui);
                     desktop::surface().show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -1325,7 +1326,40 @@ impl BuddyApp {
                         app.seek_pending = false;
                         app.send(target.command());
                     }
+                } else if column == desktop::OverviewColumn::Recommendations {
+                    if let Some(clock) = recommendation_log::show(
+                        ui,
+                        &detail.recommendation_history,
+                        detail.requested_clock.or(detail.clock),
+                        &mut app.icons,
+                        &app.chat_text,
+                    ) {
+                        let target = MatchSelection {
+                            id,
+                            clock: Some(clock),
+                        };
+                        app.review_target = Some(target);
+                        app.seek_pending = false;
+                        app.send(target.command());
+                    }
                 } else {
+                    if column == desktop::OverviewColumn::MapWithLog {
+                        if let Some(clock) = recommendation_log::compact(
+                            ui,
+                            &detail.recommendation_history,
+                            detail.requested_clock.or(detail.clock),
+                            &mut app.icons,
+                            &app.chat_text,
+                        ) {
+                            let target = MatchSelection {
+                                id,
+                                clock: Some(clock),
+                            };
+                            app.review_target = Some(target);
+                            app.seek_pending = false;
+                            app.send(target.command());
+                        }
+                    }
                     let background =
                         review_map::background(ui, &detail.latest, Some(detail.summary.first_seen));
                     if let Some(clock) = review_activity::show(

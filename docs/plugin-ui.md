@@ -42,11 +42,7 @@ crate contains no Dota types and no match database dependency.
 
 General is a host-owned, viewport-fitted three-card layout without vertical
 scrollbars. Only the active game's settings tab is shown. Shared history browser
-controls belong to the game that implements that library. Developer mode and
-report receiver preferences are migrated from the existing Dota config only
-when their common values are absent; disabling developer mode still requires
-the existing recorder's explicit retention confirmation if recordings would be
-deleted. Do not select or start another game to display General.
+controls belong to the game that implements that library. Developer mode and report receiver preferences are migrated from the existing Dota config only when their common values are absent. Local recording and the storage limit are independent, persisted Dota plugin preferences. Switching developer mode never changes retention, resumes recording, or requests deletion. Do not select or start another game to display General.
 
 Personal-device names default to the OS hostname and can be overridden locally.
 Only authenticated, paired device peers exchange these labels via an optional
@@ -63,7 +59,7 @@ Report server is a General preference. The host offers a cloneable
 plugin can snapshot its configured target and call
 `ReportTarget::upload_with_progress` with its authenticated Iroh endpoint and
 compatible encoded report. Dota uses the exact same target API, retaining its
-existing outbox, export, receipt validation and developer-mode delivery gate.
+existing outbox, export and receipt validation. Explicit report submissions require a configured destination, not developer mode; automatic developer-note submissions remain gated by developer mode.
 The current v1 server still accepts the existing Dota report schema; no server
 or web rewrite and no new Ravenswatch uploads are enabled. A future plugin must
 negotiate a supported report schema before sending its own payload.

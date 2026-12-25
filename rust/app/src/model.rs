@@ -159,6 +159,8 @@ pub struct MatchSummary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatchDetail {
     #[serde(default)]
+    pub recommendation_history: crate::replay::RecommendationHistory,
+    #[serde(default)]
     pub activity: crate::store::ActivityAnalytics,
     #[serde(default)]
     pub death_analytics: crate::store::DeathAnalytics,
@@ -325,6 +327,8 @@ impl MatchSelection {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UiSnapshot {
+    #[serde(default)]
+    pub live_recommendations: crate::replay::RecommendationHistory,
     #[serde(default)]
     pub live_activity: crate::store::ActivityAnalytics,
     #[serde(default)]

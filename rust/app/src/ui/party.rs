@@ -125,25 +125,18 @@ impl PartyUi {
     }
 
     fn invite_control(&mut self, ui: &mut Ui, party: &PartySnapshot) -> Option<PartyCommand> {
-        let l = lang(ui);
         let code = party
             .invite_code
             .as_deref()
             .filter(|_| party.invite_expires > crate::party_transport::invites::now());
         let mut command = None;
-        match crate::plugin::invite_code_control(ui, code, party.invite_pending, &party.endpoint_id)
+        match crate::plugin::compact_invite_code(ui, code, party.invite_pending, &party.endpoint_id)
         {
             crate::plugin::InviteAction::Generate => {
                 command = Some(PartyCommand::PublishInviteCode)
             }
             crate::plugin::InviteAction::Copied => self.copied_at = Some(Instant::now()),
             crate::plugin::InviteAction::None => {}
-        }
-        if self
-            .copied_at
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-        {
-            ui.small(l.text("Copied"));
         }
         command
     }
@@ -170,7 +163,7 @@ impl PartyUi {
             .as_deref()
             .unwrap_or(&party.nickname)
             .to_owned();
-        use buddy_widgets::settings::{ACTION, ROW, icon_action, notice, property};
+        use buddy_widgets::settings::{ACTION, ROW, icon_action, notice};
         ui.horizontal(|ui| {
             let (portrait, _) = ui.allocate_exact_size(egui::vec2(29., 29.), egui::Sense::hover());
             avatar(
@@ -208,7 +201,7 @@ impl PartyUi {
             let rotate = icon_action(
                 ui,
                 glyph("sparkle"),
-                l.text("New ID."),
+                l.text("New ID…"),
                 !party.endpoint_id.is_empty(),
             );
             egui::Popup::menu(&rotate).width(244.).show(|ui| {
@@ -231,56 +224,103 @@ impl PartyUi {
             .as_deref()
             .filter(|_| party.invite_expires > crate::party_transport::invites::now());
         let enabled = !party.endpoint_id.is_empty() && !party.invite_pending;
-        property(
-            ui,
-            l.text("Invite friend"),
-            |ui| match crate::plugin::compact_invite_code(
-                ui,
-                code,
-                party.invite_pending,
-                &party.endpoint_id,
-            ) {
-                crate::plugin::InviteAction::Generate => {
-                    command = Some(PartyCommand::PublishInviteCode)
-                }
-                crate::plugin::InviteAction::Copied => self.copied_at = Some(Instant::now()),
-                _ => {}
-            },
-        );
-        property(ui, l.text("Add friend"), |ui| {
-            let gap = ui.spacing().item_spacing.x;
-            let response = ui.add_sized(
-                [(ui.available_width() - ACTION - gap).max(24.), ROW],
-                egui::TextEdit::singleline(&mut self.profile_input)
-                    .id_salt("profile-friend-code")
-                    .hint_text("ABCD-EFGH")
-                    .desired_width(f32::INFINITY)
-                    .font(egui::TextStyle::Monospace)
-                    .char_limit(128),
-            );
-            let id = self.profile_input.trim();
-            let valid = enabled
-                && crate::party_transport::invites::valid_input(id)
-                && !crate::party_transport::invites::normalize(id)
-                    .ok()
-                    .is_some_and(|code| party.invite_code.as_ref() == Some(&code))
-                && crate::party_transport::canonical_id(id).map_or(true, |canonical| {
-                    canonical != party.endpoint_id
-                        && !party
-                            .contacts
-                            .iter()
-                            .chain(&party.outgoing)
-                            .any(|p| p.endpoint_id == canonical)
+        ui.push_id("friend-invitations", |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(buddy_widgets::settings::ACCENT, glyph("users"));
+                ui.strong(l.text("Contacts"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let add = icon_action(ui, glyph("user-plus"), l.text("Add friend"), enabled);
+                    egui::Popup::from_toggle_button_response(&add)
+                        .width(252.)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.set_width(252.);
+                            ui.strong(l.text("Add friend"));
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                let gap = ui.spacing().item_spacing.x;
+                                let response = ui.add_sized(
+                                    [(ui.available_width() - ACTION - gap).max(24.), ROW],
+                                    egui::TextEdit::singleline(&mut self.profile_input)
+                                        .id_salt("friend-code-input")
+                                        .hint_text(l.text("ABCD-EFGH"))
+                                        .desired_width(f32::INFINITY)
+                                        .font(egui::TextStyle::Monospace)
+                                        .char_limit(128),
+                                );
+                                let id = self.profile_input.trim();
+                                let valid = enabled
+                                    && crate::party_transport::invites::valid_input(id)
+                                    && !crate::party_transport::invites::normalize(id)
+                                        .ok()
+                                        .is_some_and(|code| {
+                                            party.invite_code.as_ref() == Some(&code)
+                                        })
+                                    && crate::party_transport::canonical_id(id).map_or(
+                                        true,
+                                        |canonical| {
+                                            canonical != party.endpoint_id
+                                                && !party
+                                                    .contacts
+                                                    .iter()
+                                                    .chain(&party.outgoing)
+                                                    .any(|p| p.endpoint_id == canonical)
+                                        },
+                                    );
+                                if icon_action(ui, glyph("user-plus"), l.text("Add friend"), valid)
+                                    .clicked()
+                                    || (valid
+                                        && response.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                {
+                                    command = Some(PartyCommand::RequestContact(
+                                        crate::party_transport::invites::normalize(id)
+                                            .unwrap_or_else(|_| id.to_owned()),
+                                    ));
+                                    self.profile_input.clear();
+                                    ui.close();
+                                }
+                            });
+                        });
+                    let invite = icon_action(
+                        ui,
+                        glyph("copy"),
+                        l.text("Invite friend"),
+                        !party.endpoint_id.is_empty(),
+                    );
+                    egui::Popup::from_toggle_button_response(&invite)
+                        .width(252.)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.set_width(252.);
+                            ui.strong(l.text("Invite friend"));
+                            ui.separator();
+                            ui.small(l.text("Invite code is valid for 5 minutes"));
+                            ui.horizontal(|ui| {
+                                match crate::plugin::compact_invite_code(
+                                    ui,
+                                    code,
+                                    party.invite_pending,
+                                    &party.endpoint_id,
+                                ) {
+                                    crate::plugin::InviteAction::Generate => {
+                                        command = Some(PartyCommand::PublishInviteCode)
+                                    }
+                                    crate::plugin::InviteAction::Copied => {
+                                        self.copied_at = Some(Instant::now())
+                                    }
+                                    _ => {}
+                                }
+                            });
+                            if self
+                                .copied_at
+                                .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+                            {
+                                ui.small(l.text("Copied"));
+                            }
+                        });
                 });
-            if icon_action(ui, glyph("user-plus"), l.text("Add friend"), valid).clicked()
-                || (valid && response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-            {
-                command = Some(PartyCommand::RequestContact(
-                    crate::party_transport::invites::normalize(id)
-                        .unwrap_or_else(|_| id.to_owned()),
-                ));
-                self.profile_input.clear();
-            }
+            });
         });
         if let Some(error) = &party.invite_error {
             notice(ui, glyph("warning-circle"), &diagnostic(l, error), AMBER);

@@ -508,6 +508,7 @@ Report delivery failed	Report delivery failed
 Report moment	Report moment
 Report not found	Report not found
 Report server	Report server
+Report Server Endpoint	Report Server Endpoint
 Report settings saved	Report settings saved
 Report this moment	Report this moment
 Report worker interrupted	Report worker interrupted
@@ -4373,6 +4374,7 @@ Comment (optional)	Comment (optional)
 Cancel note	Cancel note
 Done	Done
 Enable developer mode and configure a report server in Settings.	Enable developer mode and configure a report server in Settings.
+Configure a report server in Settings.	Configure a report server in Settings.
 Network	Network
 Network profile	Network profile
 Online contacts	Online contacts
@@ -4729,6 +4731,12 @@ Known locations only	Known locations only
 Compared with observed teammates	Compared with observed teammates
 Open overlay editor	Open overlay editor
 Generate code	Generate code
+Generate invite code	Generate invite code
+Copy invite code	Copy invite code
 Invite friend	Invite friend
 Add friend	Add friend
 Report uploads require plugin support.	Report uploads require plugin support.
+Recommendation history	Recommendation history
+No recorded recommendations yet.	No recorded recommendations yet.
+Jump to recommendation	Jump to recommendation
+Earlier recommendations omitted (display limit)	Earlier recommendations omitted (display limit)

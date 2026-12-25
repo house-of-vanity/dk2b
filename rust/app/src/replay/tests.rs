@@ -223,3 +223,54 @@ fn out_of_order_model_completions_do_not_replace_a_newer_simulation() -> Result<
     assert!(store.detail_at(id, None)?.replay.recorded.is_none());
     Ok(())
 }
+
+#[test]
+fn recommendation_history_preserves_actual_application_clock_without_duplicate_generating_states()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(&dir.path().join("archive.db"))?;
+    let id = store.append(&packet(10), 1000)?;
+    let mut plan = OverlayPlan {
+        hero: "sniper".into(),
+        selected_intent: "farm".into(),
+        purchases: vec![crate::model::PurchaseOption {
+            item: "boots".into(),
+            reason: "Mobility".into(),
+            cost: 500,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    record_visible(store.connection(), id, Some(&plan))?;
+    store.append(&packet(15), 2000)?;
+    plan.generating = true;
+    record_visible(store.connection(), id, Some(&plan))?;
+    let first = store.recommendations(id)?;
+    assert_eq!(first.entries.len(), 1);
+    assert_eq!(first.entries[0].clock, Some(10.));
+    store.append(&packet(25), 3000)?;
+    plan.generating = false;
+    plan.purchases[0].item = "blink".into();
+    record_visible(store.connection(), id, Some(&plan))?;
+    let history = store.recommendations(id)?;
+    assert_eq!(history.entries.len(), 2);
+    assert_eq!(history.entries[1].clock, Some(25.));
+    assert_eq!(history.entries[1].purchases[0].item, "blink");
+    assert_eq!(
+        store.detail_at(id, Some(10.))?.recommendation_history,
+        history
+    );
+    store.append(&packet(40), 4000)?;
+    record_visible(store.connection(), id, None)?;
+    assert!(
+        store
+            .recommendations(id)?
+            .entries
+            .last()
+            .unwrap()
+            .purchases
+            .is_empty()
+    );
+    assert_eq!(store.recommendations(id)?.entries.len(), 3);
+    Ok(())
+}

@@ -408,8 +408,7 @@ impl GeneralSettings {
             }
         };
         // Old general.json did not own this setting. Import only the existing
-        // value from the legacy recorder, never implicitly disable developer
-        // mode (turning it off can require explicit retention confirmation).
+        // value from the legacy recorder without changing recording or retention.
         if saved.dev_mode.is_none() {
             saved.dev_mode = legacy
                 .as_deref()
@@ -542,37 +541,29 @@ impl GeneralSettings {
     pub fn report_endpoint(&self) -> &str {
         self.saved.report_endpoint.as_deref().unwrap_or("")
     }
-    pub fn report_ui(&mut self, ui: &mut Ui) {
+    fn report_ui(&mut self, ui: &mut Ui) {
         let l = lang(ui);
         let saved = self.report_endpoint().to_owned();
         let mut draft = self.report_draft.clone().unwrap_or_else(|| saved.clone());
         let mut commit = false;
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                buddy_widgets::settings::title(
-                    ui,
-                    crate::phosphor::glyph("database"),
-                    l.text("Report server"),
-                )
-                .on_hover_text(l.text("Report uploads require plugin support."));
-            });
-            ui.separator();
-            property(ui, "ID", |ui| {
-                let field = edit(
-                    ui,
-                    "general_report_endpoint",
-                    &mut draft,
-                    "iroh Endpoint ID",
-                    false,
-                    26. + ui.spacing().item_spacing.x,
-                );
-                let dirty = draft.trim() != saved;
-                commit = action(ui, "check", l.text("Save"), dirty && !self.load_failed).clicked()
-                    || (dirty
-                        && !self.load_failed
-                        && field.lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-            });
+        ui.separator();
+        ui.label(l.text("Report Server Endpoint"))
+            .on_hover_text(l.text("Report uploads require plugin support."));
+        ui.horizontal(|ui| {
+            let field = edit(
+                ui,
+                "general_report_endpoint",
+                &mut draft,
+                "iroh Endpoint ID",
+                false,
+                26. + ui.spacing().item_spacing.x,
+            );
+            let dirty = draft.trim() != saved;
+            commit = action(ui, "check", l.text("Save"), dirty && !self.load_failed).clicked()
+                || (dirty
+                    && !self.load_failed
+                    && field.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         });
         if commit {
             let value = if draft.trim().is_empty() {
@@ -613,6 +604,9 @@ impl GeneralSettings {
             .changed()
         {
             let _ = self.set_developer_mode(enabled);
+        }
+        if self.saved.dev_mode == Some(true) {
+            self.report_ui(ui);
         }
     }
     pub fn set_developer_mode(&mut self, enabled: bool) -> bool {
@@ -715,6 +709,25 @@ fn due(last: &Cell<Option<Instant>>) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn report_endpoint_is_visible_only_in_developer_mode_and_is_retained() {
+        let ctx = egui::Context::default();
+        let mut settings = GeneralSettings::in_memory(&ctx);
+        let endpoint = iroh::SecretKey::generate().public().to_string();
+        settings.saved.report_endpoint = Some(endpoint.clone());
+        for enabled in [false, true, false, true] {
+            assert!(settings.set_developer_mode(enabled));
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| settings.developer_ui(ui));
+            });
+            let has_endpoint = out.shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Text(text) => text.galley.job.text == "Report Server Endpoint",
+                _ => false,
+            });
+            assert_eq!(has_endpoint, enabled);
+            assert_eq!(settings.report_endpoint(), endpoint);
+        }
+    }
     #[test]
     fn migrates_only_general_values_and_saves_without_rewriting_legacy() {
         let dir = tempfile::tempdir().unwrap();

@@ -397,6 +397,11 @@ impl AppState {
                 }
                 Ok((
                     UiSnapshot {
+                        live_recommendations: s
+                            .live_match_id
+                            .map(|id| s.store.recommendations(id))
+                            .transpose()?
+                            .unwrap_or_default(),
                         live_activity: s
                             .live_match_id
                             .map(|id| s.store.activity(id))
@@ -665,7 +670,6 @@ async fn socket_commands(
 ) {
     use futures_util::StreamExt;
     let mut selected = None;
-    let mut history_plan: Option<(String, Vec<i64>)> = None;
     let mut changes = state.ai.subscribe();
     let mut report_changes = state.reports.subscribe();
     let mut party_changes = state.party.subscribe();
@@ -707,35 +711,9 @@ async fn socket_commands(
                         work.map(|work|{if let Some(work)=work {state.launch_plan(work);}state.ai.notify();})
                     },
                     ClientCommand::Refresh=>Ok(()),
-                    ClientCommand::CancelDevExit=>{ history_plan=None; Ok(()) },
-                    ClientCommand::SetDevMode(false)|ClientCommand::ConfirmDevExit(_)=>{
-                        let approved = match &command {
-                            ClientCommand::ConfirmDevExit(token) => history_plan.take().filter(|(saved,_)|saved==token).map(|(_,ids)|ids),
-                            _=>Some(vec![]),
-                        };
-                        let dir=state.dir.clone();
-                        let limit=u64::from(config::default_history_mb())*1_000_000;
-                        match state.blocking(move|s| {
-                            let Some(ids)=approved else {return Ok(false)};
-                            if !crate::store::retention::confirm(s.store.connection(),limit,&ids)? {return Ok(false);}
-                            let mut next=s.config.clone(); next.dev_mode=false;
-                            config::save(&dir,&next)?;s.config=next;
-                            if !s.health.recording {s.health.recording=true; s.health.message="Waiting for GSI".into();}
-                            Ok(true)
-                        }).await {
-                            Ok(true)=>{history_plan=None;Ok(())},
-                            Ok(false)=>{
-                                let path=state.dir.join("matches.sqlite3");
-                                match tokio::task::spawn_blocking(move || crate::store::retention::preview(&path,limit)).await {
-                                    Ok(Ok(ids))=>{history_plan=Some((uuid::Uuid::new_v4().to_string(),ids));Ok(())},
-                                    Ok(Err(e))=>Err(e),Err(e)=>Err(e.into()),
-                                }
-                            },
-                            Err(e)=>Err(e)
-                        }
-                    },
+                    // Old confirmations have no effect on recording or retention.
+                    ClientCommand::CancelDevExit | ClientCommand::ConfirmDevExit(_)=>Ok(()),
                     ClientCommand::SetDevMode(enabled)=>{
-                        history_plan=None;
                         let dir=state.dir.clone();
                         state.blocking(move|s| {
                             let mut next=s.config.clone(); next.dev_mode=enabled;
@@ -746,7 +724,6 @@ async fn socket_commands(
                     ClientCommand::SetHistoryLimitMb(mb)=>{
                         let dir=state.dir.clone();
                         state.blocking(move|s| {
-                            anyhow::ensure!(s.config.dev_mode,"Enable developer mode first");
                             anyhow::ensure!((config::default_history_mb()..=config::MAX_HISTORY_MB).contains(&mb),"Invalid history size");
                             let mut next=s.config.clone(); next.history_limit_mb=mb;
                             config::save(&dir,&next)?; s.config=next; Ok(())
@@ -770,7 +747,7 @@ async fn socket_commands(
                         }).await
                     },
                     ClientCommand::SendReport(draft)=>{
-                        let destination = state.blocking(|s| {anyhow::ensure!(s.config.dev_mode,"Enable developer mode first");Ok(s.config.report_endpoint.clone())}).await;
+                        let destination = state.blocking(|s| {anyhow::ensure!(!s.config.report_endpoint.is_empty(),"Configure a report server in Settings.");Ok(s.config.report_endpoint.clone())}).await;
                         destination.and_then(|destination| state.reports.start(state.clone(), draft, destination))
                     },
                     ClientCommand::SubscribeTeamUpdates=>{fast_team=true;Ok(())},
@@ -792,8 +769,8 @@ async fn socket_commands(
                     },
                     ClientCommand::SelectMatch(id)=>state.select_history(&mut selected,MatchSelection{id,clock:None}).await,
                     ClientCommand::SeekMatch{match_id,clock_seconds}=>state.select_history(&mut selected,MatchSelection{id:match_id,clock:Some(clock_seconds)}).await,
-                    ClientCommand::SetRecording(enabled)=>{let party=state.party.clone(); state.blocking(move|s|{
-                        anyhow::ensure!(enabled || s.config.dev_mode,"Enable developer mode first");
+                    ClientCommand::SetRecording(enabled)=>{let party=state.party.clone(); let dir=state.dir.clone(); state.blocking(move|s|{
+                        let mut next=s.config.clone();next.record_matches=enabled;config::save(&dir,&next)?;s.config=next;
                         if !enabled{s.store.close_sessions("recording paused")?;s.coach.reset();s.farm.reset();s.tracker.reset();s.metrics=Default::default();s.last_recorded_plan=None;s.live_match_id=None;s.share_local(&party);}
                         s.health.recording=enabled;s.health.message=if enabled{"Waiting for GSI"}else{"Recording paused"}.into();Ok(())
                     }).await},
@@ -862,9 +839,6 @@ async fn socket_commands(
         let before = state.live_updates.borrow().clone();
         let snapshot = match state.snapshot(selected).await {
             Ok(mut snapshot) => {
-                snapshot.history_confirmation = history_plan
-                    .as_ref()
-                    .map(|(token, ids)| (token.clone(), ids.len()));
                 snapshot.replay_run = replay.as_mut().map(|r| r.borrow_and_update().clone());
                 wait_replay = snapshot.replay_run.as_ref().is_some_and(|r| r.pending);
                 snapshot.error = error;
@@ -987,6 +961,7 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
     if let Some(tasks) = &stored_tasks {
         coach.set_tasks(tasks.clone())?;
     }
+    let record_matches = config.record_matches;
     let state = AppState {
         reports: reports::Reports::new(&dir),
         archive: Arc::new(tokio::sync::Mutex::new(Store::read_only(&db_path)?)),
@@ -1011,9 +986,13 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
             item_prices: Arc::new(item_prices),
             live_match_id: None,
             health: Health {
-                recording: true,
+                recording: record_matches,
                 db_path: db_path.display().to_string(),
-                message,
+                message: if record_matches {
+                    message
+                } else {
+                    "Recording paused".into()
+                },
                 ..Default::default()
             },
         })),

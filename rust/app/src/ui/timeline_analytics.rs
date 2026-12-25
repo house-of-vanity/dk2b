@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use eframe::egui::{
-    self, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2,
 };
 
 pub(super) struct Analytics<'a> {
@@ -359,11 +359,12 @@ fn spell_state(spell: &DeathSpell, language: Language) -> Option<(String, Color3
         _ => MUTED,
     };
     if matches!(spell.status, Cooldown) {
-        if let Some(seconds) = spell
+        if spell
             .cooldown_remaining
-            .filter(|s| s.is_finite() && *s >= 0.)
+            .is_some_and(|s| s.is_finite() && s > 0.)
         {
-            text = format!("{text}: {:.0} {}", seconds.ceil(), language.text("s"));
+            // Exact seconds are rendered over the same radial icon as the HUD.
+            text.clear();
         } else {
             text = language.text("Cooldown unknown").into();
         }
@@ -377,33 +378,28 @@ fn spell_state(spell: &DeathSpell, language: Language) -> Option<(String, Color3
     Some((text, color))
 }
 
-fn spell_icon(ui: &mut Ui, analytics: &mut Analytics<'_>, spell: &DeathSpell, color: Color32) {
+fn spell_icon(ui: &mut Ui, analytics: &mut Analytics<'_>, spell: &DeathSpell) {
     use crate::readiness::State;
     use DeathSpellStatus::*;
     let status = match spell.status {
+        Cooldown => spell
+            .cooldown_remaining
+            .filter(|s| s.is_finite() && *s > 0.)
+            .map(State::Cooldown)
+            .unwrap_or(State::Unknown),
         NoMana => State::NoMana(None),
         Unlearned => State::Unlearned,
-        _ => State::Ready,
+        Passive => State::Passive,
+        Disabled => State::Disabled,
+        Unknown => State::Unknown,
+        Ready => State::Ready,
     };
-    let (r, _) = ui.allocate_exact_size(vec2(24., 24.), Sense::hover());
-    let image = analytics.icons.ability(ui.ctx(), &spell.name, &status);
-    ui.painter()
-        .rect_filled(r, 3., Color32::from_rgb(39, 46, 57));
-    if let Some((image, tint)) = image {
-        crate::icons::paint_fitted(ui.painter(), r.shrink(1.), &image, tint);
-    } else {
-        ui.painter().text(
-            r.center(),
-            Align2::CENTER_CENTER,
-            initials(&spell.name),
-            FontId::proportional(8.),
-            MUTED,
-        );
-    }
-    ui.painter()
-        .rect_stroke(r, 3., Stroke::new(1.0_f32, color), StrokeKind::Inside);
+    let (r, _) = ui.allocate_exact_size(vec2(29., 29.), Sense::hover());
+    let observed = serde_json::json!({"max_cooldown": spell.cooldown_total, "level": spell.level});
+    let duration =
+        crate::overlay_dashboard::cooldown_duration(&observed, analytics.chat, &spell.name);
+    crate::overlay_dashboard::spell_art(ui, &spell.name, &status, duration, r, analytics.icons);
 }
-
 pub(super) fn death_details(ui: &mut Ui, event: &LocalCombatEvent, analytics: &mut Analytics<'_>) {
     let Some(death) = matching_death(event, analytics.deaths) else {
         return;
@@ -443,14 +439,16 @@ pub(super) fn death_details(ui: &mut Ui, event: &LocalCombatEvent, analytics: &m
         ui.strong(tr(ui, "Spell status at death"));
         for (spell, state, color) in spells {
             ui.horizontal(|ui| {
-                spell_icon(ui, analytics, spell, color);
+                spell_icon(ui, analytics, spell);
                 ui.vertical(|ui| {
                     let mut title = item_title(analytics.chat, "abilities", &spell.name);
                     if let Some(level) = spell.level {
                         title.push_str(&format!(" \u{00b7} {} {level}", tr(ui, "Level")));
                     }
                     ui.label(egui::RichText::new(title).small());
-                    ui.label(egui::RichText::new(state).small().color(color));
+                    if !state.is_empty() {
+                        ui.label(egui::RichText::new(state).small().color(color));
+                    }
                 });
             });
         }
@@ -540,14 +538,49 @@ mod tests {
         assert_eq!(color, GREEN);
         spell.status = DeathSpellStatus::Cooldown;
         spell.cooldown_remaining = Some(3.2);
+        assert!(spell_state(&spell, l).unwrap().0.is_empty());
+        spell.cooldown_remaining = None;
         assert_eq!(
             spell_state(&spell, l).unwrap().0,
-            format!("{}: 4 {}", l.text("Cooldown"), l.text("s"))
+            l.text("Cooldown unknown")
         );
         spell.status = DeathSpellStatus::NoMana;
         assert_eq!(spell_state(&spell, l).unwrap().0, l.text("Not enough mana"));
     }
 
+    #[test]
+    fn death_spell_cooldown_uses_shared_radial_sector_and_seconds() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let chat = ChatText::new(dir.path().to_owned());
+        let mut icons = Icons::new(crate::config::Config {
+            port: 0,
+            ..Default::default()
+        });
+        let mut analytics = Analytics {
+            items: &[],
+            deaths: &[],
+            icons: &mut icons,
+            chat: &chat,
+            local_hero: None,
+        };
+        let spell = DeathSpell {
+            name: "sniper_shrapnel".into(),
+            status: DeathSpellStatus::Cooldown,
+            cooldown_remaining: Some(3.2),
+            cooldown_total: Some(10.),
+            ..Default::default()
+        };
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| spell_icon(ui, &mut analytics, &spell));
+        });
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.len() > 3 && mesh.vertices[0].color == Color32::from_black_alpha(170))));
+        assert!(
+            output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(text) if text.galley.job.text == "4")
+            )
+        );
+    }
     #[test]
     fn clicking_a_single_item_portrait_seeks_its_observation() {
         let ctx = egui::Context::default();

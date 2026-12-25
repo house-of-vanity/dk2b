@@ -43,6 +43,9 @@ pub struct DeathSpell {
     pub status: DeathSpellStatus,
     /// Positive cooldown reported by the last alive sample, not extrapolated.
     pub cooldown_remaining: Option<f64>,
+    /// Effective duration observed in the same alive sample, when supplied.
+    #[serde(default)]
+    pub cooldown_total: Option<f64>,
     /// Conservative seconds since the last *observed* positive -> zero cooldown
     /// transition. A spell already ready at the first observation has no age.
     /// Values cover game-clock quantization and the observation interval.
@@ -198,6 +201,8 @@ fn observe_spells(
             level,
             status,
             cooldown_remaining: remaining,
+            cooldown_total: number(&ability["max_cooldown"])
+                .filter(|n| *n > 0. && remaining.is_none_or(|value| *n >= value)),
             ready_elapsed_min: age.map(|(min, _)| min),
             ready_elapsed_max: age.map(|(_, max)| max),
         });

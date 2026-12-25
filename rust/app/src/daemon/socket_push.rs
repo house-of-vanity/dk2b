@@ -32,6 +32,7 @@ impl Full {
                 // A fast GSI push can supersede an in-flight full snapshot.
                 // Never associate the previous game's analytics with the new game.
                 snapshot.live_graphs.clear();
+                snapshot.live_recommendations = Default::default();
                 snapshot.live_activity = Default::default();
                 snapshot.live_death_analytics = Default::default();
                 snapshot.live_combat = None;

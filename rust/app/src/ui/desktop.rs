@@ -15,33 +15,60 @@ const CRIMSON: Color32 = Color32::from_rgb(92, 40, 35);
 const MINT: Color32 = Color32::from_rgb(143, 224, 188);
 pub(super) const TITLE_FAMILY: &str = "Dota Chronicle";
 
-/// Size the square map from the actual height budget, not the window width.
-/// Extra horizontal space belongs to the statistics, never a blank margin.
-pub(super) fn overview_columns(ui: &mut Ui, live: bool, mut render: impl FnMut(&mut Ui, bool)) {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum OverviewColumn {
+    Stats,
+    Recommendations,
+    Map,
+    MapWithLog,
+}
+
+/// Keep the square map and a minimum readable stats column. On wide
+/// windows the recommendation log gets its own compact central column;
+/// on narrow windows its anchored popover preserves the two-column layout.
+pub(super) fn overview_columns(
+    ui: &mut Ui,
+    live: bool,
+    mut render: impl FnMut(&mut Ui, OverviewColumn),
+) {
     let area = ui.available_rect_before_wrap();
     let width = area.width();
     let height = area.height();
     let gap = ui.spacing().item_spacing.x;
     let reserve = if live { 335. } else { 245. };
-    let right = (height - reserve).max(280.).min(width - 490. - gap);
-    let left = width - right - gap;
+    let log = if width >= 1000. {
+        (width * 0.17).clamp(174., 230.)
+    } else {
+        0.
+    };
+    let between = if log > 0. { 2. * gap } else { gap };
+    let right = (height - reserve)
+        .max(280.)
+        .min(width - 490. - log - between);
+    let left = width - right - log - between;
     let mut measured = egui::Rect::from_min_size(area.min, egui::vec2(width, 0.));
-    for (x, w, first) in [(0., left, true), (left + gap, right, false)] {
+    let mut columns = vec![(0., left, OverviewColumn::Stats)];
+    if log > 0. {
+        columns.push((left + gap, log, OverviewColumn::Recommendations));
+        columns.push((left + gap + log + gap, right, OverviewColumn::Map));
+    } else {
+        columns.push((left + gap, right, OverviewColumn::MapWithLog));
+    }
+    for (x, w, kind) in columns {
         let rect = egui::Rect::from_min_size(area.min + egui::vec2(x, 0.), egui::vec2(w, height));
         let mut column = ui.new_child(
             egui::UiBuilder::new()
-                .id_salt(("overview-column", first))
+                .id_salt(("overview-column", kind))
                 .max_rect(rect)
                 .layout(Layout::top_down(Align::Min)),
         );
         column.set_width(w);
         column.set_max_width(w);
-        render(&mut column, first);
+        render(&mut column, kind);
         measured = measured.union(column.min_rect());
     }
     ui.advance_cursor_after_rect(measured);
 }
-
 pub(super) fn display(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name(TITLE_FAMILY.into()))
 }
@@ -526,8 +553,8 @@ impl BuddyApp {
                 .pointer("/map/clock_time")
                 .and_then(serde_json::Value::as_f64);
             let mut selected = None;
-            overview_columns(ui, true, |ui, left| {
-                if left {
+            overview_columns(ui, true, |ui, column| {
+                if column == OverviewColumn::Stats {
                     surface().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         crate::hud::review_packet(ui, raw, &mut app.icons, &app.chat_text, false);
@@ -536,7 +563,26 @@ impl BuddyApp {
                     app.scoreboard(ui, raw, &s.teammates, s.live_combat.as_ref(), now);
                     selected =
                         super::review_graphs::show(ui, &s.live_graphs, now, true).or(selected);
+                } else if column == OverviewColumn::Recommendations {
+                    selected = super::recommendation_log::show(
+                        ui,
+                        &s.live_recommendations,
+                        now,
+                        &mut app.icons,
+                        &app.chat_text,
+                    )
+                    .or(selected);
                 } else {
+                    if column == OverviewColumn::MapWithLog {
+                        selected = super::recommendation_log::compact(
+                            ui,
+                            &s.live_recommendations,
+                            now,
+                            &mut app.icons,
+                            &app.chat_text,
+                        )
+                        .or(selected);
+                    }
                     let grid = crate::overlay_dashboard::desktop_shop::Grid::new(ui);
                     if let Some(cmd) = crate::overlay_dashboard::desktop_shop::show(
                         ui,

@@ -399,89 +399,46 @@ impl BuddyApp {
                 let busy = self.settings_ui.pending_dev_mode.is_some();
                 let mut enabled =
                     snapshot.dev_mode || self.settings_ui.pending_dev_mode == Some(true);
-                let header = ui
-                    .horizontal(|ui| {
-                        ui.colored_label(GREEN, glyph("database"));
-                        let label =
-                            ui.label(RichText::new(l.text("Developer mode")).strong().size(15.));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let toggle = ui
-                                .add_enabled_ui(
-                                    !busy && snapshot.history_confirmation.is_none(),
-                                    |ui| desktop::switch(ui, &mut enabled, ""),
-                                )
-                                .inner
-                                .labelled_by(label.id);
-                            if toggle.changed() {
-                                self.settings_ui.pending_dev_mode = Some(enabled);
-                                self.send(ClientCommand::SetDevMode(enabled));
-                            }
-                            if busy {
-                                ui.add(egui::Spinner::new().size(12.));
-                            }
-                        });
-                    })
-                    .response;
-                if let Some((token, count)) = &snapshot.history_confirmation {
-                    egui::Popup::from_response(&header)
-                        .id(header.id.with("retention_confirm"))
-                        .open(true)
-                        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
-                        .width(240.)
-                        .show(|ui| {
-                            ui.strong(l.text("Return to 1 GB?"));
-                            ui.label(
-                                l.format("Oldest matches to delete: {0}", &[count.to_string()]),
-                            );
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(!busy, Button::new(l.text("Cancel")).frame(false))
-                                    .clicked()
-                                {
-                                    self.send(ClientCommand::CancelDevExit);
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !busy,
-                                        Button::new(l.text("Turn off")).frame(false),
-                                    )
-                                    .clicked()
-                                {
-                                    self.settings_ui.pending_dev_mode = Some(false);
-                                    self.send(ClientCommand::ConfirmDevExit(token.clone()));
-                                }
-                            });
-                        });
+                ui.horizontal(|ui| {
+                    ui.colored_label(GREEN, glyph("database"));
+                    let label =
+                        ui.label(RichText::new(l.text("Developer mode")).strong().size(15.));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let toggle = ui
+                            .add_enabled_ui(!busy, |ui| desktop::switch(ui, &mut enabled, ""))
+                            .inner
+                            .labelled_by(label.id);
+                        if toggle.changed() {
+                            self.settings_ui.pending_dev_mode = Some(enabled);
+                            self.send(ClientCommand::SetDevMode(enabled));
+                        }
+                        if busy {
+                            ui.add(egui::Spinner::new().size(12.));
+                        }
+                    });
+                })
+                .response;
+            }
+            ui.separator();
+            let h = &snapshot.health;
+            let mut recording = self.settings_ui.pending_recording.unwrap_or(h.recording);
+            if ui
+                .add_enabled_ui(self.settings_ui.pending_recording.is_none(), |ui| {
+                    desktop::switch(ui, &mut recording, l.text("Record matches"))
+                })
+                .inner
+                .changed()
+            {
+                if self.tx.send(ClientCommand::SetRecording(recording)).is_ok() {
+                    self.settings_ui.pending_recording = Some(recording);
+                } else {
+                    self.toasts.error("Daemon connection worker stopped".into());
                 }
             }
-            let mut open = egui::collapsing_header::CollapsingState::load_with_default_open(
-                ui.ctx(),
-                ui.id().with("dev_expand"),
-                snapshot.dev_mode,
-            );
-            open.set_open(snapshot.dev_mode || self.settings_ui.pending_dev_mode == Some(true));
-            open.show_body_unindented(ui, |ui| {
-                ui.separator();
-                let h = &snapshot.health;
-                let mut recording = self.settings_ui.pending_recording.unwrap_or(h.recording);
-                if ui
-                    .add_enabled_ui(self.settings_ui.pending_recording.is_none(), |ui| {
-                        desktop::switch(ui, &mut recording, l.text("Record matches"))
-                    })
-                    .inner
-                    .changed()
-                {
-                    if self.tx.send(ClientCommand::SetRecording(recording)).is_ok() {
-                        self.settings_ui.pending_recording = Some(recording);
-                    } else {
-                        self.toasts.error("Daemon connection worker stopped".into());
-                    }
-                }
-                self.history_size(ui, &snapshot);
-                if !hosted {
-                    self.developer_settings(ui);
-                }
-            });
+            self.history_size(ui, &snapshot);
+            if !hosted && (snapshot.dev_mode || self.settings_ui.pending_dev_mode == Some(true)) {
+                self.developer_settings(ui);
+            }
             if ui
                 .add_sized(
                     [ui.available_width(), 27.],
@@ -495,37 +452,6 @@ impl BuddyApp {
         editor
     }
 
-    /// The global Developer toggle may request destructive retention changes.
-    /// Keep the recorder's tokenized confirmation, and let the platform revert
-    /// its saved preference on cancellation.
-    pub fn hosted_dev_confirmation(&mut self, ui: &mut Ui) -> Option<bool> {
-        let snapshot = self.snapshot.clone()?;
-        let (token, count) = snapshot.history_confirmation.as_ref()?;
-        let l = lang(ui);
-        let busy = self.settings_ui.pending_dev_mode.is_some();
-        let mut outcome = None;
-        ui.separator();
-        ui.strong(l.text("Return to 1 GB?"));
-        ui.label(l.format("Oldest matches to delete: {0}", &[count.to_string()]));
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!busy, Button::new(l.text("Cancel")))
-                .clicked()
-            {
-                self.send(ClientCommand::CancelDevExit);
-                outcome = Some(false);
-            }
-            if ui
-                .add_enabled(!busy, Button::new(l.text("Turn off")))
-                .clicked()
-            {
-                self.settings_ui.pending_dev_mode = Some(false);
-                self.send(ClientCommand::ConfirmDevExit(token.clone()));
-                outcome = Some(true);
-            }
-        });
-        outcome
-    }
     fn history_size(&mut self, ui: &mut Ui, snapshot: &crate::model::UiSnapshot) {
         let l = lang(ui);
         let saved = snapshot
@@ -602,7 +528,8 @@ impl BuddyApp {
             .report_endpoint
             .get_or_insert_with(|| saved.clone());
         let mut save = false;
-        property(ui, l.text("Report server"), |ui| {
+        ui.label(l.text("Report Server Endpoint"));
+        ui.horizontal(|ui| {
             let field = edit(
                 ui,
                 "report_endpoint",

@@ -508,6 +508,7 @@ Report delivery failed	Не удалось отправить отчёт
 Report moment	Момент отчёта
 Report not found	Отчёт не найден
 Report server	Сервер отчётов
+Report Server Endpoint	Адрес сервера отчётов
 Report settings saved	Настройки отчётов сохранены
 Report this moment	Отправить отчёт об этом моменте
 Report worker interrupted	Обработка отчёта прервана
@@ -4373,6 +4374,7 @@ Comment (optional)	Комментарий (необязательно)
 Cancel note	Отменить заметку
 Done	Готово
 Enable developer mode and configure a report server in Settings.	Включите режим разработчика и настройте сервер отчётов в настройках.
+Configure a report server in Settings.	Настройте сервер отчётов в настройках.
 Network	Сеть
 Network profile	Профиль сети
 Online contacts	Контакты в сети
@@ -4729,6 +4731,12 @@ Known locations only	Только известные позиции
 Compared with observed teammates	Сравнение с известными данными команды
 Open overlay editor	Открыть редактор оверлея
 Generate code	Создать код
+Generate invite code	Создать код приглашения
+Copy invite code	Копировать код приглашения
 Invite friend	Пригласить друга
 Add friend	Добавить друга
 Report uploads require plugin support.	Загрузка отчётов требует поддержки плагина.
+Recommendation history	История рекомендаций
+No recorded recommendations yet.	Пока нет записанных рекомендаций.
+Jump to recommendation	Перейти к рекомендации
+Earlier recommendations omitted (display limit)	Ранние рекомендации скрыты (лимит отображения)

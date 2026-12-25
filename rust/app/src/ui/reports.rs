@@ -100,15 +100,14 @@ impl BuddyApp {
         supported: bool,
     ) {
         let l = lang(ui);
-        let configured = self.dev_mode()
-            && self
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| !s.report_endpoint.is_empty());
+        let configured = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| !s.report_endpoint.is_empty());
         let hint = if configured {
             l.text("Report this moment")
         } else {
-            l.text("Enable developer mode and configure a report server in Settings.")
+            l.text("Configure a report server in Settings.")
         };
         let anchor = desktop::icon_action(ui, "warning-circle", hint, supported && configured);
         if !configured {

@@ -65,6 +65,7 @@ pub(super) fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::Te
         ai_requests: vec![job],
         matches: vec![summary.clone()],
         selected: Some(MatchDetail {
+            recommendation_history: Default::default(),
             activity: Default::default(),
             death_analytics: Default::default(),
             graphs: Default::default(),
@@ -648,25 +649,50 @@ fn developer_controls_expand_together_and_normal_history_hides_diagnostics() {
         let ctx = egui::Context::default();
         frame(&ctx, &mut app, size, vec![]);
         let enabled = frame(&ctx, &mut app, size, vec![]);
-        for key in ["Report server", "History limit", "Record matches"] {
+        for key in ["History limit", "Record matches"] {
             visible(&enabled, key, size);
+        }
+        let stable = visible(&enabled, "Scale", size).rect;
+        // The standalone Dota settings intentionally scroll at short heights;
+        // the host-owned General layout is checked separately without scrolling.
+        if size.y < 500. {
+            let scroll = |dy| {
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(size.x * 0.75, size.y * 0.6)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., dy),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            frame(&ctx, &mut app, size, scroll(-500.));
+            let mut bottom = vec![];
+            for _ in 0..24 {
+                bottom = frame(&ctx, &mut app, size, vec![]);
+            }
+            visible(&bottom, "Report Server Endpoint", size);
+            frame(&ctx, &mut app, size, scroll(500.));
+            for _ in 0..24 {
+                frame(&ctx, &mut app, size, vec![]);
+            }
+        } else {
+            visible(&enabled, "Report Server Endpoint", size);
         }
         assert!(
             !enabled
                 .iter()
                 .any(|l| l.text == "Waiting for Dota Vulkan · restart Dota")
         );
-        let stable = visible(&enabled, "Scale", size).rect;
         std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).dev_mode = false;
         let mut off = vec![];
         for _ in 0..24 {
             off = frame(&ctx, &mut app, size, vec![]);
         }
         assert_eq!(visible(&off, "Scale", size).rect, stable);
-        assert!(!off.iter().any(|l| matches!(
-            l.text.as_str(),
-            "Report server" | "Record matches" | "History limit"
-        )));
+        assert!(!off.iter().any(|l| l.text == "Report Server Endpoint"));
+        visible(&off, "Record matches", size);
+        visible(&off, "History limit", size);
         app.tab = Tab::History;
         let normal = frame(&ctx, &mut app, size, vec![]);
         assert!(
@@ -1151,7 +1177,7 @@ fn contact_rows_remove_the_selected_online_or_offline_id() {
         size,
         visible(&page, &contacts, size).rect.center(),
     );
-    let delete = format!("{}  Delete", crate::phosphor::glyph("minus"));
+    let delete = crate::phosphor::glyph("trash");
     for id in ["Nova", "Atlas"] {
         frame(&ctx, &mut app, size, vec![]);
         let popup = frame(&ctx, &mut app, size, vec![]);
@@ -1478,6 +1504,38 @@ fn settings_reflow_without_clipping_and_keep_cli_drafts_separate() {
     }
 }
 
+#[test]
+fn friend_invite_popovers_keep_inputs_out_of_the_profile() {
+    for width in [640., 1120.] {
+        let (mut app, commands, _dir) = archived_app();
+        app.tab = Tab::Settings;
+        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
+            .party
+            .endpoint_id = "test-endpoint".into();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(width, 480.);
+        frame(&ctx, &mut app, size, vec![]);
+        let closed = frame(&ctx, &mut app, size, vec![]);
+        assert!(!closed.iter().any(|l| matches!(
+            l.text.as_str(),
+            "Invite friend" | "Add friend" | "ABCD-EFGH"
+        )));
+        let anchor = visible(&closed, crate::phosphor::glyph("user-plus"), size).rect;
+        click(&ctx, &mut app, size, anchor.center());
+        let opened = frame(&ctx, &mut app, size, vec![]);
+        visible(&opened, "Add friend", size);
+        visible(&opened, "ABCD-EFGH", size);
+        assert!(
+            opened
+                .iter()
+                .any(|l| l.text == crate::phosphor::glyph("user-plus") && l.rect == anchor)
+        );
+        assert!(
+            commands.try_recv().is_err(),
+            "Opening a popover must not publish or add friends"
+        );
+    }
+}
 #[test]
 fn identity_confirmation_stays_anchored_and_does_not_apply_the_ai_draft() {
     for width in [640., 1120.] {
@@ -2118,33 +2176,149 @@ fn replay_frame(ctx: &egui::Context, app: &mut BuddyApp, events: Vec<egui::Event
 }
 
 #[test]
-fn dev_exit_shows_the_count_and_sends_only_the_selected_decision() {
-    for (button, confirm) in [("Cancel", false), ("Turn off", true)] {
-        let (mut app, commands, _dir) = archived_app();
-        let ctx = egui::Context::default();
-        let size = egui::vec2(640., 480.);
-        app.tab = Tab::Settings;
-        std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).history_confirmation =
-            Some(("plan-token".into(), 7));
-        frame(&ctx, &mut app, size, vec![]);
-        let prompt = frame(&ctx, &mut app, size, vec![]);
-        visible(&prompt, "Oldest matches to delete: 7", size);
-        assert!(commands.try_recv().is_err());
-        click(
-            &ctx,
-            &mut app,
-            size,
-            visible(&prompt, button, size).rect.center(),
-        );
-        match commands.try_recv().unwrap() {
-            ClientCommand::ConfirmDevExit(token) if confirm => assert_eq!(token, "plan-token"),
-            ClientCommand::CancelDevExit if !confirm => {}
-            _ => panic!("Unexpected retention decision"),
-        }
-        assert!(app.dev_mode());
-    }
+fn legacy_dev_exit_confirmation_cannot_offer_deletion() {
+    let (mut app, commands, _dir) = archived_app();
+    let ctx = egui::Context::default();
+    let size = egui::vec2(640., 480.);
+    app.tab = Tab::Settings;
+    std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap()).history_confirmation =
+        Some(("obsolete-token".into(), 7));
+    frame(&ctx, &mut app, size, vec![]);
+    let page = frame(&ctx, &mut app, size, vec![]);
+    assert!(
+        !page
+            .iter()
+            .any(|label| label.text.contains("Oldest matches to delete")
+                || label.text == "Return to 1 GB?")
+    );
+    visible(&page, "Record matches", size);
+    visible(&page, "History limit", size);
+    assert!(commands.try_recv().is_err());
 }
 
+#[test]
+fn recommendation_history_shows_real_items_and_seeks_to_application_time() {
+    let (mut app, commands, _dir) = archived_app();
+    let detail = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
+        .selected
+        .as_mut()
+        .unwrap();
+    detail
+        .recommendation_history
+        .entries
+        .push(crate::replay::RecommendationRevision {
+            id: 8,
+            packet_id: 22,
+            clock: Some(137.),
+            intent: "farm".into(),
+            purchases: vec![crate::model::PurchaseOption {
+                item: "fixture".into(),
+                reason: "Saved reason".into(),
+                cost: 500,
+                ..Default::default()
+            }],
+        });
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1400., 950.);
+    frame(&ctx, &mut app, size, vec![]);
+    let page = frame(&ctx, &mut app, size, vec![]);
+    visible(&page, "Recommendation history", size);
+    visible(&page, "fixture", size);
+    let stamp = visible(&page, "2:17", size).rect.center();
+    click(&ctx, &mut app, size, stamp);
+    assert!(commands.try_iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SeekMatch {
+            match_id: MATCH,
+            clock_seconds: 137.
+        }
+    )));
+}
+#[test]
+fn recommendation_history_scrolls_inside_transformed_overview_without_moving_dashboard() {
+    let (mut app, _commands, _dir) = archived_app();
+    let detail = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap())
+        .selected
+        .as_mut()
+        .unwrap();
+    detail.recommendation_history.entries = (0..35)
+        .map(|id| crate::replay::RecommendationRevision {
+            id,
+            packet_id: id,
+            clock: Some(id as f64 * 8.),
+            intent: "farm".into(),
+            purchases: (0..4)
+                .map(|i| crate::model::PurchaseOption {
+                    item: format!("item_{i}"),
+                    reason: "Saved reason".into(),
+                    cost: 500,
+                    ..Default::default()
+                })
+                .collect(),
+        })
+        .collect();
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1400., 950.);
+    for _ in 0..4 {
+        frame(&ctx, &mut app, size, vec![]);
+    }
+    let state = || {
+        ctx.data(|d| {
+            d.get_temp::<(Rect, f32, f32)>(egui::Id::new("recommendation-log-scroll-test"))
+        })
+        .unwrap()
+    };
+    let (region, offset, max_offset) = state();
+    assert!(max_offset > 50.);
+    frame(&ctx, &mut app, size, vec![]);
+    let overview = || {
+        ctx.data(|d| {
+            d.get_temp::<(Rect, Rect, egui::emath::TSTransform)>(egui::Id::new(
+                "overview-fit-bounds",
+            ))
+        })
+        .unwrap()
+    };
+    let (area_before, _, transform_before) = overview();
+    frame(
+        &ctx,
+        &mut app,
+        size,
+        vec![
+            egui::Event::PointerMoved(region.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -180.),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..6 {
+        frame(&ctx, &mut app, size, vec![]);
+    }
+    assert!(
+        state().1 > offset + 10.,
+        "recommendation list did not scroll"
+    );
+    let (area_after, _, transform_after) = overview();
+    assert_eq!(area_before, area_after);
+    assert_eq!(transform_before, transform_after);
+    let at = state().1;
+    frame(
+        &ctx,
+        &mut app,
+        size,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(330., 130.)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -100.),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(state().1, at, "wheel outside log moved it");
+}
 #[test]
 fn archive_follows_history_and_renders_the_game_widget_without_network_commands() {
     let (mut app, commands, _dir) = archived_app();
@@ -2330,6 +2504,8 @@ fn compact_friend_invite_is_opt_in_and_displays_only_short_code() {
         visible(&page, &contacts, size).rect.center(),
     );
     let popup = frame(&ctx, &mut app, size, vec![]);
+    visible(&popup, "Invite friend", size);
+    assert!(!popup.iter().any(|label| label.text == "ID"));
     assert!(
         !commands
             .try_iter()
@@ -2339,7 +2515,9 @@ fn compact_friend_invite_is_opt_in_and_displays_only_short_code() {
         &ctx,
         &mut app,
         size,
-        visible(&popup, "Generate code", size).rect.center(),
+        visible(&popup, crate::phosphor::glyph("arrow-clockwise"), size)
+            .rect
+            .center(),
     );
     assert!(
         commands

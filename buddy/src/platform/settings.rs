@@ -229,13 +229,6 @@ impl Host {
                         self.general.language_ui(ui);
                         buddy_widgets::settings::card(ui, |ui| {
                             self.general.developer_ui(ui);
-                            if let Some(index) = self.services
-                                && let State::Ready(game) = &mut self.entries[index].state
-                                && let Some(shared) = game.shared_ui()
-                                && shared.dev_confirmation(ui) == Some(false)
-                            {
-                                self.general.set_developer_mode(true);
-                            }
                         });
                     }
                     (Page::General, 1) => {
@@ -249,7 +242,9 @@ impl Host {
                                 if let State::Ready(game) = &mut self.entries[index].state
                                     && let Some(shared) = game.shared_ui()
                                 {
-                                    shared.profile(ui);
+                                    ui.push_id("friend-profile", |ui| {
+                                        shared.profile(ui);
+                                    });
                                 } else if matches!(
                                     self.entries[index].state,
                                     State::Idle | State::Failed(_)
@@ -263,7 +258,10 @@ impl Host {
                             if let Some(devices) = &mut self.devices {
                                 ui.separator();
                                 devices.open();
-                                if devices.panel(ui, ru) {
+                                if ui
+                                    .push_id("private-device-profile", |ui| devices.panel(ui, ru))
+                                    .inner
+                                {
                                     self.open_library = true;
                                 }
                             }
@@ -271,7 +269,6 @@ impl Host {
                     }
                     (Page::General, _) => {
                         self.general.assistant_ui(ui);
-                        self.general.report_ui(ui);
                     }
                     (Page::Game(index), 0) => match &mut self.entries[index].state {
                         State::Ready(game) => game.game_settings(ui),
@@ -317,7 +314,7 @@ impl Host {
                         .data(|d| d.get_temp::<(f32, Vec2)>(key))
                         .filter(|(w, _)| (*w - logical_width).abs() < 0.5)
                         .map(|(_, size)| size)
-                        .unwrap_or(vec2(logical_width, 440.));
+                        .unwrap_or(vec2(logical_width, 520.));
                     let fit = |size: Vec2| {
                         (area.width() / size.x.max(logical_width))
                             .min(area.height() / size.y.max(1.))
@@ -358,7 +355,7 @@ impl Host {
                             let _ = panel;
                         }
                     });
-                    let measured = content.min_rect().size().max(vec2(logical_width, 1.));
+                    let measured = content.min_rect().size().max(vec2(logical_width, 520.));
                     ui.data_mut(|d| d.insert_temp(key, (logical_width, measured)));
                     if (fit(measured) - scale).abs() > 0.001 {
                         ctx.request_repaint();

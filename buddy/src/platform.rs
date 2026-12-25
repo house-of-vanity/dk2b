@@ -88,9 +88,7 @@ pub trait SharedUi {
     fn agents(&mut self, ctx: &Context, devices: &mut dyn FnMut(&mut Ui, bool));
     fn sync_general(&mut self, general: &dk2b::plugin::GeneralSettings, ctx: &Context);
     fn profile(&mut self, ui: &mut Ui);
-    fn dev_confirmation(&mut self, _ui: &mut Ui) -> Option<bool> {
-        None
-    }
+
     fn notifications(&mut self, ctx: &Context);
 }
 

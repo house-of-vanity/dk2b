@@ -121,7 +121,7 @@ fn positive_seconds(value: &Value) -> Option<f64> {
 }
 
 /// Shade uses the reported effective duration first, then the known base duration by level.
-fn cooldown_duration(ability: &Value, knowledge: &ChatText, name: &str) -> Option<f64> {
+pub(crate) fn cooldown_duration(ability: &Value, knowledge: &ChatText, name: &str) -> Option<f64> {
     positive_seconds(&ability["max_cooldown"]).or_else(|| {
         knowledge.with_definition("abilities", name, |definition| {
             let cd = &definition?["cd"];
@@ -162,7 +162,7 @@ fn cooldown_sector(painter: &egui::Painter, art: Rect, remaining: f64, total: Op
     painter.add(mesh);
 }
 
-fn spell_art(
+pub(crate) fn spell_art(
     ui: &Ui,
     name: &str,
     state: &readiness::State,

@@ -91,26 +91,69 @@ fn map(
             painter.image(texture.id(), plot, uv, Color32::WHITE);
         }
         vignette(&painter, plot);
-        // No synthetic route line: density is the primary signal. Only
-        // observed deaths and the cursor marker are visible over the heat.
+        // Skull pins stay above the heat and use the same compact circular
+        // silhouette as the current-position marker. A nearby death wins
+        // the hit test even when many ordinary route samples overlap it.
+        let mouse = response.hover_pos();
+        let hovered_death = mouse.and_then(|mouse| {
+            data.route
+                .iter()
+                .filter(|p| p.death && active(p.clock))
+                .filter(|p| project(p.x, p.y).distance(mouse) < 12.)
+                .min_by(|a, b| {
+                    project(a.x, a.y)
+                        .distance_sq(mouse)
+                        .total_cmp(&project(b.x, b.y).distance_sq(mouse))
+                })
+        });
+        if let Some(point) = data
+            .route
+            .iter()
+            .rev()
+            .find(|p| active(p.clock))
+            .filter(|p| !p.death)
+        {
+            let at = project(point.x, point.y);
+            painter.circle_filled(at, 5.2, Color32::from_black_alpha(230));
+            painter.circle_stroke(
+                at,
+                4.2,
+                Stroke::new(1.3_f32, Color32::from_rgb(173, 255, 215)),
+            );
+            painter.circle_filled(at, 1.8, Color32::from_rgb(173, 255, 215));
+        }
         for point in data.route.iter().filter(|p| p.death && active(p.clock)) {
             let at = project(point.x, point.y);
-            let stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 190, 185, 185));
-            painter.line_segment([at - vec2(2.5, 2.5), at + vec2(2.5, 2.5)], stroke);
-            painter.line_segment([at - vec2(2.5, -2.5), at + vec2(2.5, -2.5)], stroke);
-        }
-        if let Some(point) = data.route.iter().rev().find(|p| active(p.clock)) {
+            let hovered = hovered_death.is_some_and(|p| std::ptr::eq(p, point));
+            let radius = if hovered { 9. } else { 6.7 };
+            painter.circle_filled(at, radius + 1.5, Color32::from_black_alpha(230));
+            painter.circle_filled(at, radius, Color32::from_rgb(99, 34, 40));
             painter.circle_stroke(
-                project(point.x, point.y),
-                3.5,
-                Stroke::new(1_f32, Color32::WHITE),
+                at,
+                radius,
+                Stroke::new(
+                    if hovered { 1.8_f32 } else { 1.2_f32 },
+                    Color32::from_rgb(252, 145, 145),
+                ),
+            );
+            painter.text(
+                at,
+                egui::Align2::CENTER_CENTER,
+                crate::phosphor::glyph("skull"),
+                egui::FontId::proportional(if hovered { 15. } else { 11.5 }),
+                Color32::from_rgb(255, 244, 225),
             );
         }
-        if let Some(mouse) = response.hover_pos()
-            && let Some(point) = data.route.iter().min_by(|a, b| {
-                project(a.x, a.y)
-                    .distance_sq(mouse)
-                    .total_cmp(&project(b.x, b.y).distance_sq(mouse))
+        if let Some(mouse) = mouse
+            && let Some(point) = hovered_death.or_else(|| {
+                data.route
+                    .iter()
+                    .filter(|p| active(p.clock))
+                    .min_by(|a, b| {
+                        project(a.x, a.y)
+                            .distance_sq(mouse)
+                            .total_cmp(&project(b.x, b.y).distance_sq(mouse))
+                    })
             })
             && project(point.x, point.y).distance(mouse) < 12.
         {
@@ -686,4 +729,52 @@ fn zone_legend_ignores_unknown_and_ranks_known_locations() {
         vec!["mid", "unclassified", "top"]
     );
     assert_eq!(zones.iter().map(|z| z.2).sum::<f64>(), 90.);
+}
+
+#[cfg(test)]
+#[test]
+fn death_skull_is_visible_at_cursor_and_wins_over_nearby_position_samples() {
+    let data: ActivityAnalytics = serde_json::from_value(serde_json::json!({"route":[
+        {"clock":10.,"x":0.,"y":0.,"alive":false,"death":true,"connected":true},
+        {"clock":11.,"x":0.,"y":0.,"alive":true,"death":false,"connected":true},
+        {"clock":20.,"x":1000.,"y":1000.,"alive":false,"death":true,"connected":true}
+    ]}))
+    .unwrap();
+    let ctx = egui::Context::default();
+    crate::ui::install_font(&ctx);
+    let draw = |events| {
+        let mut requested = None;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(240., 280.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    requested = map(ui, &data, Some(15.), true, None);
+                });
+            },
+        );
+        (requested, output)
+    };
+    draw(vec![]);
+    let (_, output) = draw(vec![]);
+    assert_eq!(output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text==crate::phosphor::glyph("skull"))).count(),1);
+    let center = ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("activity-map-rect")))
+        .unwrap()
+        .center();
+    draw(vec![egui::Event::PointerMoved(center)]);
+    for pressed in [true, false] {
+        let (seek, _) = draw(vec![egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        if !pressed {
+            assert_eq!(seek, Some(10.));
+        }
+    }
 }

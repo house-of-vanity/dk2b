@@ -255,7 +255,7 @@ impl Devices {
         let (online, total) = self.counts();
         let mut added = false;
         let mint = Color32::from_rgb(113, 222, 181);
-        use buddy_widgets::settings::{ACCENT, ACTION, ROW, icon_action, notice, property};
+        use buddy_widgets::settings::{ACCENT, ACTION, ROW, icon_action, notice};
         ui.horizontal(|ui| {
             ui.colored_label(ACCENT, dk2b::plugin::glyph("desktop"));
             ui.strong(tr("My devices", "Мои устройства"));
@@ -281,113 +281,180 @@ impl Devices {
                 ));
             });
         });
-        property(ui, tr("Device name", "Имя устройства"), |ui| {
-            let mut draft = self
-                .name_draft
-                .clone()
-                .unwrap_or_else(|| self.status.name.clone());
-            let response = ui.add_sized(
-                [
-                    (ui.available_width() - ACTION - ui.spacing().item_spacing.x).max(24.),
-                    ROW,
-                ],
-                TextEdit::singleline(&mut draft)
-                    .id_salt("device-name")
-                    .char_limit(48)
-                    .desired_width(f32::INFINITY),
-            );
-            if response.changed() {
-                self.name_draft = Some(draft.clone());
-            }
-            let valid = device_identity::normalize(&draft)
-                .ok()
-                .filter(|name| name != &self.status.name);
-            if icon_action(
-                ui,
-                dk2b::plugin::glyph("check"),
-                tr("Save device name", "Сохранить имя устройства"),
-                valid.is_some(),
-            )
-            .clicked()
-                || (valid.is_some()
-                    && response.lost_focus()
-                    && ui.input(|i| i.key_pressed(Key::Enter)))
-            {
-                if let Some(name) = valid {
-                    self.action(Action::Rename(name));
-                }
-            }
-        });
-        property(ui, tr("Device code", "Код устройства"), |ui| {
-            let code = self
-                .status
-                .invite
-                .as_ref()
-                .filter(|invite| invite.valid())
-                .map(|invite| invite.code.as_str());
-            match dk2b::plugin::compact_invite_code(
-                ui,
-                code,
-                self.status.invite_pending,
-                &self.status.id,
-            ) {
-                dk2b::plugin::InviteAction::Generate => {
-                    self.status.invite_pending = true;
-                    self.status.invite_error = None;
-                    self.action(Action::PublishInvite);
-                }
-                dk2b::plugin::InviteAction::Copied => crate::platform::toast(
-                    ui.ctx(),
-                    tr("Device ID copied", "ID устройства скопирован"),
-                    false,
-                ),
-                dk2b::plugin::InviteAction::None => {}
-            }
-        });
-        property(ui, tr("Pair device", "Связать"), |ui| {
-            let field = ui.add_sized(
-                [
-                    (ui.available_width() - ACTION - ui.spacing().item_spacing.x).max(24.),
-                    ROW,
-                ],
-                TextEdit::singleline(&mut self.input)
-                    .hint_text("ABCD-EFGH")
-                    .font(TextStyle::Monospace)
-                    .desired_width(f32::INFINITY)
-                    .char_limit(128),
-            );
-            let valid = total < 16
-                && !self.status.id.is_empty()
-                && !self.status.invite_pending
-                && invites::valid_input(&self.input)
-                && canonical_id(&self.input).map_or(true, |id| {
-                    id != self.status.id && !self.status.peers.contains(&id)
-                })
-                && !self.status.invite.as_ref().is_some_and(|invite| {
-                    invites::normalize(&self.input)
-                        .as_ref()
-                        .is_ok_and(|code| code == &invite.code)
-                });
-            if icon_action(
-                ui,
-                dk2b::plugin::glyph("plug"),
-                tr(
-                    "Pair only your own devices",
-                    "Связать только свои устройства",
-                ),
-                valid,
-            )
-            .clicked()
-                || (valid && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-            {
-                let input = std::mem::take(&mut self.input);
-                if invites::normalize(&input).is_ok() {
-                    self.status.invite_pending = true;
-                }
-                self.status.invite_error = None;
-                self.action(Action::Add(input));
-                added = true;
-            }
+        ui.push_id("device-actions", |ui| {
+            ui.horizontal(|ui| {
+                let name_width =
+                    (ui.available_width() - 3. * (ACTION + ui.spacing().item_spacing.x)).max(25.);
+                ui.add_sized([name_width, ROW], Label::new(&self.status.name).truncate())
+                    .on_hover_text(tr("Device name", "Имя устройства"));
+                let rename = icon_action(
+                    ui,
+                    dk2b::plugin::glyph("gear"),
+                    tr("Device name", "Имя устройства"),
+                    true,
+                );
+                Popup::from_toggle_button_response(&rename)
+                    .width(252.)
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.set_width(252.);
+                        ui.strong(tr("Device name", "Имя устройства"));
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            let mut draft = self
+                                .name_draft
+                                .clone()
+                                .unwrap_or_else(|| self.status.name.clone());
+                            let response = ui.add_sized(
+                                [
+                                    (ui.available_width() - ACTION - ui.spacing().item_spacing.x)
+                                        .max(24.),
+                                    ROW,
+                                ],
+                                TextEdit::singleline(&mut draft)
+                                    .id_salt("device-name")
+                                    .char_limit(48)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if response.changed() {
+                                self.name_draft = Some(draft.clone());
+                            }
+                            let valid = device_identity::normalize(&draft)
+                                .ok()
+                                .filter(|name| name != &self.status.name);
+                            if icon_action(
+                                ui,
+                                dk2b::plugin::glyph("check"),
+                                tr("Save device name", "Сохранить имя устройства"),
+                                valid.is_some(),
+                            )
+                            .clicked()
+                                || (valid.is_some()
+                                    && response.lost_focus()
+                                    && ui.input(|i| i.key_pressed(Key::Enter)))
+                            {
+                                if let Some(name) = valid {
+                                    self.action(Action::Rename(name));
+                                }
+                            }
+                        });
+                    });
+                let invite = icon_action(
+                    ui,
+                    dk2b::plugin::glyph("copy"),
+                    tr("Device code", "Код устройства"),
+                    !self.status.id.is_empty(),
+                );
+                Popup::from_toggle_button_response(&invite)
+                    .width(252.)
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.set_width(252.);
+                        ui.strong(tr("Device code", "Код устройства"));
+                        ui.separator();
+                        ui.small(tr(
+                            "Pair only your own devices",
+                            "Связывайте только свои устройства",
+                        ));
+                        ui.horizontal(|ui| {
+                            let code = self
+                                .status
+                                .invite
+                                .as_ref()
+                                .filter(|invite| invite.valid())
+                                .map(|invite| invite.code.as_str());
+                            match dk2b::plugin::compact_invite_code(
+                                ui,
+                                code,
+                                self.status.invite_pending,
+                                &self.status.id,
+                            ) {
+                                dk2b::plugin::InviteAction::Generate => {
+                                    self.status.invite_pending = true;
+                                    self.status.invite_error = None;
+                                    self.action(Action::PublishInvite);
+                                }
+                                dk2b::plugin::InviteAction::Copied => crate::platform::toast(
+                                    ui.ctx(),
+                                    tr("Device ID copied", "ID устройства скопирован"),
+                                    false,
+                                ),
+                                dk2b::plugin::InviteAction::None => {}
+                            }
+                        });
+                    });
+                let pair = icon_action(
+                    ui,
+                    dk2b::plugin::glyph("plug"),
+                    tr("Pair device", "Связать устройство"),
+                    total < 16 && !self.status.id.is_empty(),
+                );
+                Popup::from_toggle_button_response(&pair)
+                    .width(252.)
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.set_width(252.);
+                        ui.strong(tr("Pair device", "Связать устройство"));
+                        ui.separator();
+                        ui.small(tr(
+                            "Pair only your own devices",
+                            "Связывайте только свои устройства",
+                        ));
+                        ui.horizontal(|ui| {
+                            let field = ui.add_sized(
+                                [
+                                    (ui.available_width() - ACTION - ui.spacing().item_spacing.x)
+                                        .max(24.),
+                                    ROW,
+                                ],
+                                TextEdit::singleline(&mut self.input)
+                                    .id_salt("device-pair-code")
+                                    .hint_text("ABCD-EFGH")
+                                    .font(TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY)
+                                    .char_limit(128),
+                            );
+                            let valid = total < 16
+                                && !self.status.id.is_empty()
+                                && !self.status.invite_pending
+                                && invites::valid_input(&self.input)
+                                && canonical_id(&self.input).map_or(true, |id| {
+                                    id != self.status.id && !self.status.peers.contains(&id)
+                                })
+                                && !self.status.invite.as_ref().is_some_and(|invite| {
+                                    invites::normalize(&self.input)
+                                        .as_ref()
+                                        .is_ok_and(|code| code == &invite.code)
+                                });
+                            if icon_action(
+                                ui,
+                                dk2b::plugin::glyph("plug"),
+                                tr(
+                                    "Pair only your own devices",
+                                    "Связать только свои устройства",
+                                ),
+                                valid,
+                            )
+                            .clicked()
+                                || (valid
+                                    && field.lost_focus()
+                                    && ui.input(|i| i.key_pressed(Key::Enter)))
+                            {
+                                let input = std::mem::take(&mut self.input);
+                                if invites::normalize(&input).is_ok() {
+                                    self.status.invite_pending = true;
+                                }
+                                self.status.invite_error = None;
+                                self.action(Action::Add(input));
+                                added = true;
+                                ui.close();
+                            }
+                        });
+                        if !self.input.is_empty() && !invites::valid_input(&self.input) {
+                            ui.small(tr("Enter 8 characters", "Введите 8 символов"));
+                        }
+                    });
+            });
         });
         if total > 0 {
             // At most four rows on General. More paired devices remain available
@@ -473,9 +540,7 @@ impl Devices {
                     });
             }
         }
-        let note = if !self.input.is_empty() && !invites::valid_input(&self.input) {
-            tr("Enter 8 characters", "Введите 8 символов")
-        } else if let Some(error) = &self.status.invite_error {
+        let note = if let Some(error) = &self.status.invite_error {
             error
         } else if self.status.invite_pending {
             tr("Looking up invite code...", "Получение кода...")

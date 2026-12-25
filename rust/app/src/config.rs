@@ -12,6 +12,8 @@ pub struct Config {
     pub dev_mode: bool,
     #[serde(default = "default_history_mb")]
     pub history_limit_mb: u32,
+    #[serde(default = "default_record_matches")]
+    pub record_matches: bool,
     pub port: u16,
     pub token: String,
     pub ai: AiConfig,
@@ -22,6 +24,9 @@ pub struct Config {
 }
 
 pub const MAX_HISTORY_MB: u32 = 128_000;
+fn default_record_matches() -> bool {
+    true
+}
 pub const fn default_history_mb() -> u32 {
     1_000
 }
@@ -33,12 +38,8 @@ pub struct ChatSettings {
 
 impl Config {
     pub fn history_mb(&self) -> u32 {
-        if self.dev_mode {
-            self.history_limit_mb
-                .clamp(default_history_mb(), MAX_HISTORY_MB)
-        } else {
-            default_history_mb()
-        }
+        self.history_limit_mb
+            .clamp(default_history_mb(), MAX_HISTORY_MB)
     }
     pub fn chat_settings(&self) -> ChatSettings {
         ChatSettings {
@@ -53,6 +54,7 @@ impl Default for Config {
         Self {
             dev_mode: false,
             history_limit_mb: default_history_mb(),
+            record_matches: true,
             port: 3001,
             token: uuid::Uuid::new_v4().to_string(),
             ai: AiConfig::default(),
@@ -94,4 +96,32 @@ pub fn save(dir: &Path, config: &Config) -> Result<()> {
     file.sync_all()?;
     fs::rename(tmp, path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn developer_mode_does_not_change_storage_or_recording_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config {
+            history_limit_mb: 12_500,
+            record_matches: false,
+            dev_mode: true,
+            ..Default::default()
+        };
+        cfg.dev_mode = false;
+        assert_eq!(cfg.history_mb(), 12_500);
+        save(dir.path(), &cfg).unwrap();
+        let loaded = load(dir.path()).unwrap();
+        assert_eq!(loaded.history_mb(), 12_500);
+        assert!(!loaded.record_matches);
+        let mut old = serde_json::to_value(&loaded).unwrap();
+        old.as_object_mut().unwrap().remove("record_matches");
+        assert!(
+            serde_json::from_value::<Config>(old)
+                .unwrap()
+                .record_matches
+        );
+    }
 }

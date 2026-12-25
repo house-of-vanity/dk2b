@@ -191,11 +191,31 @@ impl PartyUi {
                 .auto_shrink([false, false])
                 .show(ui, |ui| network_games(ui, network, icons));
         } else {
-            ui.horizontal(|ui| {
-                ui.label("ID");
-                if let Some(action) = self.invite_control(ui, network) {
-                    *command = Some(action);
-                }
+            ui.push_id("social-friend-invite", |ui| {
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() * 0.36).clamp(84., 114.);
+                    let copied = self
+                        .copied_at
+                        .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+                    let title = if copied {
+                        l.text("Copied")
+                    } else {
+                        l.text("Invite friend")
+                    };
+                    ui.add_sized(
+                        [width, buddy_widgets::settings::ROW],
+                        egui::Label::new(RichText::new(title).small().color(if copied {
+                            GREEN
+                        } else {
+                            MUTED
+                        }))
+                        .truncate(),
+                    )
+                    .on_hover_text(l.text("Invite friend"));
+                    if let Some(action) = self.invite_control(ui, network) {
+                        *command = Some(action);
+                    }
+                });
             });
             ui.horizontal(|ui| {
                 let available = ui.available_width() - if self.adding_contact { 56. } else { 28. };
@@ -338,7 +358,7 @@ impl PartyUi {
                     }
                     for peer in contacts {
                         network_row(ui, icons, peer, None, |ui| {
-                            if super::desktop::text_action(ui, "minus", l.text("Delete"), true)
+                            if super::desktop::icon_action(ui, "trash", l.text("Delete"), true)
                                 .on_hover_text(l.text("Remove from my contact list on this device"))
                                 .clicked()
                             {

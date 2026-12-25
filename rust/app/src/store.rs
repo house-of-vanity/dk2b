@@ -18,6 +18,7 @@ pub struct Store {
     local_game: Option<local_resume::Capture>,
     history_tail_cache: std::cell::RefCell<std::collections::HashMap<i64, (i64, i64, bool)>>,
     review_cache: std::cell::RefCell<crate::replay::TimelineCache>,
+    recommendation_cache: std::cell::RefCell<crate::replay::RecommendationCache>,
     snapshot_bytes: std::cell::Cell<Option<(i64, i64, u64)>>,
     activity_cache: std::cell::RefCell<activity_analytics::ActivityCache>,
     death_cache: std::cell::RefCell<death_analytics::DeathCache>,
@@ -174,6 +175,9 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchSummary> {
 }
 
 impl Store {
+    pub(crate) fn recommendations(&self, id: i64) -> Result<crate::replay::RecommendationHistory> {
+        self.recommendation_cache.borrow_mut().read(&self.db, id)
+    }
     pub(crate) fn connection(&self) -> &Connection {
         &self.db
     }
@@ -188,6 +192,7 @@ impl Store {
             local_game: None,
             history_tail_cache: Default::default(),
             review_cache: Default::default(),
+            recommendation_cache: Default::default(),
             snapshot_bytes: Default::default(),
             graph_cache: Default::default(),
             activity_cache: Default::default(),
@@ -240,6 +245,7 @@ impl Store {
             local_game: None,
             history_tail_cache: Default::default(),
             review_cache: Default::default(),
+            recommendation_cache: Default::default(),
             snapshot_bytes: Default::default(),
             graph_cache: Default::default(),
             activity_cache: Default::default(),
@@ -487,6 +493,7 @@ impl Store {
             }
         };
         Ok(MatchDetail {
+            recommendation_history: self.recommendations(id)?,
             activity: self.activity(id)?,
             death_analytics: self.deaths(id)?,
             graphs: self.graphs(id)?,

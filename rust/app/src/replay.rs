@@ -19,6 +19,75 @@ pub struct ReplayData {
     pub simulated: Option<OverlayPlan>,
 }
 
+/// Actual recorded recommendation revisions, not replay simulations or regenerated advice.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecommendationHistory {
+    pub entries: Vec<RecommendationRevision>,
+    pub omitted: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecommendationRevision {
+    pub id: i64,
+    pub packet_id: i64,
+    pub clock: Option<f64>,
+    pub intent: String,
+    pub purchases: Vec<crate::model::PurchaseOption>,
+}
+
+#[derive(Default)]
+pub(crate) struct RecommendationCache(Option<(i64, i64, i64, RecommendationHistory)>);
+
+impl RecommendationCache {
+    pub(crate) fn read(&mut self, db: &Connection, match_id: i64) -> Result<RecommendationHistory> {
+        let (count, latest): (i64, i64) = db
+            .prepare_cached(
+                "SELECT count(*),coalesce(max(id),0) FROM recorded_overlay_plans WHERE match_id=?1",
+            )?
+            .query_row([match_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if let Some((id, old_count, last, value)) = &self.0
+            && (*id, *old_count, *last) == (match_id, count, latest)
+        {
+            return Ok(value.clone());
+        }
+        let mut stmt = db.prepare_cached(
+            "SELECT id,packet_id,game_clock,plan FROM recorded_overlay_plans WHERE match_id=?1 ORDER BY id"
+        )?;
+        let mut rows = stmt.query([match_id])?;
+        let mut value = RecommendationHistory::default();
+        let mut previous = (String::new(), Vec::<crate::model::PurchaseOption>::new());
+        while let Some(row) = rows.next()? {
+            let plan = row
+                .get::<_, Option<String>>(3)?
+                .map(|s| serde_json::from_str::<OverlayPlan>(&s))
+                .transpose()?;
+            let next = plan
+                .map(|p| (p.selected_intent, p.purchases))
+                .unwrap_or_default();
+            if next == previous || (next.1.is_empty() && previous.1.is_empty()) {
+                previous = next;
+                continue;
+            }
+            let clock = row.get::<_, Option<f64>>(2)?.filter(|t| t.is_finite());
+            value.entries.push(RecommendationRevision {
+                id: row.get(0)?,
+                packet_id: row.get(1)?,
+                clock,
+                intent: next.0.clone(),
+                purchases: next.1.clone(),
+            });
+            previous = next;
+        }
+        const LIMIT: usize = 512;
+        value.omitted = value.entries.len().saturating_sub(LIMIT);
+        if value.omitted > 0 {
+            value.entries.drain(..value.omitted);
+        }
+        self.0 = Some((match_id, count, latest, value.clone()));
+        Ok(value)
+    }
+}
 pub fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS recorded_overlay_plans (
         id INTEGER PRIMARY KEY, match_id INTEGER NOT NULL REFERENCES matches(id),
