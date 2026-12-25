@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "buddy"
-version = "0.1.2-rc1"
+version = "0.1.2-rc2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b"
-version = "0.1.2-rc1"
+version = "0.1.2-rc2"
 dependencies = [
  "anyhow",
  "axum",

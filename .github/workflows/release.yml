@@ -137,7 +137,7 @@ jobs:
     steps:
       - name: Install build dependencies
         working-directory: .
-        run: pacman -Syu --noconfirm --needed git rust cmake gtk3 libappindicator-gtk3 libxkbcommon libx11 libxcb wayland python vulkan-icd-loader
+        run: pacman -Syu --noconfirm --needed git rust cmake xdotool gtk3 libappindicator-gtk3 libxkbcommon libx11 libxcb wayland python vulkan-icd-loader
       - uses: actions/checkout@v4
         with:
           path: doka2-buddy

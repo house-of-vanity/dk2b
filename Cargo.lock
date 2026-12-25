@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b"
-version = "0.1.2-rc1"
+version = "0.1.2-rc2"
 dependencies = [
  "anyhow",
  "axum",
@@ -1429,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b-reports"
-version = "0.1.2-rc1"
+version = "0.1.2-rc2"
 dependencies = [
  "anyhow",
  "axum",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "dk2b-reports-web"
-version = "0.1.2-rc1"
+version = "0.1.2-rc2"
 dependencies = [
  "dk2b-locales",
  "dk2b-report-types",
