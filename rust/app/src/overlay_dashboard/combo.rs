@@ -58,10 +58,10 @@ pub(super) fn show(
             egui::Vec2::splat(side),
         );
         if let Some(texture) = icons.get(ui.ctx(), "abilities", timing.slots[index].name) {
-            painter.image(
-                texture.id(),
+            crate::icons::paint_fitted(
+                &painter,
                 tile,
-                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                &texture,
                 if affordable {
                     Color32::WHITE
                 } else {

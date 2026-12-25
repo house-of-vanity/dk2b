@@ -266,7 +266,7 @@ fn archive_slots(
             egui::lerp(32.0..=27.0, focus)
         },
     );
-    let tile_height = tile_width * 0.78;
+    let tile_height = tile_width;
     let mut tiles = TileContext {
         icons,
         knowledge,
@@ -275,9 +275,9 @@ fn archive_slots(
         size: egui::vec2(tile_width, tile_height),
         historical,
     };
-    let label = |ui: &mut egui::Ui, text: &str| {
+    let label = |ui: &mut egui::Ui, text: &str, height: f32| {
         let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(label_width, tile_height), egui::Sense::hover());
+            ui.allocate_exact_size(egui::vec2(label_width, height), egui::Sense::hover());
         ui.painter().text(
             rect.left_center(),
             Align2::LEFT_CENTER,
@@ -288,13 +288,14 @@ fn archive_slots(
     };
     if !abilities.is_empty() {
         ui.horizontal(|ui| {
-            label(ui, tr(ui, "Abilities"));
+            label(ui, tr(ui, "Abilities"), tiles.size.y);
             ability_tiles(ui, &mut tiles, &abilities);
         });
     }
     if let Some(items) = v["items"].as_object() {
         ui.horizontal(|ui| {
-            label(ui, tr(ui, "Items"));
+            tiles.size.y = tile_width * 0.62;
+            label(ui, tr(ui, "Items"), tiles.size.y);
             item_tiles(ui, &mut tiles, items);
         });
     }
@@ -336,12 +337,7 @@ pub(crate) fn portrait(
 ) {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     if let Some(texture) = icons.get(ui.ctx(), "heroes", hero) {
-        ui.painter().image(
-            texture.id(),
-            rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        crate::icons::paint_fitted(ui.painter(), rect, &texture, Color32::WHITE);
     } else {
         ui.painter()
             .rect_filled(rect, 5.0, tint([37, 53, 70], opacity));
@@ -611,12 +607,7 @@ fn tile(
             .map(|texture| (texture, Color32::WHITE))
     };
     if let Some((texture, tint)) = &texture {
-        ui.painter().image(
-            texture.id(),
-            rect.shrink(1.0),
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            *tint,
-        );
+        crate::icons::paint_fitted(ui.painter(), rect.shrink(1.), texture, *tint);
     } else {
         let short = if name == "blink" {
             "BLINK".into()

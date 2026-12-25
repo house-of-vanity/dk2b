@@ -141,6 +141,26 @@ fn chart(
         }
         if let Some(pos) = response.hover_pos().filter(|v| plot.contains(*v)) {
             let time = first + f64::from((pos.x - plot.left()) / plot.width()) * (last - first);
+            // Immediate hover ruler: the white line remains the selected
+            // snapshot, the gold line follows the mouse without seeking.
+            p.vline(
+                pos.x,
+                plot.y_range(),
+                Stroke::new(1.0_f32, Color32::from_rgb(233, 190, 129)),
+            );
+            let timestamp = super::clock_label(time);
+            let font = egui::FontId::monospace(10.);
+            let galley = p.layout_no_wrap(timestamp, font, Color32::WHITE);
+            let left = (pos.x - galley.size().x * 0.5).clamp(
+                plot.left(),
+                (plot.right() - galley.size().x - 6.).max(plot.left()),
+            );
+            let badge = egui::Rect::from_min_size(
+                egui::pos2(left, plot.top()),
+                galley.size() + vec2(6., 2.),
+            );
+            p.rect_filled(badge, 2., Color32::from_rgb(90, 65, 41));
+            p.galley(badge.min + vec2(3., 1.), galley, Color32::WHITE);
             let nearest = points
                 .iter()
                 .min_by(|a, b| (a.clock - time).abs().total_cmp(&(b.clock - time).abs()))
@@ -225,15 +245,21 @@ pub(super) fn show(
         return None;
     }
     ui.label(RichText::new(tr(ui, "Match graphs")).strong());
-    let specs: [(&str, Color32, Metric, Option<Teams>); 4] = [
-        ("GPM", Color32::from_rgb(133, 222, 168), |p| p.gpm, None),
-        ("GOLD", Color32::from_rgb(238, 193, 110), |p| p.gold, None),
+    let team_gold = points.iter().any(|p| p.team_gold_lead.is_some());
+    let economic: (&str, Color32, Metric, Option<Teams>) = if team_gold {
         (
             "Team gold lead",
             Color32::from_rgb(238, 193, 110),
             |p| p.team_gold_lead,
             Some(|p| (p.radiant_net_worth, p.dire_net_worth)),
-        ),
+        )
+    } else {
+        ("XPM", Color32::from_rgb(184, 152, 239), |p| p.xpm, None)
+    };
+    let specs: [(&str, Color32, Metric, Option<Teams>); 4] = [
+        ("GPM", Color32::from_rgb(133, 222, 168), |p| p.gpm, None),
+        ("GOLD", Color32::from_rgb(238, 193, 110), |p| p.gold, None),
+        economic,
         (
             "Team kill lead",
             Color32::from_rgb(132, 181, 235),
@@ -301,7 +327,7 @@ mod tests {
         ];
         let draw = |events: Vec<egui::Event>, seek: bool| {
             let mut result = None;
-            let _ = ctx.run(
+            let output = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -325,7 +351,7 @@ mod tests {
                     });
                 },
             );
-            result
+            (result, output)
         };
         for seek in [false, true] {
             draw(vec![], seek);
@@ -340,8 +366,15 @@ mod tests {
                 pressed,
                 modifiers: Default::default(),
             };
+            let (hover, output) = draw(vec![egui::Event::PointerMoved(pos)], seek);
+            assert!(hover.is_none());
+            assert!(
+                output.shapes.iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "0:50")
+                )
+            );
             draw(vec![egui::Event::PointerMoved(pos), event(true)], seek);
-            let value = draw(vec![event(false)], seek);
+            let (value, _) = draw(vec![event(false)], seek);
             if seek {
                 assert!((value.unwrap() - 50.).abs() < 1.);
             } else {

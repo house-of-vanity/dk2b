@@ -520,14 +520,7 @@ fn draw_art(
     bounds: egui::Rect,
 ) {
     if let Some(texture) = icons.get(ui.ctx(), kind, id) {
-        let dimensions = texture.size_vec2();
-        let size = dimensions * (bounds.width() / dimensions.x).min(bounds.height() / dimensions.y);
-        ui.painter().image(
-            texture.id(),
-            egui::Rect::from_center_size(bounds.center(), size),
-            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-            Color32::WHITE,
-        );
+        crate::icons::paint_fitted(ui.painter(), bounds, &texture, Color32::WHITE);
     } else {
         ui.painter().text(
             bounds.center(),

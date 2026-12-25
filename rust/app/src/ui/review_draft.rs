@@ -6,62 +6,99 @@ use eframe::egui::{self, Align, Layout, Rect, Sense, Ui, vec2};
 const HEIGHT: f32 = 24.;
 
 pub(super) fn final_stats_tooltip(ui: &mut Ui, stats: &FinalPlayerStats) {
+    stats_tooltip(ui, stats, true);
+}
+/// Identical visual stats for the draft strip and the cursor scoreboard.
+/// A missing number is not zero; observed minima retain a subtle annotation.
+pub(super) fn stats_tooltip(ui: &mut Ui, stats: &FinalPlayerStats, final_record: bool) {
+    use egui::{Color32, RichText};
     let language = lang(ui);
-    let reported = [
-        stats.kills,
-        stats.deaths,
-        stats.assists,
-        stats.gpm,
-        stats.xpm,
-        stats.total_gold,
-        stats.gold_balance,
-    ]
-    .iter()
-    .any(Option::is_some);
     let kda = std::array::from_fn::<_, 3, _>(|i| stats.kda_metric(i));
-    if !reported && kda.iter().all(|(value, _)| value.is_none()) {
+    let economy = [
+        (
+            "coins",
+            "Gold",
+            stats.gold_balance,
+            Color32::from_rgb(233, 190, 129),
+        ),
+        (
+            "database",
+            "Total gold",
+            stats.total_gold,
+            Color32::from_rgb(233, 190, 129),
+        ),
+        ("coins", "GPM", stats.gpm, Color32::from_rgb(130, 220, 170)),
+        (
+            "lightning",
+            "XPM",
+            stats.xpm,
+            Color32::from_rgb(184, 152, 239),
+        ),
+    ];
+    if kda.iter().all(|(value, _)| value.is_none())
+        && economy.iter().all(|(_, _, v, _)| v.is_none())
+    {
         ui.small(language.text("No observed data"));
         return;
     }
-    let value = |n: Option<u64>| n.map_or_else(|| "\u{00b7}".into(), |n| n.to_string());
-    ui.separator();
-    ui.small(language.text("Final recorded stats"));
-    ui.label(format!(
-        "{}  {}/{}/{}",
-        language.text("K / D / A"),
-        value(kda[0].0),
-        value(kda[1].0),
-        value(kda[2].0)
-    ));
-    let minimum = [kda[0].1.then_some("K"), kda[1].1.then_some("D")]
-        .into_iter()
-        .flatten()
+    let colors = [
+        Color32::from_rgb(128, 218, 156),
+        Color32::from_rgb(239, 128, 119),
+        Color32::from_gray(180),
+    ];
+    let labels = ["Kills", "Deaths", "Assists"];
+    let glyphs = ["sword", "skull", "users"];
+    ui.horizontal(|ui| {
+        for i in 0..3 {
+            let (value, _) = kda[i];
+            let color = colors[i];
+            let text = value.map_or_else(|| "·".into(), |n| n.to_string());
+            egui::Frame::new()
+                .fill(color.gamma_multiply(0.13))
+                .corner_radius(3)
+                .inner_margin(egui::Margin::symmetric(5, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(crate::phosphor::glyph(glyphs[i])).color(color));
+                        ui.label(RichText::new(text).strong().color(if value.is_some() {
+                            color
+                        } else {
+                            ui.visuals().weak_text_color()
+                        }));
+                    });
+                })
+                .response
+                .on_hover_text(language.text(labels[i]));
+        }
+    });
+    let minimum = (0..3)
+        .filter(|i| kda[*i].1)
+        .map(|i| crate::phosphor::glyph(glyphs[i]))
         .collect::<Vec<_>>();
     if !minimum.is_empty() {
         ui.small(format!(
-            "{}: {}",
-            language.text("Observed minimum"),
-            minimum.join("/")
+            "{} {}",
+            minimum.join(" "),
+            language.text("Observed minimum")
         ));
     }
-    if stats.gpm.is_some() || stats.xpm.is_some() {
-        ui.small(format!(
-            "{} {}  {} {}",
-            language.text("GPM"),
-            value(stats.gpm),
-            language.text("XPM"),
-            value(stats.xpm)
-        ));
-    }
-    for (label, metric) in [
-        ("Gold", stats.gold_balance),
-        ("Total gold", stats.total_gold),
-    ] {
-        if let Some(n) = metric {
-            ui.small(format!("{}  {n}", language.text(label)));
+    ui.horizontal_wrapped(|ui| {
+        for (icon, label, value, color) in economy {
+            if let Some(value) = value {
+                ui.label(
+                    RichText::new(format!(
+                        "{}  {} {}",
+                        crate::phosphor::glyph(icon),
+                        language.text(label),
+                        value
+                    ))
+                    .size(11.)
+                    .color(color),
+                );
+            }
         }
-    }
-    if let Some(clock) = stats.observed_clock.filter(|clock| clock.is_finite()) {
+    });
+    if final_record && let Some(clock) = stats.observed_clock.filter(|clock| clock.is_finite()) {
         ui.small(language.format(
             "Last observed at {0}",
             &[crate::history_row::clock_label(clock)],

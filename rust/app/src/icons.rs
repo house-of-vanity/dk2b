@@ -6,6 +6,43 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Contain artwork in a cell without distorting its native aspect ratio.
+pub(crate) fn fitted_rect(bounds: egui::Rect, size: egui::Vec2) -> egui::Rect {
+    let factor = (bounds.width() / size.x.max(1.))
+        .min(bounds.height() / size.y.max(1.))
+        .max(0.);
+    egui::Rect::from_center_size(bounds.center(), size * factor)
+}
+pub(crate) fn paint_fitted(
+    painter: &egui::Painter,
+    bounds: egui::Rect,
+    texture: &TextureHandle,
+    tint: egui::Color32,
+) -> egui::Rect {
+    let rect = fitted_rect(bounds, texture.size_vec2());
+    painter.image(
+        texture.id(),
+        rect,
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+        tint,
+    );
+    rect
+}
+#[cfg(test)]
+#[test]
+fn artwork_aspect_ratio_is_preserved() {
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(34., 26.));
+    for size in [
+        egui::vec2(88., 64.),
+        egui::vec2(128., 72.),
+        egui::vec2(64., 64.),
+    ] {
+        let rect = fitted_rect(bounds, size);
+        assert!(bounds.expand(0.01).contains_rect(rect));
+        assert!((rect.aspect_ratio() - size.x / size.y).abs() < 0.0001);
+    }
+}
+
 #[cfg(test)]
 mod ability_filter_tests;
 #[cfg(test)]

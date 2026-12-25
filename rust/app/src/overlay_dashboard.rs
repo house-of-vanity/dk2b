@@ -272,12 +272,7 @@ fn fit_label(ui: &Ui, rect: Rect, text: &str, color: Color32) -> Rect {
 fn image(ui: &Ui, rect: Rect, texture: Option<(egui::TextureHandle, Color32)>, fallback: &str) {
     let painter = ui.painter();
     if let Some((texture, tint)) = texture {
-        painter.image(
-            texture.id(),
-            rect,
-            Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-            tint,
-        );
+        crate::icons::paint_fitted(painter, rect, &texture, tint);
     } else {
         painter.rect_filled(rect, 3.0, Color32::from_white_alpha(16));
         painter.text(

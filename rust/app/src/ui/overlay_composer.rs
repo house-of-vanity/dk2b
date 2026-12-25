@@ -1032,7 +1032,15 @@ impl BlockPlugin for Builtin {
                         }
                         for spell in combo.iter().take(4) {
                             if let Some(texture) = cx.app.icons.get(ui.ctx(), "abilities", spell) {
-                                let response = ui.image((texture.id(), egui::vec2(20., 20.)));
+                                let size = crate::icons::fitted_rect(
+                                    egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(20., 20.),
+                                    ),
+                                    texture.size_vec2(),
+                                )
+                                .size();
+                                let response = ui.image((texture.id(), size));
                                 cx.app.chat_text.attach_tooltip(
                                     &response,
                                     response.rect,

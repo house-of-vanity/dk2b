@@ -364,12 +364,7 @@ fn spell_icon(ui: &mut Ui, analytics: &mut Analytics<'_>, spell: &DeathSpell, co
     ui.painter()
         .rect_filled(r, 3., Color32::from_rgb(39, 46, 57));
     if let Some((image, tint)) = image {
-        ui.painter().image(
-            image.id(),
-            r.shrink(1.),
-            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-            tint,
-        );
+        crate::icons::paint_fitted(ui.painter(), r.shrink(1.), &image, tint);
     } else {
         ui.painter().text(
             r.center(),

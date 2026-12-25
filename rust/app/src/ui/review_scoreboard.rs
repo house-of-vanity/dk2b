@@ -212,12 +212,7 @@ impl BuddyApp {
                     let art =
                         egui::Rect::from_min_size(r.left_top() + vec2(3., 2.), vec2(34., 19.));
                     if let Some(texture) = key.and_then(|k| app.icons.get(ui.ctx(), "heroes", k)) {
-                        p.image(
-                            texture.id(),
-                            art,
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                            Color32::WHITE,
-                        );
+                        crate::icons::paint_fitted(&p, art, &texture, Color32::WHITE);
                     } else {
                         p.rect_filled(art, 2., Color32::from_rgb(50, 42, 38));
                         p.text(
@@ -297,32 +292,22 @@ impl BuddyApp {
                             ui.strong(name);
                         }
                         ui.label(name);
-                        ui.label(format!(
-                            "{}  {}/{}/{}",
-                            tr(ui, "K / D / A"),
-                            metric(slot, 0),
-                            metric(slot, 1),
-                            metric(slot, 2)
-                        ));
-                        let inferred = (0..2)
-                            .filter(|i| approximate(slot, *i))
-                            .map(|i| {
-                                format!("{} {}", if i == 0 { "K" } else { "D" }, metric(slot, i))
-                            })
-                            .collect::<Vec<_>>();
-                        if !inferred.is_empty() {
-                            ui.small(format!(
-                                "{}: {}",
-                                tr(ui, "Observed minimum"),
-                                inferred.join(" · ")
-                            ));
-                        }
-                        for (i, key) in ["GPM", "XPM", "Gold", "Total gold"].into_iter().enumerate()
-                        {
-                            if let Some(value) = slot.economy[i] {
-                                ui.small(format!("{}  {value}", tr(ui, key)));
-                            }
-                        }
+                        super::review_draft::stats_tooltip(
+                            ui,
+                            &crate::model::FinalPlayerStats {
+                                kills: slot.kda[0],
+                                deaths: slot.kda[1],
+                                assists: slot.kda[2],
+                                gpm: slot.economy[0],
+                                xpm: slot.economy[1],
+                                gold_balance: slot.economy[2],
+                                total_gold: slot.economy[3],
+                                observed_kills_min: Some(slot.observed[0]),
+                                observed_deaths_min: Some(slot.observed[1]),
+                                ..Default::default()
+                            },
+                            false,
+                        );
                     });
                 }
             });

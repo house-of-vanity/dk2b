@@ -35,6 +35,7 @@ struct ActiveCard {
     anchor: egui::Rect,
     popup: Option<egui::Rect>,
     seen_pass: u64,
+    source_hovered: bool,
     last_inside: f64,
     status: Option<(String, egui::Color32)>,
     effect: bool,
@@ -191,12 +192,16 @@ impl ChatText {
         let pass = ctx.cumulative_pass_nr();
         // Hit-test this pass's visible cell. Widget hover flags can still refer
         // to its position before scrolling, resizing or streaming a reply.
+        let transform = ctx.layer_transform_to_global(response.layer_id);
+        let anchor = transform.map_or(visible, |t| t * visible);
+        let current_pointer = ctx.pointer_hover_pos().is_some_and(|p| anchor.contains(p));
+        // A fitted child layer is not an egui Area; layer_id_at returns its
+        // parent. Trust the widget hit-test on this layer, while still testing
+        // the current painted bounds to reject stale hits after resize.
         let hovered = response.enabled()
-            && ctx.pointer_hover_pos().is_some()
-            && ctx.rect_contains_pointer(response.layer_id, visible);
-        let anchor = ctx
-            .layer_transform_to_global(response.layer_id)
-            .map_or(visible, |transform| transform * visible);
+            && current_pointer
+            && (ctx.rect_contains_pointer(response.layer_id, visible)
+                || (transform.is_some() && response.contains_pointer()));
         let mut cards = self.active.borrow_mut();
         if let Some(card) = cards.get_mut(&viewport)
             && card.owner == response.id
@@ -208,6 +213,7 @@ impl ChatText {
                 card.popup = None;
             }
             card.seen_pass = pass;
+            card.source_hovered = hovered;
             card.anchor = anchor;
             card.status = status;
             card.effect = false;
@@ -224,6 +230,7 @@ impl ChatText {
                     anchor,
                     popup: None,
                     seen_pass: pass,
+                    source_hovered: true,
                     last_inside: ctx.input(|i| i.time),
                     status,
                     effect: false,
@@ -259,8 +266,10 @@ impl ChatText {
         let cancelled = ctx
             .input(|i| i.key_pressed(egui::Key::Escape) || i.raw_scroll_delta != egui::Vec2::ZERO);
         let pointer = ctx.pointer_hover_pos();
-        let on_source = pointer
-            .is_some_and(|p| card.anchor.contains(p) && ctx.layer_id_at(p) == Some(card.layer));
+        let on_source = pointer.is_some_and(|p| {
+            card.anchor.contains(p)
+                && (ctx.layer_id_at(p) == Some(card.layer) || card.source_hovered)
+        });
         let on_popup = pointer.is_some_and(|p| card.popup.is_some_and(|r| r.contains(p)));
         // Allow the small physical gap between the two surfaces, without
         // keeping an unrelated card open elsewhere in the paragraph.
@@ -351,10 +360,10 @@ impl ChatText {
                 None,
             );
             if let Some(texture) = icons.get(ui.ctx(), &cell.entity.kind, &cell.entity.name) {
-                painter.image(
-                    texture.id(),
+                crate::icons::paint_fitted(
+                    &painter,
                     cell.image.translate(offset),
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                    &texture,
                     egui::Color32::WHITE,
                 );
             }

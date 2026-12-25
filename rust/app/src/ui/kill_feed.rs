@@ -93,12 +93,7 @@ fn portrait(
     ui.painter()
         .rect_filled(rect, 2., ui.visuals().faint_bg_color);
     if let Some(texture) = texture {
-        ui.painter_at(rect).image(
-            texture.id(),
-            rect,
-            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-            Color32::WHITE,
-        );
+        crate::icons::paint_fitted(&ui.painter_at(rect), rect, texture, Color32::WHITE);
     } else {
         label(
             ui,

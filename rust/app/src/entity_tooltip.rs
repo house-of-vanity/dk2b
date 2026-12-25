@@ -65,7 +65,12 @@ fn show_inner(
     }
     ui.horizontal(|ui| {
         if let Some(texture) = icons.get(ui.ctx(), &entity.kind, &entity.name) {
-            ui.image((texture.id(), egui::vec2(24.0, 24.0)));
+            let size = crate::icons::fitted_rect(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(28., 24.)),
+                texture.size_vec2(),
+            )
+            .size();
+            ui.image((texture.id(), size));
         }
         ui.vertical(|ui| {
             ui.add(

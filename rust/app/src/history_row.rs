@@ -1,6 +1,6 @@
 use crate::i18n::{Language, lang};
 use crate::{chat_text::ChatText, icons::Icons, model::MatchSummary, phosphor::glyph};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Ui};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui};
 
 pub const HEIGHT: f32 = 40.0;
 const SECONDARY: Color32 = Color32::from_rgb(184, 164, 146);
@@ -103,12 +103,7 @@ pub fn show(
     let art = Rect::from_min_size(egui::pos2(left, row.top() + 6.0), egui::vec2(49.0, 28.0));
     let key = game.hero.trim_start_matches("npc_dota_hero_");
     if let Some(texture) = icons.get(ui.ctx(), "heroes", key) {
-        p.image(
-            texture.id(),
-            art,
-            Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        crate::icons::paint_fitted(&p, art, &texture, Color32::WHITE);
     } else {
         p.rect_filled(art, 3.0, Color32::from_rgb(59, 45, 37));
         p.text(

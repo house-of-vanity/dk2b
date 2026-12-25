@@ -23,6 +23,9 @@ fn total(raw: &Value, side: &str) -> Option<f64> {
     }
     slots.into_iter().try_fold(0., |sum, v| Some(sum + v?))
 }
+// At the horn Dota reports cumulative income divided by near-zero elapsed
+// match time. The raw rate is not useful until enough game time has elapsed.
+const RATE_START: f64 = 30.;
 pub(crate) fn sample(clock: f64, raw: &Value) -> GraphSample {
     let radiant_net_worth = total(raw, "team2");
     let dire_net_worth = total(raw, "team3");
@@ -30,8 +33,18 @@ pub(crate) fn sample(clock: f64, raw: &Value) -> GraphSample {
     let dire_kills = number(&raw["map"]["dire_score"]);
     GraphSample {
         clock,
-        gpm: number(&raw["player"]["gpm"]),
-        gold: number(&raw["player"]["gold"]),
+        gpm: (clock >= RATE_START)
+            .then(|| number(&raw["player"]["gpm"]))
+            .flatten(),
+        xpm: (clock >= RATE_START)
+            .then(|| number(&raw["player"]["xpm"]))
+            .flatten(),
+        gold: number(&raw["player"]["gold"]).or_else(|| {
+            Some(
+                number(&raw["player"]["gold_reliable"])?
+                    + number(&raw["player"]["gold_unreliable"])?,
+            )
+        }),
         radiant_net_worth,
         dire_net_worth,
         radiant_kills,
@@ -86,6 +99,21 @@ impl Store {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn early_rate_artifact_is_not_plotted_but_gold_is_preserved() {
+        let raw =
+            json!({"player":{"gpm":17559,"xpm":10172,"gold_reliable":500,"gold_unreliable":182}});
+        for clock in [-10., 0., 1., 15., 29.] {
+            let p = sample(clock, &raw);
+            assert_eq!(p.gpm, None);
+            assert_eq!(p.xpm, None);
+            assert_eq!(p.gold, Some(682.));
+        }
+        let p = sample(30., &json!({"player":{"gpm":495,"xpm":257,"gold":862}}));
+        assert_eq!(p.gpm, Some(495.));
+        assert_eq!(p.xpm, Some(257.));
+        assert_eq!(p.gold, Some(862.));
+    }
     #[test]
     fn team_gold_requires_all_ten_observed_net_worth_values() {
         let mut raw =

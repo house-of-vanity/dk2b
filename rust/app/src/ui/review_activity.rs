@@ -8,7 +8,7 @@ fn zone_label(zone: &str) -> &'static str {
         "top" => "Top lane",
         "mid" => "Mid lane",
         "bot" => "Bottom lane",
-        "unclassified" => "Location not classified",
+        "unclassified" => "Other",
         _ => "Unknown location",
     }
 }
@@ -170,6 +170,55 @@ fn map(
     requested
 }
 
+fn known_zones(data: &ActivityAnalytics) -> Vec<(&'static str, Color32, f64)> {
+    let palette = [
+        ("top", Color32::from_rgb(112, 196, 252)),
+        ("mid", Color32::from_rgb(188, 153, 255)),
+        ("bot", Color32::from_rgb(103, 218, 161)),
+        ("unclassified", Color32::from_rgb(223, 179, 99)),
+    ];
+    let mut ranked = palette
+        .into_iter()
+        .filter_map(|(key, color)| {
+            let seconds = data
+                .zones
+                .iter()
+                .filter(|z| z.zone == key && z.seconds.is_finite() && z.seconds > 0.)
+                .map(|z| z.seconds)
+                .sum::<f64>();
+            (seconds > 0.).then_some((key, color, seconds))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|a, b| b.2.total_cmp(&a.2));
+    ranked
+}
+fn lane_icon(p: &egui::Painter, r: egui::Rect, key: &str, color: Color32) {
+    p.rect_stroke(
+        r,
+        2.,
+        Stroke::new(0.7_f32, Color32::from_gray(110)),
+        egui::StrokeKind::Inside,
+    );
+    let r = r.shrink(2.5);
+    let stroke = Stroke::new(1.7_f32, color);
+    match key {
+        "top" => {
+            p.line_segment([r.left_bottom(), r.left_top()], stroke);
+            p.line_segment([r.left_top(), r.right_top()], stroke);
+        }
+        "mid" => {
+            p.line_segment([r.left_bottom(), r.right_top()], stroke);
+        }
+        "bot" => {
+            p.line_segment([r.left_bottom(), r.right_bottom()], stroke);
+            p.line_segment([r.right_bottom(), r.right_top()], stroke);
+        }
+        _ => {
+            p.circle_filled(r.center(), 2.3, color);
+        }
+    }
+}
+
 fn summaries(
     ui: &mut Ui,
     data: &ActivityAnalytics,
@@ -180,40 +229,44 @@ fn summaries(
     let mut requested = None;
     ui.label(egui::RichText::new(tr(ui, "Observed alive time by location")).strong())
         .on_hover_text(tr(ui, "Totals across recorded match"));
-    let total: f64 = data.zones.iter().map(|z| z.seconds).sum();
+    let zones = known_zones(data);
+    let total: f64 = zones.iter().map(|(_, _, seconds)| seconds).sum();
     if total <= 0. {
         ui.weak(tr(ui, "Insufficient continuous observations"));
     } else {
-        let palette = [
-            ("top", Color32::from_rgb(112, 196, 252)),
-            ("mid", Color32::from_rgb(188, 153, 255)),
-            ("bot", Color32::from_rgb(103, 218, 161)),
-            ("unclassified", Color32::from_rgb(223, 179, 99)),
-            ("unknown", Color32::from_gray(125)),
-        ];
         let (bar, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 11.), Sense::hover());
-        response.on_hover_text(tr(ui, "Totals across recorded match"));
+            ui.allocate_exact_size(vec2(ui.available_width(), 8.), Sense::hover());
+        response.on_hover_text(tr(ui, "Known locations only"));
         let mut left = bar.left();
-        for (key, color) in palette {
-            if let Some(zone) = data.zones.iter().find(|z| z.zone == key) {
-                let right = left + bar.width() * (zone.seconds / total) as f32;
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_max(pos2(left, bar.top()), pos2(right, bar.bottom())),
-                    1.,
-                    color,
-                );
-                left = right;
-            }
+        for (_, color, seconds) in &zones {
+            let right = left + bar.width() * (seconds / total) as f32;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(pos2(left, bar.top()), pos2(right, bar.bottom())),
+                1.,
+                *color,
+            );
+            left = right;
         }
         ui.horizontal_wrapped(|ui| {
-            for (key, color) in palette {
-                if let Some(zone) = data.zones.iter().find(|z| z.zone == key) {
-                    let label =
-                        format!("{} {}", tr(ui, zone_label(key)), clock_label(zone.seconds));
-                    ui.colored_label(color, label)
-                        .on_hover_text(format!("{:.0}%", 100. * zone.seconds / total));
-                }
+            for (key, color, seconds) in zones {
+                let fraction = 100. * seconds / total;
+                let (r, response) = ui.allocate_exact_size(vec2(49., 17.), Sense::hover());
+                let icon = egui::Rect::from_min_size(r.min + vec2(1., 2.), vec2(13., 13.));
+                lane_icon(ui.painter(), icon, key, color);
+                ui.painter().text(
+                    r.left_center() + vec2(17., 0.),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{fraction:.0}%"),
+                    egui::FontId::proportional(11.),
+                    color,
+                );
+                response.on_hover_text(format!(
+                    "{}  {}  ({fraction:.1}%)
+{}",
+                    tr(ui, zone_label(key)),
+                    clock_label(seconds),
+                    tr(ui, "Known locations only")
+                ));
             }
         });
     }
@@ -241,33 +294,14 @@ fn summaries(
             };
             for item in data.items.iter().take(shown) {
                 let name = item.item.trim_start_matches("item_");
-                let title = catalog.with_definition("items", name, |def| {
-                    def.and_then(|def| {
-                        ["dname", "localized_name"]
-                            .into_iter()
-                            .filter_map(|k| def[k].as_str())
-                            .find(|s| !s.trim().is_empty())
-                    })
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| item_label(name))
-                });
                 let (r, response) = ui.allocate_exact_size(
-                    vec2(44., 37.),
+                    vec2(44., 34.),
                     if seek { Sense::click() } else { Sense::hover() },
                 );
-                let art = egui::Rect::from_min_size(r.min, vec2(r.width(), 24.));
+                let art = egui::Rect::from_min_size(r.min, vec2(r.width(), 23.));
                 let painter = ui.painter_at(r);
-                painter.rect_filled(art, 3., Color32::from_rgb(41, 48, 58));
                 if let Some(texture) = icons.get(ui.ctx(), "items", name) {
-                    let size = texture.size_vec2();
-                    let scale = (art.width() / size.x.max(1.)).min(art.height() / size.y.max(1.));
-                    let image_rect = egui::Rect::from_center_size(art.center(), size * scale);
-                    painter.image(
-                        texture.id(),
-                        image_rect,
-                        egui::Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                        Color32::WHITE,
-                    );
+                    crate::icons::paint_fitted(&painter, art, &texture, Color32::WHITE);
                 } else {
                     let initials: String = name
                         .split('_')
@@ -293,15 +327,20 @@ fn summaries(
                 if seek && response.clicked() {
                     requested = Some(item.clock);
                 }
-                response.on_hover_text(format!(
-                    "{}\n{}\n{}",
-                    title,
-                    clock_label(item.clock),
-                    tr(
-                        ui,
-                        "Not confirmed purchase times; starting inventory excluded"
-                    )
-                ));
+                catalog.attach_tooltip(
+                    &response,
+                    r,
+                    "items",
+                    name,
+                    Some((
+                        format!(
+                            "{}  {}",
+                            clock_label(item.clock),
+                            tr(ui, "First observed in inventory")
+                        ),
+                        ui.visuals().weak_text_color(),
+                    )),
+                );
             }
             if shown < data.items.len() {
                 ui.menu_button(format!("+{overflow}"), |ui| {
@@ -538,4 +577,20 @@ mod tests {
                 > image.pixels.iter().filter(|c| c.a() > 0).count()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn zone_legend_ignores_unknown_and_ranks_known_locations() {
+    let data: ActivityAnalytics = serde_json::from_value(serde_json::json!({"zones":[
+        {"zone":"top","seconds":15.},{"zone":"unknown","seconds":900.},
+        {"zone":"mid","seconds":45.},{"zone":"unclassified","seconds":30.}
+    ]}))
+    .unwrap();
+    let zones = known_zones(&data);
+    assert_eq!(
+        zones.iter().map(|z| z.0).collect::<Vec<_>>(),
+        vec!["mid", "unclassified", "top"]
+    );
+    assert_eq!(zones.iter().map(|z| z.2).sum::<f64>(), 90.);
 }

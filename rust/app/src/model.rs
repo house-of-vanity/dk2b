@@ -197,6 +197,7 @@ pub struct GraphSample {
     pub dire_net_worth: Option<f64>,
     pub clock: f64,
     pub gpm: Option<f64>,
+    pub xpm: Option<f64>,
     pub gold: Option<f64>,
     pub team_gold_lead: Option<f64>,
     pub kill_lead: Option<f64>,

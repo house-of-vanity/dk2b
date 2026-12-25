@@ -243,3 +243,56 @@ fn painted_icon_and_both_ends_of_each_name_open_only_the_matching_card() {
         }
     }
 }
+
+#[test]
+fn standard_item_card_works_inside_scaled_dashboard_layer() {
+    let mut fixture = Fixture::new(egui::ViewportId::ROOT);
+    let at = egui::pos2(30., 30.);
+    let draw = |fixture: &mut Fixture, pointer: Option<Pos2>| {
+        fixture.time += 0.1;
+        let output = fixture.ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600., 400.))),
+                time: Some(fixture.time),
+                events: vec![pointer.map_or(egui::Event::PointerGone, egui::Event::PointerMoved)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let layer =
+                        egui::LayerId::new(ui.layer_id().order, ui.id().with("fitted_test"));
+                    ctx.set_sublayer(ui.layer_id(), layer);
+                    let transform = egui::emath::TSTransform::from_translation(at.to_vec2())
+                        * egui::emath::TSTransform::from_scaling(0.7);
+                    ctx.set_transform_layer(layer, transform);
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .layer_id(layer)
+                            .max_rect(Rect::from_min_size(Pos2::ZERO, egui::vec2(200., 120.))),
+                    );
+                    child.set_clip_rect(Rect::from_min_size(Pos2::ZERO, egui::vec2(200., 120.)));
+                    let (r, response) =
+                        child.allocate_exact_size(egui::vec2(44., 26.), egui::Sense::hover());
+                    let texture = fixture.icons.get(ctx, "items", "power_treads").unwrap();
+                    super::paint_fitted(child.painter(), r, &texture, egui::Color32::WHITE);
+                    fixture
+                        .chat
+                        .attach_tooltip(&response, r, "items", "power_treads", None);
+                });
+                fixture.chat.show_active_card(ctx, &mut fixture.icons);
+            },
+        );
+        output
+            .shapes
+            .into_iter()
+            .map(|s| s.shape)
+            .collect::<Vec<_>>()
+    };
+    let baseline = draw(&mut fixture, None);
+    let icon = icon_rect(&baseline, fixture.texture("items/power_treads"));
+    draw(&mut fixture, Some(icon.center()));
+    let hovered = draw(&mut fixture, Some(icon.center()));
+    assert_eq!(text_count(&hovered, "Power treads"), 1);
+    let gone = draw(&mut fixture, None);
+    assert_eq!(text_count(&gone, "Power treads"), 0);
+}
