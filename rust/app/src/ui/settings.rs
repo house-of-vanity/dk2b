@@ -419,7 +419,9 @@ impl BuddyApp {
                 })
                 .response;
             }
-            ui.separator();
+            if !hosted {
+                ui.separator();
+            }
             let h = &snapshot.health;
             let mut recording = self.settings_ui.pending_recording.unwrap_or(h.recording);
             if ui
@@ -463,18 +465,7 @@ impl BuddyApp {
             .or(self.settings_ui.limit_sent)
             .unwrap_or(saved);
         property(ui, l.text("History limit"), |ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 100.).clamp(24., 155.);
-            let unit = l.text("GB").to_owned();
-            let response = ui.add(
-                egui::Slider::new(
-                    &mut mb,
-                    crate::config::default_history_mb()..=crate::config::MAX_HISTORY_MB,
-                )
-                .logarithmic(true)
-                .update_while_editing(false)
-                .custom_formatter(move |n, _| format_history_size(n, &unit))
-                .custom_parser(parse_history_size),
-            );
+            let response = history_limit_slider(ui, &mut mb, l.text("GB"));
             response
                 .clone()
                 .on_hover_text(l.text("Drag to adjust, or click the value and enter MB."));
@@ -574,6 +565,36 @@ impl BuddyApp {
     }
 }
 
+const HISTORY_RAIL: egui::Color32 = egui::Color32::from_rgb(112, 82, 61);
+const HISTORY_PROGRESS: egui::Color32 = egui::Color32::from_rgb(211, 159, 91);
+
+fn history_limit_slider(ui: &mut Ui, mb: &mut u32, unit: &str) -> egui::Response {
+    // The Dota theme's inactive fill matches its card background. Native
+    // egui sliders use that fill for the rail, so give this control a local
+    // contrasting palette rather than recoloring buttons and inputs globally.
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 100.).clamp(24., 240.);
+        ui.spacing_mut().slider_rail_height = 6.;
+        let visuals = &mut ui.style_mut().visuals;
+        visuals.widgets.inactive.bg_fill = HISTORY_RAIL;
+        visuals.selection.bg_fill = HISTORY_PROGRESS;
+        let unit = unit.to_owned();
+        ui.add(
+            egui::Slider::new(
+                mb,
+                crate::config::default_history_mb()..=crate::config::MAX_HISTORY_MB,
+            )
+            .logarithmic(true)
+            .handle_shape(egui::style::HandleShape::Circle)
+            .trailing_fill(true)
+            .update_while_editing(false)
+            .custom_formatter(move |n, _| format_history_size(n, &unit))
+            .custom_parser(parse_history_size),
+        )
+    })
+    .inner
+}
+
 fn format_history_size(n: f64, unit: &str) -> String {
     let gb = format!("{:.3}", n / 1000.);
     format!("{} {unit}", gb.trim_end_matches('0').trim_end_matches('.'))
@@ -595,6 +616,37 @@ fn parse_history_size(input: &str) -> Option<f64> {
 #[cfg(test)]
 mod size_tests {
     use super::*;
+    #[test]
+    fn history_slider_paints_a_visible_rail_and_progress_without_recoloring_inputs() {
+        let ctx = egui::Context::default();
+        ctx.style_mut(desktop::theme);
+        let mut mb = 1500;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(480., 200.))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let before = ui.visuals().widgets.inactive.bg_fill;
+                    history_limit_slider(ui, &mut mb, "GB");
+                    assert_eq!(ui.visuals().widgets.inactive.bg_fill, before);
+                });
+            },
+        );
+        let rail = output.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Rect(r) if r.fill == HISTORY_RAIL && r.rect.width() > 150. && r.rect.height() >= 5.)
+        });
+        let progress = output.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Rect(r) if r.fill == HISTORY_PROGRESS && r.rect.width() > 4.)
+        });
+        let thumb = output.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Circle(c) if c.radius >= 5. && c.stroke.color != c.fill)
+        });
+        assert!(rail && progress && thumb);
+        assert_eq!(mb, 1500);
+    }
+
     #[test]
     fn typed_megabytes_round_trip_in_both_display_languages() {
         for mb in [1000, 1024, 2000, 10500, 128000] {

@@ -297,13 +297,7 @@ impl Host {
                         }
                     }
                 };
-                let panel_frame = || {
-                    Frame::new()
-                        .fill(Color32::from_rgb(30, 35, 43))
-                        .stroke(Stroke::new(1_f32, Color32::from_rgb(52, 60, 71)))
-                        .corner_radius(9.)
-                        .inner_margin(9)
-                };
+
                 if page == Page::General {
                     // Three independent cards, fitted into one interaction-aware
                     // scene. No outer or per-column scrolling on General.
@@ -372,7 +366,8 @@ impl Host {
                     });
                 } else {
                     let mut column = |ui: &mut Ui, index: usize| {
-                        panel_frame().show(ui, |ui| {
+                        // Plugin cards already draw their own surfaces; keep columns transparent.
+                        ui.scope(|ui| {
                             ui.set_width(ui.available_width());
                             let scroll = ScrollArea::vertical()
                                 .id_salt(("settings-content", page, current, index))
