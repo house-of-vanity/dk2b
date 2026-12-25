@@ -33,6 +33,7 @@ pub(super) struct LiveTeam {
 impl LiveTeam {
     pub fn open(path: &Path) -> Result<(Self, tokio::task::JoinHandle<Result<()>>)> {
         let db = Connection::open(path)?;
+        crate::store::blocks::install_reader(&db)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
         let (writes, rx) = mpsc::sync_channel(256);
@@ -147,16 +148,23 @@ impl LiveTeam {
             let slot = next.teammates.iter().position(|m| {
                 m.endpoint_id == event.peer || m.frame.account_id == frame.account_id
             });
-            if frame.state["hero"].get(crate::readiness::death::BUYBACK_LIFE).is_none()
+            if frame.state["hero"]
+                .get(crate::readiness::death::BUYBACK_LIFE)
+                .is_none()
                 && let Some(prior) = slot.map(|i| &next.teammates[i])
-                && !prior.stale && prior.frame.same_player(&frame) && frame.clock >= prior.frame.clock {
+                && !prior.stale
+                && prior.frame.same_player(&frame)
+                && frame.clock >= prior.frame.clock
+            {
                 crate::readiness::death::observe_life(&prior.frame.state, &mut frame.state);
             }
             draft_changed = slot.is_none_or(|i| {
                 let old = &next.teammates[i];
-                old.stale || old.frame.state[crate::draft::EDITS] != frame.state[crate::draft::EDITS]
+                old.stale
+                    || old.frame.state[crate::draft::EDITS] != frame.state[crate::draft::EDITS]
                     || old.frame.state["hero"]["name"] != frame.state["hero"]["name"]
-                    || old.frame.state["player"]["player_slot"] != frame.state["player"]["player_slot"]
+                    || old.frame.state["player"]["player_slot"]
+                        != frame.state["player"]["player_slot"]
                     || old.frame.state["player"]["team_slot"] != frame.state["player"]["team_slot"]
             });
             let mut distances = self.distances.lock().unwrap();

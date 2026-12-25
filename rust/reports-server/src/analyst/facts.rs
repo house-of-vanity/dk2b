@@ -285,12 +285,12 @@ impl<'a> Context<'a> {
         let rows=sqlx::query("WITH ranked AS (SELECT id,clock,ntile(12) OVER (ORDER BY clock,id) AS bucket,
             count(*) OVER () AS total FROM dk2b_report_packets WHERE report_id=$1 AND clock BETWEEN $2 AND $3),
             samples AS (SELECT DISTINCT ON (bucket) * FROM ranked ORDER BY bucket,clock,id)
-            SELECT s.id,s.clock,s.total,p.raw::text AS raw,p.raw_gzip FROM samples s
-            JOIN dk2b_report_packets p ON p.report_id=$1 AND p.id=s.id ORDER BY s.clock,s.id")
+            SELECT s.id,s.clock,s.total,p.raw::text AS raw,p.raw_gzip,p.block_slot,b.codec,b.data AS block_data FROM samples s
+            JOIN dk2b_report_packets p ON p.report_id=$1 AND p.id=s.id LEFT JOIN dk2b_report_blocks b ON b.report_id=p.report_id AND b.block_no=p.block_no ORDER BY s.clock,s.id")
             .bind(&self.report.id).bind(from).bind(to).fetch_all(self.db).await?;
         let count = rows.first().map_or(0, |r| r.get::<i64, _>("total"));
         let samples = tokio::task::spawn_blocking(move || rows.into_iter().map(|r| {
-            let raw = crate::db::decode_raw(r.get("raw"), r.get("raw_gzip"))?;
+            let raw = crate::db::decode_packet_row(&r)?;
             let raw: Value = serde_json::from_str(raw.get())?;
             Ok::<_, anyhow::Error>(json!({"packet_id":r.get::<i64,_>("id"),"clock":r.get::<f64,_>("clock"),
                 "player":fields(&raw["player"],&["kills","deaths","assists","gold","gpm","xpm","last_hits"]),

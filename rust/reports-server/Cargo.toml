@@ -1,6 +1,6 @@
 [package]
 name = "dk2b-reports"
-version = "0.1.0-rc1"
+version = "0.1.1"
 edition = "2024"
 
 [features]
@@ -8,6 +8,7 @@ default = ["dota2"]
 dota2 = ["dep:dota-review"]
 
 [dependencies]
+buddy-report-blocks = { path = "../report-blocks" }
 dota-review = { path = "../dota-review", optional = true }
 futures-util = "0.3"
 dk2b-locales = { path = "../locales" }

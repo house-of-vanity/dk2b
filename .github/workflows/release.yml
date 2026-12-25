@@ -360,3 +360,35 @@ jobs:
             --pattern "dk2b-dota2-$arch_version-1-x86_64.pkg.tar.zst" \
             --pattern "dk2b-ravenswatch-$arch_version-1-x86_64.pkg.tar.zst"
           python3 packaging/arch/publish.py --tag "$RELEASE_TAG" --dist-dir dist
+
+  winget-publication:
+    name: Publish Windows Installer to Hexor WinGet
+    needs: [prepare, release]
+    if: github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/dk2b'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    permissions: {}
+    steps:
+      - name: Trigger the central signed WinGet publisher
+        env:
+          GH_TOKEN: ${{ secrets.ARCH_REPO_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo '::error::Configure ARCH_REPO_TOKEN with Contents: write access to house-of-vanity/arch_repo (same as Tsunagi).'
+            exit 1
+          fi
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" \
+            '{event_type:"new_winget_package",client_payload:{repository:$repository,tag:$tag}}' \
+            | gh api --method POST repos/house-of-vanity/arch_repo/dispatches --input -
+      - name: Wait for signed WinGet publication and native verification
+        uses: house-of-vanity/arch_repo/.github/actions/wait-publication@3bc91448fe5227f3a08966a086ff64ce6b5a9a96
+        with:
+          repository: ${{ needs.prepare.outputs.repository }}
+          tag: ${{ github.ref_name }}
+          release-id: ${{ needs.release.outputs.release_id }}
+          format: winget
+          timeout: '3000'
+          interval: '30'

@@ -7,9 +7,7 @@ match chat**, which starts checked. An interrupted submission offers a retry
 with the same ID. The sender retains the compressed payload locally until the
 collector confirms its PostgreSQL transaction.
 
-The receiver streams compressed snapshots into PostgreSQL using binary COPY.
-Opening a packet decompresses only that packet; existing JSON recordings stay
-readable. The optional `dk2b/report-status/1` protocol recovers committed receipts
+The receiver stores up to 64 snapshots in shared versioned Zstandard blocks, with separate immutable packet IDs and times. Opening a packet decompresses one bounded block; existing JSON and single-packet gzip recordings remain readable. The Iroh wire remains unchanged so older receivers and clients can exchange reports. The optional `dk2b/report-status/1` protocol recovers committed receipts
 by authenticated sender, report ID and archive hash. The client checks this
 while waiting and before a retry, so a lost response does not require another
 full upload. Handshake rejections are logged separately from authenticated

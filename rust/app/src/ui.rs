@@ -1312,7 +1312,12 @@ impl BuddyApp {
                         Some(&detail.combat),
                         detail.clock,
                     );
-                    if let Some(clock) = review_graphs::show(
+                    if detail.analytics_pending {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.weak(tr(ui, "Loading snapshot…"));
+                        });
+                    } else if let Some(clock) = review_graphs::show(
                         ui,
                         &detail.graphs,
                         detail.requested_clock.or(detail.clock),
@@ -1326,6 +1331,11 @@ impl BuddyApp {
                         app.seek_pending = false;
                         app.send(target.command());
                     }
+                } else if detail.analytics_pending {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak(tr(ui, "Loading snapshot…"));
+                    });
                 } else if column == desktop::OverviewColumn::Recommendations {
                     if let Some(clock) = recommendation_log::show(
                         ui,

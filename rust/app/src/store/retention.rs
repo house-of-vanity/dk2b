@@ -97,7 +97,7 @@ fn erase(tx: &Connection, id: i64) -> Result<()> {
         "capture_sessions",
     ] {
         if exists(tx, table)? {
-            tx.execute(&format!("DELETE FROM {table} WHERE match_id=?1"), [id])?;
+            tx.execute(&format!("DELETE FROM main.{table} WHERE match_id=?1"), [id])?;
         }
     }
     tx.execute("DELETE FROM matches WHERE id=?1", [id])?;

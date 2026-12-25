@@ -92,6 +92,9 @@ fn map(
         if let Some(texture) = heat_texture(ui, data, cursor, bounds) {
             painter.image(texture.id(), plot, uv, Color32::WHITE);
         }
+        // A fading three-minute movement trail above the heat, below pins.
+        // Never join across deaths, missing observations, or large position jumps.
+        draw_recent_trail(&painter, data, cursor, project);
         // Skull pins stay above the heat and use the same compact circular
         // silhouette as the current-position marker. A nearby death wins
         // the hit test even when many ordinary route samples overlap it.
@@ -212,6 +215,123 @@ fn map(
         ui.weak(tr(ui, "Earlier heat samples omitted (sample limit)"));
     }
     requested
+}
+
+const TRAIL_SECONDS: f64 = 180.;
+fn recent_paths(data: &ActivityAnalytics, cursor: Option<f64>) -> (f64, Vec<Vec<(f64, f64, f64)>>) {
+    let end = cursor
+        .or_else(|| data.route.last().map(|p| p.clock))
+        .unwrap_or(0.);
+    let start = end - TRAIL_SECONDS;
+    let mut paths: Vec<Vec<(f64, f64, f64)>> = Vec::new();
+    let mut current: Vec<(f64, f64, f64)> = Vec::new();
+    for p in data
+        .route
+        .iter()
+        .filter(|p| p.clock >= start && p.clock <= end)
+    {
+        let linked = current.last().is_some_and(|&(t, x, y)| {
+            let dt = p.clock - t;
+            let dist = (p.x - x).hypot(p.y - y);
+            p.connected
+                && p.alive
+                && !p.death
+                && dt >= 0.
+                && dt <= 15.
+                && dist <= 1800.
+                && dist <= 1200. * dt.max(0.5)
+        });
+        if !linked && !current.is_empty() {
+            paths.push(std::mem::take(&mut current));
+        }
+        if p.alive && !p.death && p.x.is_finite() && p.y.is_finite() {
+            current.push((p.clock, p.x, p.y));
+        }
+    }
+    if !current.is_empty() {
+        paths.push(current);
+    }
+    (end, paths)
+}
+fn draw_recent_trail(
+    painter: &egui::Painter,
+    data: &ActivityAnalytics,
+    cursor: Option<f64>,
+    project: impl Fn(f64, f64) -> Pos2,
+) {
+    let (end, paths) = recent_paths(data, cursor);
+    for path in paths {
+        let points: Vec<_> = path.iter().map(|&(t, x, y)| (t, project(x, y))).collect();
+        if points.len() < 2 {
+            continue;
+        }
+        // Smooth corners by blending neighboring observed samples only.
+        // The last vertex remains the actual selected-position observation.
+        let smooth: Vec<_> = points
+            .iter()
+            .enumerate()
+            .map(|(i, &(t, p))| {
+                let p = if i > 0 && i + 1 < points.len() {
+                    let a = points[i - 1].1;
+                    let b = points[i + 1].1;
+                    pos2(
+                        p.x * 0.68 + (a.x + b.x) * 0.16,
+                        p.y * 0.68 + (a.y + b.y) * 0.16,
+                    )
+                } else {
+                    p
+                };
+                (t, p)
+            })
+            .collect();
+        for pair in smooth.windows(2) {
+            let t = pair[1].0;
+            let a = pair[0].1;
+            let b = pair[1].1;
+            if a.distance(b) < 0.2 {
+                continue;
+            }
+            let age = ((end - t) / TRAIL_SECONDS).clamp(0., 1.) as f32;
+            let visible = (1. - age).powf(1.45);
+            if visible < 0.015 {
+                continue;
+            }
+            painter.line_segment(
+                [a, b],
+                Stroke::new(
+                    4.0_f32,
+                    Color32::from_rgba_unmultiplied(25, 8, 27, (150. * visible) as u8),
+                ),
+            );
+            let color = Color32::from_rgba_unmultiplied(255, 154, 208, (235. * visible) as u8);
+            painter.line_segment([a, b], Stroke::new(1.15 + 1.5 * visible, color));
+            painter.circle_filled(b, (1.15 + 1.5 * visible) * 0.5, color);
+        }
+    }
+}
+#[cfg(test)]
+#[test]
+fn three_minute_trail_excludes_future_and_jumps() {
+    let data: ActivityAnalytics = serde_json::from_value(serde_json::json!({"route":[
+       {"clock":10.,"x":0.,"y":0.,"alive":true,"death":false,"connected":true},
+       {"clock":100.,"x":0.,"y":0.,"alive":true,"death":false,"connected":true},
+       {"clock":105.,"x":100.,"y":100.,"alive":true,"death":false,"connected":true},
+       {"clock":110.,"x":8000.,"y":0.,"alive":true,"death":false,"connected":true},
+       {"clock":115.,"x":8100.,"y":0.,"alive":true,"death":false,"connected":true},
+       {"clock":301.,"x":0.,"y":0.,"alive":true,"death":false,"connected":true}
+    ]}))
+    .unwrap();
+    let (_, paths) = recent_paths(&data, Some(200.));
+    assert_eq!(
+        paths.iter().map(|p| p.len()).collect::<Vec<_>>(),
+        vec![2, 2]
+    );
+    assert!(
+        paths
+            .iter()
+            .flatten()
+            .all(|(t, _, _)| *t <= 200. && *t >= 20.)
+    );
 }
 
 fn vignette(painter: &egui::Painter, rect: egui::Rect) {

@@ -89,6 +89,7 @@ impl AiDb {
         let db = Connection::open(&self.path)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+        crate::store::blocks::install_reader(&db)?;
         Ok(db)
     }
     pub fn create(
@@ -582,7 +583,7 @@ mod tests {
         assert_eq!(
             ai.connect()?
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-            2
+            3
         );
         Ok(())
     }

@@ -24,3 +24,12 @@ CREATE TABLE IF NOT EXISTS dk2b_report_chat (
 );
 CREATE INDEX IF NOT EXISTS dk2b_report_chat_order ON dk2b_report_chat(report_id,seq);
 CREATE UNIQUE INDEX IF NOT EXISTS dk2b_report_chat_active ON dk2b_report_chat(report_id) WHERE status='running';
+
+-- Shared Buddy block codec. Legacy JSON and per-packet gzip remain readable.
+CREATE TABLE IF NOT EXISTS dk2b_report_blocks(
+    report_id text NOT NULL REFERENCES dk2b_reports ON DELETE CASCADE,
+    block_no bigint NOT NULL, codec bigint NOT NULL, packet_count integer NOT NULL,
+    data bytea NOT NULL, PRIMARY KEY(report_id,block_no)
+);
+ALTER TABLE dk2b_report_packets ADD COLUMN IF NOT EXISTS block_no bigint;
+ALTER TABLE dk2b_report_packets ADD COLUMN IF NOT EXISTS block_slot smallint;

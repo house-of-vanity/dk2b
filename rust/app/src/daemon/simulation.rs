@@ -92,6 +92,7 @@ fn database(path: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+    crate::store::blocks::install_reader(&db)?;
     Ok(db)
 }
 

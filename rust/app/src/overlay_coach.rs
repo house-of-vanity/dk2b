@@ -1059,7 +1059,7 @@ impl Coach {
             [],
             |r| r.get::<_, bool>(0),
         )? {
-            let mut q=db.prepare("SELECT game_clock,json_object('alive',json_extract(raw_json,'$.hero.alive'),'stunned',json_extract(raw_json,'$.hero.stunned'),'hexed',json_extract(raw_json,'$.hero.hexed'),'silenced',json_extract(raw_json,'$.hero.silenced'),'deaths',json_extract(raw_json,'$.player.deaths')) FROM gsi_packets WHERE match_id=? AND game_clock>=? ORDER BY id DESC LIMIT 600")?;
+            let mut q=db.prepare("SELECT game_clock,json_object('alive',json_extract(raw_json,'$.hero.alive'),'stunned',json_extract(raw_json,'$.hero.stunned'),'hexed',json_extract(raw_json,'$.hero.hexed'),'silenced',json_extract(raw_json,'$.hero.silenced'),'deaths',json_extract(raw_json,'$.player.deaths')) FROM gsi_packets_read WHERE match_id=? AND game_clock>=? ORDER BY id DESC LIMIT 600")?;
             let rows = q.query_map(params![match_id, clock.unwrap_or(0) - 180], |r| {
                 Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, String>(1)?))
             })?;

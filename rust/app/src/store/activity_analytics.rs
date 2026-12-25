@@ -8,6 +8,7 @@ pub(crate) struct ActivityCache(VecDeque<(i64, ActivityState)>);
 
 impl ActivityCache {
     pub(crate) fn get(&mut self, db: &Connection, id: i64) -> Result<ActivityAnalytics> {
+        super::blocks::install_reader(db)?;
         let mut state = self
             .0
             .iter()
@@ -33,7 +34,7 @@ fn get(state: &mut ActivityState, db: &Connection, id: i64) -> Result<ActivityAn
         *state = ActivityState::default();
     }
     let mut stmt = db.prepare_cached(
-        "SELECT id,session_id,game_clock,raw_json FROM gsi_packets
+        "SELECT id,session_id,game_clock,raw_json FROM gsi_packets_read
              WHERE match_id=?1 AND id>?2 AND id<=?3 ORDER BY id",
     )?;
     let mut rows = stmt.query(params![id, state.last_id, head])?;

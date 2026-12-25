@@ -39,7 +39,9 @@ def prepare(tag):
     value = version(tag)
     set_manifest("rust/app/Cargo.toml", "dk2b", value)
     set_manifest("buddy/Cargo.toml", "buddy", value)
-    set_lock("Cargo.lock", ["dk2b"], value)
+    set_manifest("rust/reports-server/Cargo.toml", "dk2b-reports", value)
+    set_manifest("rust/reports-web/Cargo.toml", "dk2b-reports-web", value)
+    set_lock("Cargo.lock", ["dk2b", "dk2b-reports", "dk2b-reports-web"], value)
     # The Windows installer ships the combined host, which has its own lockfile.
     set_lock("buddy/Cargo.lock", ["buddy", "dk2b"], value)
 

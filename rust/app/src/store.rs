@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::path::Path;
 
 pub(crate) mod activity_analytics;
+pub(crate) mod blocks;
 pub(crate) mod death_analytics;
 mod graphs;
 pub use activity_analytics::ActivityAnalytics;
@@ -19,7 +20,6 @@ pub struct Store {
     history_tail_cache: std::cell::RefCell<std::collections::HashMap<i64, (i64, i64, bool)>>,
     review_cache: std::cell::RefCell<crate::replay::TimelineCache>,
     recommendation_cache: std::cell::RefCell<crate::replay::RecommendationCache>,
-    snapshot_bytes: std::cell::Cell<Option<(i64, i64, u64)>>,
     activity_cache: std::cell::RefCell<activity_analytics::ActivityCache>,
     death_cache: std::cell::RefCell<death_analytics::DeathCache>,
     graph_cache: std::cell::RefCell<Option<(i64, i64, f64, Vec<crate::model::GraphSample>)>>,
@@ -186,6 +186,7 @@ impl Store {
     pub fn read_only(path: &Path) -> Result<Self> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        blocks::install_reader(&db)?;
         Ok(Self {
             db,
             run_id: String::new(),
@@ -193,7 +194,6 @@ impl Store {
             history_tail_cache: Default::default(),
             review_cache: Default::default(),
             recommendation_cache: Default::default(),
-            snapshot_bytes: Default::default(),
             graph_cache: Default::default(),
             activity_cache: Default::default(),
             death_cache: Default::default(),
@@ -207,7 +207,7 @@ impl Store {
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         anyhow::ensure!(
-            version <= 2,
+            version <= 3,
             "Database schema {version} is newer than this application supports; database preserved"
         );
         db.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -230,7 +230,6 @@ impl Store {
             CREATE INDEX IF NOT EXISTS packets_by_clock ON gsi_packets(match_id,game_clock,id);
             CREATE INDEX IF NOT EXISTS matches_by_time ON matches(last_seen DESC);
             CREATE TABLE IF NOT EXISTS history_watermark(singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL);
-            PRAGMA user_version=2;
             UPDATE capture_sessions SET ended_at=(SELECT MAX(received_at) FROM gsi_packets WHERE session_id=capture_sessions.id), close_reason='interrupted' WHERE ended_at IS NULL;")?;
         crate::overlay_coach::initialize(&db)?;
         crate::observed_enemies::initialize(&db)?;
@@ -239,6 +238,8 @@ impl Store {
         crate::team_state::initialize(&db)?;
         crate::replay::initialize(&db)?;
         crate::dev_notes::initialize(&db)?;
+        blocks::initialize(&db)?;
+        blocks::install_reader(&db)?;
         Ok(Self {
             db,
             run_id: uuid::Uuid::new_v4().to_string(),
@@ -246,7 +247,6 @@ impl Store {
             history_tail_cache: Default::default(),
             review_cache: Default::default(),
             recommendation_cache: Default::default(),
-            snapshot_bytes: Default::default(),
             graph_cache: Default::default(),
             activity_cache: Default::default(),
             death_cache: Default::default(),
@@ -361,7 +361,7 @@ impl Store {
                 tx.last_insert_rowid()
             }
         };
-        tx.execute("INSERT INTO gsi_packets(match_id,session_id,received_at,provider_timestamp,game_clock,raw_json) VALUES(?1,?2,?3,?4,?5,?6)",
+        tx.execute("INSERT INTO main.gsi_packets(match_id,session_id,received_at,provider_timestamp,game_clock,raw_json,pack_version) VALUES(?1,?2,?3,?4,?5,?6,1)",
             params![match_id, session_id, received, packet.pointer("/provider/timestamp").and_then(Value::as_i64), packet.pointer("/map/clock_time").and_then(Value::as_f64),raw])?;
         let packet_id = tx.last_insert_rowid();
         crate::observed_enemies::record(&tx, match_id, packet_id, packet)?;
@@ -416,11 +416,17 @@ impl Store {
         // All components of the selected moment see the same WAL snapshot,
         // even if a recorder or teammate commits another packet mid-query.
         let read = self.db.unchecked_transaction()?;
-        let detail = self.read_detail(id, requested_clock)?;
+        let detail = self.read_detail(id, requested_clock, false)?;
         read.commit()?;
         Ok(detail)
     }
 
+    pub fn detail_for_ui(&self, id: i64, requested_clock: Option<f64>) -> Result<MatchDetail> {
+        let read = self.db.unchecked_transaction()?;
+        let detail = self.read_detail(id, requested_clock, true)?;
+        read.commit()?;
+        Ok(detail)
+    }
     pub(crate) fn activity(&self, id: i64) -> Result<ActivityAnalytics> {
         self.activity_cache.borrow_mut().get(&self.db, id)
     }
@@ -434,7 +440,21 @@ impl Store {
             tavern: crate::tavern::intervals(&self.db, id)?,
         })
     }
-    fn read_detail(&self, id: i64, requested_clock: Option<f64>) -> Result<MatchDetail> {
+    pub(crate) fn compute_review_index(&self, id: i64) -> Result<dota_review::report::ReviewIndex> {
+        Ok(dota_review::report::ReviewIndex {
+            version: dota_review::report::INDEX_VERSION,
+            activity: self.activity(id)?,
+            deaths: self.deaths(id)?,
+            graphs: self.graphs(id)?,
+            recommendations: self.recommendations(id)?,
+        })
+    }
+    fn read_detail(
+        &self,
+        id: i64,
+        requested_clock: Option<f64>,
+        progressive: bool,
+    ) -> Result<MatchDetail> {
         let row = self.db.query_row(
             "SELECT id,dota_match_id,hero,mode,result,first_seen,last_seen,packets,
             (SELECT MAX(game_clock) FROM gsi_packets WHERE match_id=matches.id)
@@ -463,11 +483,11 @@ impl Store {
             (Some(target), Some([first,last])) => {
                 anyhow::ensure!(target.is_finite(), "Invalid game clock");
                 self.db.query_row(
-                    "SELECT id,game_clock,raw_json FROM gsi_packets WHERE match_id=?1 AND game_clock<=?2 ORDER BY game_clock DESC,id DESC LIMIT 1",
+                    "SELECT id,game_clock,raw_json FROM gsi_packets_read WHERE match_id=?1 AND game_clock<=?2 ORDER BY game_clock DESC,id DESC LIMIT 1",
                     params![id, target.clamp(first,last)], fields)?
             }
             _ => self.db.query_row(
-                "SELECT id,game_clock,raw_json FROM gsi_packets WHERE match_id=?1 ORDER BY id DESC LIMIT 1",
+                "SELECT id,game_clock,raw_json FROM gsi_packets_read WHERE match_id=?1 ORDER BY id DESC LIMIT 1",
                 [id], fields)?,
         };
         let mut latest = serde_json::from_str(&raw)?;
@@ -481,22 +501,20 @@ impl Store {
         crate::draft::observe_peers(&mut latest, &teammates);
         // Seeking does not change the size of a recording. SQLite's octet_length
         // reads the stored byte length without loading each JSON payload.
-        let bytes = match self.snapshot_bytes.get() {
-            Some((cached_id, count, bytes)) if cached_id == id && count == row.packets => bytes,
-            _ => {
-                let bytes = self.db.query_row(
-                    "SELECT COALESCE(SUM(octet_length(raw_json)),0) FROM gsi_packets WHERE match_id=?1",
-                    [id], |r| r.get(0),
-                )?;
-                self.snapshot_bytes.set(Some((id, row.packets, bytes)));
-                bytes
-            }
+        let bytes = blocks::stored_bytes(&self.db, id)?;
+        let cached = blocks::cached_review(&self.db, id)?;
+        let pending = progressive && cached.is_none() && blocks::closed(&self.db, id)?;
+        let index = match cached {
+            Some(index) => index,
+            None if pending => Default::default(),
+            None => self.compute_review_index(id)?,
         };
         Ok(MatchDetail {
-            recommendation_history: self.recommendations(id)?,
-            activity: self.activity(id)?,
-            death_analytics: self.deaths(id)?,
-            graphs: self.graphs(id)?,
+            analytics_pending: pending,
+            recommendation_history: index.recommendations,
+            activity: index.activity,
+            death_analytics: index.deaths,
+            graphs: index.graphs,
             combat: crate::kill_events::history(&self.db, id)?,
             snapshot_bytes: Some(bytes),
             replay: self.review_cache.borrow_mut().review(
@@ -571,7 +589,7 @@ mod tests {
         let detail = reader.detail(match_id)?;
         assert_eq!(detail.summary.packets, 2);
         let stored: String = reader.db.query_row(
-            "SELECT group_concat(raw_json, '') FROM gsi_packets WHERE match_id=?1",
+            "SELECT group_concat(raw_json, '') FROM gsi_packets_read WHERE match_id=?1",
             [match_id],
             |r| r.get(0),
         )?;
@@ -836,7 +854,7 @@ mod tests {
             [tail],
         )?;
         s.db.execute(
-            "UPDATE gsi_packets SET received_at=received_at-28294 WHERE match_id=?",
+            "UPDATE main.gsi_packets SET received_at=received_at-28294 WHERE match_id=?",
             [tail],
         )?;
         assert_eq!(

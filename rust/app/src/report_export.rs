@@ -88,7 +88,7 @@ fn packets(db: &Connection, id: i64) -> Result<Vec<Packet>> {
     let mut q = db.prepare(
         "SELECT id,session_id,received_at,game_clock,
          json_remove(raw_json,'$.auth','$.previously.auth','$.added.auth','$.removed.auth')
-         FROM gsi_packets WHERE match_id=?1 ORDER BY id",
+         FROM gsi_packets_read WHERE match_id=?1 ORDER BY id",
     )?;
     let mut rows = q.query([id])?;
     let mut packets = Vec::new();

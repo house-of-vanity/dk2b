@@ -21,6 +21,7 @@ pub(crate) struct DeathCache {
 
 impl DeathCache {
     pub(crate) fn get(&mut self, db: &Connection, id: i64) -> Result<DeathAnalytics> {
+        super::blocks::install_reader(db)?;
         // Retention may have removed other recently viewed matches while the
         // current game continued. Four indexed probes bound eviction cost.
         let mut exists = db.prepare_cached(
@@ -74,7 +75,7 @@ impl DeathCache {
                             'hero',json_extract(raw_json,'$.hero'),
                             'player',json_extract(raw_json,'$.player'),
                             'abilities',json_extract(raw_json,'$.abilities')) END
-                 FROM gsi_packets WHERE match_id=?1 AND id>=?2 AND id<=?3 ORDER BY id",
+                 FROM gsi_packets_read WHERE match_id=?1 AND id>=?2 AND id<=?3 ORDER BY id",
             )?;
             let from = cache.last.map_or(cache.first, |p| p.saturating_add(1));
             let mut rows = query.query(params![id, from, last])?;

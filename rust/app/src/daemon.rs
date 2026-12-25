@@ -166,6 +166,9 @@ struct AppState {
     team: team::LiveTeam,
     live_updates: tokio::sync::watch::Sender<Option<Arc<LiveUpdate>>>,
     simulations: simulation::Simulations,
+    review_requested: Arc<Mutex<Option<i64>>>,
+    review_wake: Arc<tokio::sync::Notify>,
+    review_updates: tokio::sync::watch::Sender<u64>,
 }
 
 async fn icon(
@@ -365,6 +368,25 @@ impl AppState {
     ) -> Result<()> {
         self.team.flush(None).await?;
         if selected.is_none_or(|old| old.id != next.id) {
+            let archive = self.archive.lock().await;
+            let closed = crate::store::blocks::closed(archive.connection(), next.id)?;
+            let ready = if closed {
+                crate::store::blocks::ready(archive.connection(), next.id)?
+            } else {
+                false
+            };
+            drop(archive);
+            if closed {
+                if !ready {
+                    *self
+                        .review_requested
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("Review queue unavailable"))? = Some(next.id);
+                    self.review_wake.notify_one();
+                }
+                *selected = Some(next);
+                return Ok(());
+            }
             // Legacy recordings may have thousands of snapshots to index. Keep
             // parsing them off the recorder lock and reuse the index while seeking.
             let path = self.dir.join("matches.sqlite3");
@@ -377,6 +399,7 @@ impl AppState {
                 )?;
                 db.busy_timeout(std::time::Duration::from_secs(5))?;
                 db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+                crate::store::blocks::install_reader(&db)?;
                 crate::kill_events::ensure_indexed(&mut db, next.id)
             })
             .await?
@@ -463,7 +486,7 @@ impl AppState {
             let reader = self.archive.clone().lock_owned().await;
             snapshot.selected =
                 tokio::task::spawn_blocking(move || -> Result<Option<MatchDetail>> {
-                    let mut detail = match reader.detail_at(point.id, point.clock) {
+                    let mut detail = match reader.detail_for_ui(point.id, point.clock) {
                         Ok(d) => d,
                         Err(e)
                             if matches!(
@@ -671,6 +694,7 @@ async fn socket_commands(
     use futures_util::StreamExt;
     let mut selected = None;
     let mut changes = state.ai.subscribe();
+    let mut review_changes = state.review_updates.subscribe();
     let mut report_changes = state.reports.subscribe();
     let mut party_changes = state.party.subscribe();
     let mut replay: Option<tokio::sync::watch::Receiver<ReplayRun>> = None;
@@ -833,6 +857,7 @@ async fn socket_commands(
             _=refresh.notified(), if fast_team => {},
             _=async { if let Some(r)=&mut replay {let _=r.changed().await;} }, if wait_replay => {},
             _=changes.changed()=>{},
+            _=review_changes.changed()=>{},
             _=report_changes.changed()=>{},
             result=party_changes.changed(), if watch_party => {watch_party = result.is_ok();},
         }
@@ -894,6 +919,58 @@ async fn maintain_history(state: AppState, path: PathBuf) {
                 std::time::Duration::from_secs(5)
             }
         };
+    }
+}
+
+async fn compact_history(state: AppState, path: PathBuf) {
+    let mut delay = std::time::Duration::ZERO;
+    loop {
+        tokio::select! {_=state.stop.cancelled()=>break,_=tokio::time::sleep(delay)=>{},_=state.review_wake.notified()=>{}}
+        delay = std::time::Duration::from_secs(15);
+        let path = path.clone();
+        let priority = state
+            .review_requested
+            .lock()
+            .ok()
+            .and_then(|mut request| request.take());
+        let result = tokio::task::spawn_blocking(move || -> Result<bool> {
+            let mut db = rusqlite::Connection::open_with_flags(
+                &path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            )?;
+            db.busy_timeout(std::time::Duration::from_secs(2))?;
+            db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+            // A selected cold archive takes precedence over scheduled compaction.
+            let mut updated = false;
+            if priority.is_some() {
+                return crate::store::blocks::materialize_priority(&mut db, &path, priority);
+            }
+            for _ in 0..32 {
+                if !crate::store::blocks::pack_one(&mut db, now_ms())? {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            for _ in 0..2 {
+                if !crate::store::blocks::materialize_priority(&mut db, &path, None)? {
+                    break;
+                }
+                updated = true;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(updated)
+        })
+        .await;
+        match result {
+            Ok(Ok(true)) => {
+                state.review_updates.send_modify(|n| *n = n.wrapping_add(1));
+                if priority.is_some() {
+                    delay = std::time::Duration::ZERO;
+                }
+            }
+            Ok(Ok(false)) => {}
+            failure => eprintln!("History compaction: {failure:?}"),
+        }
     }
 }
 
@@ -964,6 +1041,9 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
     let record_matches = config.record_matches;
     let state = AppState {
         reports: reports::Reports::new(&dir),
+        review_requested: Arc::new(Mutex::new(None)),
+        review_wake: Arc::new(tokio::sync::Notify::new()),
+        review_updates: tokio::sync::watch::channel(0).0,
         archive: Arc::new(tokio::sync::Mutex::new(Store::read_only(&db_path)?)),
         inner: Arc::new(Mutex::new(Inner {
             shop_visible: stored_tasks
@@ -1040,6 +1120,7 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
     });
     let version_state = state.clone();
     let retention = tokio::spawn(maintain_history(state.clone(), db_path.clone()));
+    let compaction = tokio::spawn(compact_history(state.clone(), db_path.clone()));
     let auto_reports = state.clone();
     tokio::spawn(async move {
         loop {
@@ -1110,6 +1191,7 @@ pub async fn run(dir: PathBuf, config: Config) -> Result<()> {
         .await?;
     party_stop.cancel();
     retention.await?;
+    compaction.await?;
     state.party.shutdown().await;
     state.simulations.join().await;
     team_receiver.await?;

@@ -156,7 +156,7 @@ fn latest_local(db: &Connection, account: &str, finished: bool) -> Result<Option
     // Select the most recent game *before* testing local/result; never skip over
     // an intervening online or completed game in search of a convenient match.
     let row = db.query_row("SELECT m.dota_match_id,p.received_at,p.raw_json
-        FROM matches m JOIN gsi_packets p ON p.id=(SELECT id FROM gsi_packets WHERE match_id=m.id ORDER BY id DESC LIMIT 1)
+        FROM matches m JOIN gsi_packets_read p ON p.id=(SELECT id FROM gsi_packets_read WHERE match_id=m.id ORDER BY id DESC LIMIT 1)
         WHERE m.id=(SELECT id FROM matches WHERE account_id=? ORDER BY last_seen DESC,id DESC LIMIT 1)
         AND m.dota_match_id LIKE 'local:%' AND (?2 OR m.result='Unknown')", rusqlite::params![account, finished],
         |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional()?;
@@ -283,7 +283,7 @@ pub(super) fn late_positive(
 /// preceding same-account local row and the entire tail prove the boundary.
 pub(super) fn is_historical_tail(db: &Connection, id: i64) -> Result<bool> {
     let candidate = db.query_row("SELECT p.received_at,p.raw_json,m.dota_match_id,m.account_id,m.first_seen
-        FROM matches m JOIN gsi_packets p ON p.id=(SELECT id FROM gsi_packets WHERE match_id=m.id ORDER BY id LIMIT 1)
+        FROM matches m JOIN gsi_packets_read p ON p.id=(SELECT id FROM gsi_packets_read WHERE match_id=m.id ORDER BY id LIMIT 1)
         WHERE m.id=?1 AND m.mode LIKE 'Mode unavailable%' AND m.dota_match_id NOT LIKE 'local:%'", [id],
         |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?))).optional()?;
     let Some((received, raw, game, account, first_seen)) = candidate else {
@@ -296,7 +296,7 @@ pub(super) fn is_historical_tail(db: &Connection, id: i64) -> Result<bool> {
         return Ok(false);
     }
     let predecessor=db.query_row("SELECT p.received_at,p.raw_json,m.dota_match_id,m.result,m.mode
-        FROM matches m JOIN gsi_packets p ON p.id=(SELECT id FROM gsi_packets WHERE match_id=m.id ORDER BY id DESC LIMIT 1)
+        FROM matches m JOIN gsi_packets_read p ON p.id=(SELECT id FROM gsi_packets_read WHERE match_id=m.id ORDER BY id DESC LIMIT 1)
         WHERE m.id=(SELECT id FROM matches WHERE account_id=?1 AND last_seen<=?2 AND id<>?3 ORDER BY last_seen DESC,id DESC LIMIT 1)",rusqlite::params![account,first_seen,id],
         |r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional()?;
     let Some((before, raw, old_id, result, mode)) = predecessor else {
@@ -315,8 +315,9 @@ pub(super) fn is_historical_tail(db: &Connection, id: i64) -> Result<bool> {
     // Read only that candidate tail, not arbitrary historical match bodies.
     // Must be entirely the same frozen final state; never hide normal gameplay.
     let stamp = Stamp::from(&first);
-    let mut stmt =
-        db.prepare("SELECT received_at,raw_json FROM gsi_packets WHERE match_id=? ORDER BY id")?;
+    let mut stmt = db.prepare(
+        "SELECT received_at,raw_json FROM gsi_packets_read WHERE match_id=? ORDER BY id",
+    )?;
     let rows = stmt.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
     for row in rows {
         let (at, raw) = row?;

@@ -18,11 +18,12 @@ pub fn proximity_at(
     if members.is_empty() {
         return Ok(());
     }
+    crate::store::blocks::install_reader(db)?;
     let mut windows: Vec<_> = members
         .iter()
         .map(|_| super::proximity::Samples::default())
         .collect();
-    let mut point = db.prepare_cached("SELECT game_clock,raw_json FROM gsi_packets
+    let mut point = db.prepare_cached("SELECT game_clock,raw_json FROM gsi_packets_read
         WHERE match_id=?1 AND game_clock BETWEEN ?2-2 AND ?2 ORDER BY game_clock DESC,id DESC LIMIT 1")?;
     for seconds in [6., 4., 2.] {
         let t = cursor - seconds;

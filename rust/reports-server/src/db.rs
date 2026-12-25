@@ -27,7 +27,9 @@ pub async fn has_receipt(db: &PgPool, sender: &str, id: &str, digest: &str) -> R
 /// An ACK is issued only after this entire transaction commits, including every packet.
 pub async fn import(db: &PgPool, sender: &str, digest: &str, report: Report) -> Result<String> {
     let game = crate::plugins::for_report(&report)?;
-    if has_receipt(db,sender,&report.id,digest).await? {return Ok(report.id.clone());}
+    if has_receipt(db, sender, &report.id, digest).await? {
+        return Ok(report.id.clone());
+    }
     let (mut report, review_index) = tokio::task::spawn_blocking(move || -> Result<_> {
         let index = game.index(&report)?;
         Ok((report, index))
@@ -51,7 +53,9 @@ pub async fn import(db: &PgPool, sender: &str, digest: &str, report: Report) -> 
         tx.commit().await?;
         return Ok(id);
     }
-    let packets = tokio::task::spawn_blocking(move || compress_packets(packets)).await??;
+    let (packets, blocks) =
+        tokio::task::spawn_blocking(move || compress_packets(packets)).await??;
+    copy_blocks(&mut tx, &id, blocks).await?;
     copy_packets(&mut tx, &id, packets).await?;
     copy_peers(&mut tx, &id, peers).await?;
     tx.commit().await?;
@@ -112,7 +116,7 @@ pub async fn manifest(db: &PgPool, id: &str) -> Result<Option<Report>> {
 }
 
 pub async fn packet(db: &PgPool, id: &str, pid: i64) -> Result<Option<Packet>> {
-    let row=sqlx::query("SELECT id,session_id,received_ms,clock,raw::text AS raw,raw_gzip FROM dk2b_report_packets WHERE report_id=$1 AND id=$2")
+    let row=sqlx::query("SELECT p.id,p.session_id,p.received_ms,p.clock,p.raw::text AS raw,p.raw_gzip,p.block_slot,b.codec,b.data AS block_data FROM dk2b_report_packets p LEFT JOIN dk2b_report_blocks b ON b.report_id=p.report_id AND b.block_no=p.block_no WHERE p.report_id=$1 AND p.id=$2")
         .bind(id).bind(pid).fetch_optional(db).await?;
     tokio::task::spawn_blocking(move || {
         row.map(|r| {
@@ -121,7 +125,7 @@ pub async fn packet(db: &PgPool, id: &str, pid: i64) -> Result<Option<Packet>> {
                 session_id: r.get("session_id"),
                 received_ms: r.get("received_ms"),
                 clock: r.get("clock"),
-                raw: decode_raw(r.get("raw"), r.get("raw_gzip"))?,
+                raw: decode_packet_row(&r)?,
             })
         })
         .transpose()
@@ -146,21 +150,108 @@ pub fn decode_raw(raw: String, gzip: Option<Vec<u8>>) -> Result<Box<RawValue>> {
     RawValue::from_string(raw).context("Invalid stored packet")
 }
 
+pub fn decode_packet_row(row: &sqlx::postgres::PgRow) -> Result<Box<RawValue>> {
+    let slot: Option<i16> = row.try_get("block_slot")?;
+    if let Some(slot) = slot {
+        let version: Option<i64> = row.try_get("codec")?;
+        ensure!(
+            version == Some(buddy_report_blocks::VERSION),
+            "Unknown or missing shared packet block"
+        );
+        let bytes: Option<Vec<u8>> = row.try_get("block_data")?;
+        let data = buddy_report_blocks::decode(&bytes.context("Missing packet block bytes")?)?;
+        let packet = data
+            .get(usize::try_from(slot)?)
+            .context("Invalid block slot")?
+            .clone();
+        Ok(RawValue::from_string(packet)?)
+    } else {
+        decode_raw(row.get("raw"), row.get("raw_gzip"))
+    }
+}
 struct CompressedPacket {
     packet: Packet,
-    gzip: Vec<u8>,
+    gzip: Option<Vec<u8>>,
+    block: Option<(i64, i16)>,
 }
-fn compress_packets(packets: Vec<Packet>) -> Result<Vec<CompressedPacket>> {
-    packets
-        .into_iter()
-        .map(|mut packet| {
+struct CompressedBlock {
+    number: i64,
+    count: i32,
+    data: Vec<u8>,
+}
+fn compress_packets(packets: Vec<Packet>) -> Result<(Vec<CompressedPacket>, Vec<CompressedBlock>)> {
+    use buddy_report_blocks as codec;
+    let mut stored = Vec::with_capacity(packets.len());
+    let mut blocks = Vec::new();
+    let mut pending = Vec::<Packet>::new();
+    let mut size = 6;
+    let flush = |pending: &mut Vec<Packet>,
+                 blocks: &mut Vec<CompressedBlock>,
+                 stored: &mut Vec<CompressedPacket>|
+     -> Result<()> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let data = codec::encode(pending.iter().map(|p| p.raw.get()))?;
+        ensure!(
+            codec::decode(&data)?
+                .iter()
+                .map(String::as_str)
+                .eq(pending.iter().map(|p| p.raw.get())),
+            "Block round-trip mismatch"
+        );
+        let number = blocks.len() as i64 + 1;
+        let count = pending.len() as i32;
+        blocks.push(CompressedBlock {
+            number,
+            count,
+            data,
+        });
+        for (i, mut packet) in pending.drain(..).enumerate() {
+            packet.raw = RawValue::NULL.to_owned();
+            stored.push(CompressedPacket {
+                packet,
+                gzip: None,
+                block: Some((number, i as i16)),
+            });
+        }
+        Ok(())
+    };
+    for mut packet in packets {
+        let len = packet.raw.get().len() + 4;
+        if !pending.is_empty()
+            && (pending.len() >= codec::MAX_PACKETS || size + len > codec::TARGET_BYTES)
+        {
+            flush(&mut pending, &mut blocks, &mut stored)?;
+            size = 6;
+        }
+        if len + 6 > codec::MAX_RAW_BYTES {
             let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
             gzip.write_all(packet.raw.get().as_bytes())?;
-            let gzip = gzip.finish()?;
             packet.raw = RawValue::NULL.to_owned();
-            Ok(CompressedPacket { packet, gzip })
-        })
-        .collect()
+            stored.push(CompressedPacket {
+                packet,
+                gzip: Some(gzip.finish()?),
+                block: None,
+            });
+        } else {
+            size += len;
+            pending.push(packet);
+        }
+    }
+    flush(&mut pending, &mut blocks, &mut stored)?;
+    Ok((stored, blocks))
+}
+async fn copy_blocks(
+    db: &mut sqlx::PgConnection,
+    id: &str,
+    blocks: Vec<CompressedBlock>,
+) -> Result<()> {
+    for block in blocks {
+        sqlx::query("INSERT INTO dk2b_report_blocks(report_id,block_no,codec,packet_count,data) VALUES($1,$2,$3,$4,$5)")
+            .bind(id).bind(block.number).bind(buddy_report_blocks::VERSION).bind(block.count).bind(block.data).execute(&mut *db).await?;
+    }
+    Ok(())
 }
 
 pub async fn peers_at(
@@ -211,19 +302,30 @@ async fn copy_packets(
 ) -> Result<()> {
     let count = packets.len();
     let started = std::time::Instant::now();
-    let mut copy = db.copy_in_raw("COPY dk2b_report_packets(report_id,id,session_id,received_ms,clock,raw,raw_gzip) FROM STDIN WITH (FORMAT binary)").await?;
+    let mut copy = db.copy_in_raw("COPY dk2b_report_packets(report_id,id,session_id,received_ms,clock,raw,raw_gzip,block_no,block_slot) FROM STDIN WITH (FORMAT binary)").await?;
     let mut data = copy_header();
     let mut sent = 0;
     for (index, stored) in packets.into_iter().enumerate() {
         let packet = stored.packet;
-        data.extend_from_slice(&7_i16.to_be_bytes());
+        data.extend_from_slice(&9_i16.to_be_bytes());
         field(&mut data, id.as_bytes());
         field(&mut data, &packet.id.to_be_bytes());
         field(&mut data, &packet.session_id.to_be_bytes());
         field(&mut data, &packet.received_ms.to_be_bytes());
         clock_field(&mut data, packet.clock);
         field(&mut data, packet.raw.get().as_bytes());
-        field(&mut data, &stored.gzip);
+        if let Some(gzip) = stored.gzip {
+            field(&mut data, &gzip);
+        } else {
+            data.extend_from_slice(&(-1_i32).to_be_bytes());
+        }
+        if let Some((number, slot)) = stored.block {
+            field(&mut data, &number.to_be_bytes());
+            field(&mut data, &slot.to_be_bytes());
+        } else {
+            data.extend_from_slice(&(-1_i32).to_be_bytes());
+            data.extend_from_slice(&(-1_i32).to_be_bytes());
+        }
         if data.len() >= 1024 * 1024 {
             sent += data.len();
             copy.send(data.as_slice()).await?;
@@ -298,15 +400,50 @@ pub async fn review_index(db: &PgPool, id: &str) -> Result<Option<Value>> {
         }
     }
     let mut builder = (game.builder)(&report);
-    let mut rows=sqlx::query("SELECT id,session_id,received_ms,clock,raw::text AS raw,raw_gzip FROM dk2b_report_packets WHERE report_id=$1 ORDER BY id").bind(id).fetch(db);
+    let mut rows=sqlx::query("SELECT id,session_id,received_ms,clock,raw::text AS raw,raw_gzip,block_no,block_slot FROM dk2b_report_packets WHERE report_id=$1 ORDER BY id").bind(id).fetch(db);
+    let mut cached = None::<(i64, Vec<String>)>;
     while let Some(row) = rows.try_next().await? {
+        let block_no: Option<i64> = row.get("block_no");
+        let packed_raw = if let Some(number) = block_no {
+            if cached.as_ref().is_none_or(|(n, _)| *n != number) {
+                let (version, data): (i64, Vec<u8>) = sqlx::query_as(
+                    "SELECT codec,data FROM dk2b_report_blocks WHERE report_id=$1 AND block_no=$2",
+                )
+                .bind(id)
+                .bind(number)
+                .fetch_one(db)
+                .await?;
+                ensure!(
+                    version == buddy_report_blocks::VERSION,
+                    "Unknown packet codec"
+                );
+                let decoded =
+                    tokio::task::spawn_blocking(move || buddy_report_blocks::decode(&data))
+                        .await??;
+                cached = Some((number, decoded));
+            }
+            let slot: i16 = row.get("block_slot");
+            Some(
+                cached
+                    .as_ref()
+                    .and_then(|(_, p)| p.get(slot as usize))
+                    .context("Invalid block slot")?
+                    .clone(),
+            )
+        } else {
+            None
+        };
         builder = tokio::task::spawn_blocking(move || -> Result<_> {
             let packet = Packet {
                 id: row.get("id"),
                 session_id: row.get("session_id"),
                 received_ms: row.get("received_ms"),
                 clock: row.get("clock"),
-                raw: decode_raw(row.get("raw"), row.get("raw_gzip"))?,
+                raw: if let Some(raw) = packed_raw {
+                    RawValue::from_string(raw)?
+                } else {
+                    decode_raw(row.get("raw"), row.get("raw_gzip"))?
+                },
             };
             builder.observe(&packet);
             Ok(builder)
@@ -321,4 +458,34 @@ pub async fn review_index(db: &PgPool, id: &str) -> Result<Option<Value>> {
         .execute(db)
         .await?;
     Ok(Some(index))
+}
+
+#[cfg(test)]
+#[test]
+fn report_storage_uses_shared_codec_and_keeps_packet_identity() -> Result<()> {
+    let packets: Vec<_> = (1..=130)
+        .map(|id| Packet {
+            id,
+            session_id: 1,
+            received_ms: id * 10,
+            clock: Some(id as f64),
+            raw: RawValue::from_string(format!(r#"{{"id":{id},"text":"repeat"}} "#)).unwrap(),
+        })
+        .collect();
+    let expected: Vec<_> = packets.iter().map(|p| p.raw.get().to_owned()).collect();
+    let (rows, blocks) = compress_packets(packets)?;
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(rows.len(), 130);
+    assert!(rows.iter().all(|p| p.gzip.is_none() && p.block.is_some()));
+    let decoded: Vec<_> = blocks
+        .iter()
+        .map(|b| buddy_report_blocks::decode(&b.data))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+    assert_eq!(decoded, expected);
+    assert_eq!(rows.last().unwrap().packet.id, 130);
+    assert_eq!(rows.last().unwrap().block, Some((3, 1)));
+    Ok(())
 }

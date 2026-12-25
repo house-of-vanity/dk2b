@@ -281,7 +281,7 @@ pub fn record(tx: &Transaction<'_>, match_id: i64, packet_id: i64, packet: &Valu
     let mut roster = Observations::new();
     if cursor.saturating_add(1) < packet_id {
         let mut backlog = tx.prepare_cached(
-            "SELECT id,raw_json FROM gsi_packets
+            "SELECT id,raw_json FROM gsi_packets_read
             WHERE match_id=?1 AND id>?2 AND id<?3 ORDER BY id",
         )?;
         let mut rows = backlog.query(params![match_id, cursor, packet_id])?;
@@ -306,7 +306,7 @@ pub fn seed_prefix(
     clock: Option<f64>,
 ) -> Result<()> {
     let mut stmt = archive.prepare(
-        "SELECT id,raw_json FROM gsi_packets WHERE match_id=?1
+        "SELECT id,raw_json FROM gsi_packets_read WHERE match_id=?1
         AND id<=?2 AND (?3 IS NULL OR game_clock IS NULL OR game_clock<=?3) ORDER BY id",
     )?;
     let mut rows = stmt.query(params![match_id, packet_id, clock])?;

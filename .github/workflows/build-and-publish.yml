@@ -24,7 +24,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p dota-review -p dk2b-report-types -p dk2b-reports-web -p dk2b-reports
+      - run: cargo test --locked -p buddy-report-blocks -p dota-review -p dk2b-report-types -p dk2b-reports-web -p dk2b-reports
       - run: cargo check --locked -p dk2b-reports-web --target wasm32-unknown-unknown
   integration:
     needs: verify

@@ -80,7 +80,7 @@ fn named_kills(events: &[crate::model::HeroKill], roster: &Value) -> Vec<Value> 
 
 fn packet(db: &rusqlite::Connection, request: &AiRequest, packet_id: Option<i64>) -> Result<Value> {
     let (id, received, clock, raw): (i64, i64, Option<f64>, String) = db.query_row(
-        "SELECT id,received_at,game_clock,raw_json FROM gsi_packets WHERE id=?1 AND match_id=?2",
+        "SELECT id,received_at,game_clock,raw_json FROM gsi_packets_read WHERE id=?1 AND match_id=?2",
         params![packet_id,request.match_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
     ).optional()?.context("No observations at this point in the match")?;
     let mut raw = serde_json::from_str(&raw)?;
@@ -271,18 +271,18 @@ pub fn local(db: &AiDb, request: &AiRequest, name: &str, args: &Value) -> Result
             let mut stmt = connection.prepare(
                 "WITH visible AS (
                     SELECT id,dota_match_id,hero,mode,result,first_seen,last_seen
-                    FROM matches WHERE id IS NOT ?2 AND last_seen<=coalesce((SELECT received_at FROM gsi_packets WHERE id=?3),?4)
+                    FROM matches WHERE id IS NOT ?2 AND last_seen<=coalesce((SELECT received_at FROM gsi_packets_read WHERE id=?3),?4)
                     UNION ALL
                     SELECT m.id,m.dota_match_id,COALESCE(json_extract(p.raw_json,'$.hero.name'),''),m.mode,
                         CASE
-                            WHEN NOT EXISTS (SELECT 1 FROM gsi_packets WHERE match_id=m.id AND id>?3) THEN m.result
+                            WHEN NOT EXISTS (SELECT 1 FROM gsi_packets_read WHERE match_id=m.id AND id>?3) THEN m.result
                             WHEN json_extract(p.raw_json,'$.map.win_team') IN ('radiant','dire')
                                  AND json_extract(p.raw_json,'$.player.team_name') IN ('radiant','dire')
                             THEN CASE WHEN json_extract(p.raw_json,'$.map.win_team')=json_extract(p.raw_json,'$.player.team_name')
                                       THEN 'Win' ELSE 'Loss' END
                             ELSE 'Unknown' END,
                         m.first_seen,p.received_at
-                    FROM matches m JOIN gsi_packets p ON p.id=?3 AND p.match_id=m.id WHERE m.id=?2
+                    FROM matches m JOIN gsi_packets_read p ON p.id=?3 AND p.match_id=m.id WHERE m.id=?2
                 )
                 SELECT * FROM visible WHERE instr(lower(hero),?1)>0 ORDER BY last_seen DESC LIMIT 30",
             )?;
@@ -302,7 +302,7 @@ pub fn local(db: &AiDb, request: &AiRequest, name: &str, args: &Value) -> Result
                 "Invalid clock interval"
             );
             let count:i64=connection.query_row("SELECT COUNT(*) FROM gsi_packets WHERE match_id=?1 AND id<=?2 AND game_clock BETWEEN ?3 AND ?4",params![request.match_id,end,from,to],|r|r.get(0))?;
-            let mut stmt=connection.prepare("SELECT id,received_at,game_clock,json_object('hero',json_extract(raw_json,'$.hero'),'player',json_extract(raw_json,'$.player'),'items',json_extract(raw_json,'$.items'),'abilities',json_extract(raw_json,'$.abilities')) FROM gsi_packets WHERE match_id=?1 AND id<=?2 AND game_clock BETWEEN ?3 AND ?4 ORDER BY id DESC LIMIT 1000")?;
+            let mut stmt=connection.prepare("SELECT id,received_at,game_clock,json_object('hero',json_extract(raw_json,'$.hero'),'player',json_extract(raw_json,'$.player'),'items',json_extract(raw_json,'$.items'),'abilities',json_extract(raw_json,'$.abilities')) FROM gsi_packets_read WHERE match_id=?1 AND id<=?2 AND game_clock BETWEEN ?3 AND ?4 ORDER BY id DESC LIMIT 1000")?;
             let mut rows = stmt
                 .query_map(params![request.match_id, end, from, to], |r| {
                     Ok((

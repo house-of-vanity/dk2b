@@ -178,7 +178,7 @@ pub fn observe_peers(raw: &mut Value, members: &[crate::team_state::TeamMember])
 pub fn inherit(db: &Connection, match_id: i64, raw: &mut Value) -> Result<()> {
     if raw.get("dk2b_draft").is_none() {
         let saved: Option<(Option<String>,Option<String>)> = db.query_row(
-            "SELECT json_extract(raw_json,'$.dk2b_draft'),json_extract(raw_json,'$.dk2b_draft_edits') FROM gsi_packets WHERE match_id=? ORDER BY id DESC LIMIT 1",
+            "SELECT json_extract(raw_json,'$.dk2b_draft'),json_extract(raw_json,'$.dk2b_draft_edits') FROM gsi_packets_read WHERE match_id=? ORDER BY id DESC LIMIT 1",
             [match_id], |row| Ok((row.get(0)?,row.get(1)?))).optional()?;
         if let Some(fields) = raw.as_object_mut() {
             fields.remove(EDITS);

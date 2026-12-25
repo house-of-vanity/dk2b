@@ -159,6 +159,8 @@ pub struct MatchSummary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatchDetail {
     #[serde(default)]
+    pub analytics_pending: bool,
+    #[serde(default)]
     pub recommendation_history: crate::replay::RecommendationHistory,
     #[serde(default)]
     pub activity: crate::store::ActivityAnalytics,

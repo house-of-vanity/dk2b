@@ -65,6 +65,7 @@ pub(super) fn archived_app() -> (BuddyApp, Receiver<ClientCommand>, tempfile::Te
         ai_requests: vec![job],
         matches: vec![summary.clone()],
         selected: Some(MatchDetail {
+            analytics_pending: false,
             recommendation_history: Default::default(),
             activity: Default::default(),
             death_analytics: Default::default(),

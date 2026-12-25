@@ -193,11 +193,11 @@ pub(crate) fn trail(db: &Connection, id: i64, packet: i64, clock: Option<f64>) -
     // or heals between two packets in the same game second and missing-clock
     // resets. Only intervals observed up to the selected packet contribute.
     let mut q = db.prepare_cached(
-        "WITH anchor AS (SELECT session_id FROM gsi_packets WHERE id=?2)
+        "WITH anchor AS (SELECT session_id FROM gsi_packets_read WHERE id=?2)
          SELECT json_object('map',json_object('clock_time',p.game_clock),
                             'hero',json_extract(p.raw_json,'$.hero'),'player',json_extract(p.raw_json,'$.player'))
-         FROM gsi_packets p WHERE p.match_id=?1 AND p.session_id=(SELECT session_id FROM anchor)
-             AND p.id BETWEEN COALESCE((SELECT MIN(id) FROM gsi_packets WHERE match_id=?1
+         FROM gsi_packets_read p WHERE p.match_id=?1 AND p.session_id=(SELECT session_id FROM anchor)
+             AND p.id BETWEEN COALESCE((SELECT MIN(id) FROM gsi_packets_read WHERE match_id=?1
                 AND session_id=(SELECT session_id FROM anchor) AND id<=?2
                 AND game_clock BETWEEN ?3 AND ?4),?2) AND ?2 ORDER BY p.id",
     )?;
@@ -241,7 +241,7 @@ impl Simulation {
         );
         let (raw, observed, received): (String, Option<f64>, i64) = db
             .query_row(
-                "SELECT raw_json,game_clock,received_at FROM gsi_packets
+                "SELECT raw_json,game_clock,received_at FROM gsi_packets_read
             WHERE match_id=?1 AND id=?2",
                 params![id, cursor.packet_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

@@ -23,7 +23,7 @@ impl Store {
                 let mut points = cached.clone();
                 // The heavy grouped query runs on bucket changes only. A cheap
                 // indexed latest row keeps live ends and final archives current.
-                let (time,raw):(f64,String)=self.db.query_row("SELECT game_clock,json_object('player',json_extract(raw_json,'$.player'),'map',json_extract(raw_json,'$.map')) FROM gsi_packets WHERE match_id=?1 AND game_clock IS NOT NULL ORDER BY game_clock DESC,id DESC LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+                let (time,raw):(f64,String)=self.db.query_row("SELECT game_clock,json_object('player',json_extract(raw_json,'$.player'),'map',json_extract(raw_json,'$.map')) FROM gsi_packets_read WHERE match_id=?1 AND game_clock IS NOT NULL ORDER BY game_clock DESC,id DESC LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
                 let latest = sample(time, &serde_json::from_str::<Value>(&raw)?);
                 if points.last().is_some_and(|p| {
                     ((time - first) / step).floor() == ((p.clock - first) / step).floor()
@@ -34,7 +34,7 @@ impl Store {
                 return Ok(points);
             }
         }
-        let mut query=self.db.prepare_cached("SELECT p.game_clock,json_object('player',json_extract(p.raw_json,'$.player'),'map',json_extract(p.raw_json,'$.map')) FROM gsi_packets p JOIN (SELECT MAX(id) AS id FROM gsi_packets WHERE match_id=?1 AND game_clock IS NOT NULL GROUP BY CAST((game_clock-?2)/?3 AS INTEGER)) b ON p.id=b.id ORDER BY p.game_clock")?;
+        let mut query=self.db.prepare_cached("SELECT p.game_clock,json_object('player',json_extract(p.raw_json,'$.player'),'map',json_extract(p.raw_json,'$.map')) FROM gsi_packets_read p JOIN (SELECT MAX(id) AS id FROM gsi_packets_read WHERE match_id=?1 AND game_clock IS NOT NULL GROUP BY CAST((game_clock-?2)/?3 AS INTEGER)) b ON p.id=b.id ORDER BY p.game_clock")?;
         let mut rows = query.query(params![id, first, step])?;
         let mut points = Vec::new();
         while let Some(row) = rows.next()? {

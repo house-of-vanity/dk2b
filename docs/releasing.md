@@ -26,9 +26,9 @@ catalog signing key, or long-running Arch Repo wait job is needed for either.
    `house-of-vanity/arch_repo` publisher registers dk2b as WinGet-only and
    discovers the released Windows installer independently of the three Arch
    packages. Publish the compatible publisher branch to its default branch
-   before the dk2b tag. This release workflow does not trigger or wait for
-   that publisher; verify the exact version in the signed WinGet source or
-   its release receipt before announcing WinGet availability.
+   before the dk2b tag. The separate Windows publication job dispatches
+   the exact tag and waits for the signed catalogue receipt. The dedicated
+   new_winget_package event does not launch the legacy Arch Pages updater.
 
 ## One-time setup
 
@@ -169,3 +169,43 @@ Local checks cover release metadata, publisher fixtures and script syntax.
 End-to-end direct Arch and macOS publication requires the HomeLab policy sync
 and a real tagged GitHub release. The pinned integration-fork commit must
 already be pushed to its GitHub repository before this release starts.
+
+### Recording storage v3
+
+0.1.1 uses schema version 3 for Dota's SQLite recorder. The append-only
+packet metadata and IDs stay unchanged; settled packets are stored in
+versioned, checksum-checked Buddy Zstandard blocks (up to 64 packets).
+The connection-local `gsi_packets_read` view exposes exact JSON to existing
+replay/AI/export readers. New recordings pack in the background, and
+existing uncompressed rows remain readable without automatic migration.
+The report receiver uses the exact same block codec on PostgreSQL, while
+the existing authenticated Iroh report envelope remains interoperable.
+The completed-match analytics index is versioned and invalidated by new
+packets, plans or indexed combat observations. A cold review shows the
+selected snapshot immediately while computing its index separately.
+
+Keep a backup before upgrading a production archive. An older executable
+that supports only schema v2 refuses v3 rather than guessing the format.
+To downgrade, restore its corresponding pre-upgrade backup, not the
+compressed database. Do not automatically delete or migrate legacy rows
+as part of package installation.
+
+### Windows Installer publication
+
+The release workflow includes a distinct `winget-publication` job. As in
+Tsunagi, it dispatches the canonical published release (using the dedicated
+`new_winget_package` event) to the existing
+`house-of-vanity/arch_repo` workflow using `ARCH_REPO_TOKEN` (fine-grained
+Contents: write permission on arch_repo). The signing certificate and
+OpenArtifact OIDC identity remain exclusively in the serialized catalog
+publisher. The job waits for the exact release ID's signed WinGet receipt;
+a missing token or failed publication is visible as a failed job rather
+than a green release with no package.
+
+If the producer token needs restoring, set the same type of secret used
+by Tsunagi; do not copy the WinGet signing certificate to the producer.
+The owner can also dispatch directly from an authenticated terminal:
+
+```sh
+gh workflow run publish-winget.yml -R house-of-vanity/arch_repo -f repository=house-of-vanity/dk2b -f tag=v0.1.1
+```

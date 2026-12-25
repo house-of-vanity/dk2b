@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "buddy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -526,6 +526,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "buddy-report-blocks"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "zstd",
 ]
 
 [[package]]
@@ -1216,12 +1224,13 @@ dependencies = [
 
 [[package]]
 name = "dk2b"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
  "blake3",
  "buddy-net",
+ "buddy-report-blocks",
  "buddy-widgets",
  "directories",
  "dk2b-ai-provider",

@@ -273,7 +273,8 @@ impl PauseReview {
                 &snapshot.health.db_path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY,
             )
-            .ok();
+            .ok()
+            .filter(|db| crate::store::blocks::install_reader(db).is_ok());
             let _ = tx.send(Report::collect(&snapshot, db.as_ref()));
             ctx.request_repaint();
         });
@@ -536,8 +537,11 @@ fn baseline(db: &Connection, id: i64, clock: f64) -> [Option<f64>; 2] {
     if clock < 180. {
         return [None; 2];
     }
+    if crate::store::blocks::install_reader(db).is_err() {
+        return [None; 2];
+    }
     // Use one actual packet within a heartbeat of the comparison instant.
-    db.query_row("SELECT json_extract(raw_json,'$.player.gpm'),json_extract(raw_json,'$.player.xpm') FROM gsi_packets WHERE match_id=?1 AND game_clock BETWEEN ?2-12 AND ?2 ORDER BY game_clock DESC,id DESC LIMIT 1",rusqlite::params![id,clock-180.],|row|Ok([row.get(0)?,row.get(1)?])).unwrap_or([None;2])
+    db.query_row("SELECT json_extract(raw_json,'$.player.gpm'),json_extract(raw_json,'$.player.xpm') FROM gsi_packets_read WHERE match_id=?1 AND game_clock BETWEEN ?2-12 AND ?2 ORDER BY game_clock DESC,id DESC LIMIT 1",rusqlite::params![id,clock-180.],|row|Ok([row.get(0)?,row.get(1)?])).unwrap_or([None;2])
 }
 
 #[cfg(test)]

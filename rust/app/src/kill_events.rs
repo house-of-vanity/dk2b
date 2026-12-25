@@ -130,6 +130,7 @@ pub fn record(
 /// and commits its projection with each packet. Historical sessions never
 /// overwrite that cursor. A failed/interrupted batch can be replayed.
 pub fn ensure_indexed(db: &mut Connection, match_id: i64) -> Result<()> {
+    crate::store::blocks::install_reader(db)?;
     const NEXT: &str = "SELECT s.id,coalesce(t.packet_id,0) FROM capture_sessions s
          LEFT JOIN scoreboard_index_progress t ON t.session_id=s.id
          WHERE s.match_id=? AND EXISTS (SELECT 1 FROM gsi_packets p
@@ -149,7 +150,7 @@ pub fn ensure_indexed(db: &mut Connection, match_id: i64) -> Result<()> {
         // the reader before competing with live ingestion for SQLite's writer.
         let batch = {
             let mut stmt = db.prepare_cached(
-                "SELECT id,received_at,raw_json FROM gsi_packets WHERE match_id=? AND session_id=? AND id>? ORDER BY id LIMIT 32"
+                "SELECT id,received_at,raw_json FROM gsi_packets_read WHERE match_id=? AND session_id=? AND id>? ORDER BY id LIMIT 32"
             )?;
             let mut rows = stmt.query(params![match_id, session_id, through])?;
             let mut batch = Vec::new();
@@ -507,7 +508,7 @@ fn archive_slot(
 
 fn final_packet(db: &Connection, match_id: i64) -> Result<Value> {
     let raw: String = db.query_row(
-        "SELECT raw_json FROM gsi_packets WHERE match_id=? ORDER BY id DESC LIMIT 1",
+        "SELECT raw_json FROM gsi_packets_read WHERE match_id=? ORDER BY id DESC LIMIT 1",
         [match_id],
         |r| r.get(0),
     )?;
