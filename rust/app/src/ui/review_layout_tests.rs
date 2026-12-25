@@ -2339,7 +2339,7 @@ fn compact_friend_invite_is_opt_in_and_displays_only_short_code() {
         &ctx,
         &mut app,
         size,
-        visible(&popup, "Show my ID", size).rect.center(),
+        visible(&popup, "Generate code", size).rect.center(),
     );
     assert!(
         commands

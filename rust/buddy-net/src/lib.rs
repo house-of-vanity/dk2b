@@ -21,6 +21,7 @@ use tokio::{
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+pub mod device_identity;
 pub mod invites;
 pub mod recordings;
 

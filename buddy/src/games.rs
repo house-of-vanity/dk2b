@@ -36,6 +36,9 @@ impl crate::platform::SharedUi for dota::Desktop {
     fn sync_general(&mut self, general: &dota::GeneralSettings, ctx: &egui::Context) {
         general.sync_dota(self, ctx);
     }
+    fn dev_confirmation(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        self.hosted_dev_confirmation(ui)
+    }
     fn profile(&mut self, ui: &mut egui::Ui) {
         self.party_settings_card(ui);
     }
@@ -51,8 +54,8 @@ impl Game for dota::Desktop {
     fn game_settings(&mut self, ui: &mut egui::Ui) {
         self.game_settings_hosted(ui);
     }
-    fn library_settings(&mut self, ui: &mut egui::Ui) {
-        self.match_settings(ui);
+    fn library_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        self.match_settings_hosted(ui)
     }
     fn apply_renderer(&mut self, mode: Mode) {
         if let Some(resolved) = mode.resolve(Capabilities::dota()) {

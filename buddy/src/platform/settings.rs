@@ -113,14 +113,17 @@ impl Host {
         let Some(mut page) = self.settings else {
             return false;
         };
+        if matches!(page,Page::Game(i) if i!=self.current) {
+            page = Page::Game(self.current);
+        }
         let mut close = false;
         let mut edit = false;
         let mut all = false;
         let mut start = false;
         let tr = |en, rus| if ru { rus } else { en };
         let viewport = ctx.content_rect().size();
-        let width = (viewport.x - 50.).clamp(320., 755.);
-        let height = (viewport.y - 100.).clamp(168., 370.);
+        let width = (viewport.x - 42.).clamp(320., 1130.);
+        let height = (viewport.y - 100.).clamp(168., 680.);
         let response = Modal::new(Id::new("buddy-settings"))
             .frame(
                 Frame::popup(ctx.style().as_ref())
@@ -131,7 +134,7 @@ impl Host {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.set_height(height + 63.);
-                ui.spacing_mut().item_spacing = vec2(6., 5.);
+                ui.spacing_mut().item_spacing = vec2(6., 4.);
                 ui.spacing_mut().button_padding = vec2(6., 3.);
                 ui.spacing_mut().interact_size.y = 22.;
                 let current = self.current;
@@ -147,11 +150,12 @@ impl Host {
                         ui.add_space(6.);
                     }
                     let tabs = std::iter::once((Page::General, tr("General", "Общие"), "gear"))
-                        .chain(self.entries.iter().enumerate().map(|(index, entry)| {
-                            (Page::Game(index), entry.plugin.name, "game-controller")
-                        }));
-                    let space = ((ui.available_width() - 54.) / (self.entries.len() + 1) as f32)
-                        .clamp(63., 145.);
+                        .chain(std::iter::once((
+                            Page::Game(current),
+                            self.entries[current].plugin.name,
+                            "game-controller",
+                        )));
+                    let space = ((ui.available_width() - 54.) / 2.).clamp(63., 145.);
                     for (tab, label, icon) in tabs {
                         let chosen = page == tab;
                         let label = if space > 119. {
@@ -209,15 +213,22 @@ impl Host {
                 if let Page::Game(index) = page {
                     self.entries[index].poll(ctx);
                 }
-                let mut paint = |ui: &mut Ui, right: bool| match (page, right) {
-                    (Page::General, false) => {
+                let mut paint = |ui: &mut Ui, column: usize| match (page, column) {
+                    (Page::General, 0) => {
                         self.keys.panel(ui, ru);
                         ui.separator();
                         self.overlay_settings(ui, ru);
                         self.general.language_ui(ui);
-                        edit = editor_button(ui, ru);
+                        self.general.developer_ui(ui);
+                        if let Some(index) = self.services
+                            && let State::Ready(game) = &mut self.entries[index].state
+                            && let Some(shared) = game.shared_ui()
+                            && shared.dev_confirmation(ui) == Some(false)
+                        {
+                            self.general.set_developer_mode(true);
+                        }
                     }
-                    (Page::General, true) => {
+                    (Page::General, 1) => {
                         ui.strong(tr("Connections", "Подключения"));
                         if let Some(devices) = &mut self.devices {
                             devices.open();
@@ -243,43 +254,12 @@ impl Host {
                                 ui.spinner();
                             }
                         }
-                        if self
-                            .entries
-                            .iter()
-                            .any(|entry| entry.plugin.library.is_some())
-                        {
-                            ui.add_space(4.);
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    Image::new((
-                                        self.logos
-                                            .iter()
-                                            .zip(&self.entries)
-                                            .find(|(_, e)| e.plugin.library.is_some())
-                                            .map(|(logo, _)| logo.texture.id())
-                                            .unwrap_or(self.logos[current].texture.id()),
-                                        vec2(28., 28.),
-                                    ))
-                                    .corner_radius(5.),
-                                );
-                                ui.vertical(|ui| {
-                                    ui.strong(tr("Shared history", "Общая история"));
-                                    ui.small(tr("Private devices only", "Только свои устройства"));
-                                });
-                            });
-                            all = ui
-                                .add_sized(
-                                    [ui.available_width(), 27.],
-                                    Button::new(tr("All recordings   >", "Все записи   >"))
-                                        .corner_radius(6.),
-                                )
-                                .clicked();
-                        }
-                        ui.separator();
+                    }
+                    (Page::General, _) => {
+                        self.general.report_ui(ui);
                         self.general.assistant_ui(ui);
                     }
-                    (Page::Game(index), false) => match &mut self.entries[index].state {
+                    (Page::Game(index), 0) => match &mut self.entries[index].state {
                         State::Ready(game) => game.game_settings(ui),
                         State::Failed(error) => {
                             ui.label(error.as_str());
@@ -288,55 +268,137 @@ impl Host {
                             ui.spinner();
                         }
                     },
-                    (Page::Game(index), true) => {
+                    (Page::Game(index), _) => {
                         if let State::Ready(game) = &mut self.entries[index].state {
-                            game.library_settings(ui);
+                            edit |= game.library_settings(ui);
+                        }
+                        if self.entries[index].plugin.library.is_some() {
+                            ui.separator();
+                            ui.strong(tr("Shared history", "Общая история"));
+                            ui.small(tr("Private devices only", "Только свои устройства"));
+                            all |= ui
+                                .add_sized(
+                                    [ui.available_width(), 27.],
+                                    Button::new(tr("All recordings   >", "Все записи   >")),
+                                )
+                                .clicked();
+                            edit |= editor_button(ui, ru);
                         }
                     }
                 };
-                let mut column = |ui: &mut Ui, index: usize| {
-                    let frame = Frame::new()
+                let panel_frame = || {
+                    Frame::new()
                         .fill(Color32::from_rgb(30, 35, 43))
                         .stroke(Stroke::new(1_f32, Color32::from_rgb(52, 60, 71)))
                         .corner_radius(9.)
-                        .inner_margin(9);
-                    frame.show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let scroll = ScrollArea::vertical()
-                            .id_salt(("settings-content", page, current, index))
-                            .max_height(height)
-                            .auto_shrink([false, false])
-                            .scroll_source(scroll_area::ScrollSource {
-                                drag: false,
-                                ..Default::default()
-                            })
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing = vec2(5., 5.);
-                                ui.style_mut().visuals.override_text_color = None;
-                                paint(ui, index == 1);
-                                if narrow {
-                                    ui.separator();
-                                    paint(ui, true);
-                                }
-                            });
-                        #[cfg(test)]
-                        ctx.data_mut(|d| {
-                            d.insert_temp(
-                                Id::new(("settings-extent", index)),
-                                (scroll.content_size, scroll.inner_rect),
-                            )
-                        });
-                        #[cfg(not(test))]
-                        let _ = scroll;
-                    });
+                        .inner_margin(9)
                 };
-                if narrow {
-                    column(ui, 0);
-                } else {
-                    ui.columns_const(|[left, right]| {
-                        column(left, 0);
-                        column(right, 1);
+                if page == Page::General {
+                    // Three independent cards, fitted into one interaction-aware
+                    // scene. No outer or per-column scrolling on General.
+                    let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+                    let logical_width = width.max(1050.);
+                    let key = ui.id().with("general-fixed-fit");
+                    let previous = ui
+                        .data(|d| d.get_temp::<(f32, Vec2)>(key))
+                        .filter(|(w, _)| (*w - logical_width).abs() < 0.5)
+                        .map(|(_, size)| size)
+                        .unwrap_or(vec2(logical_width, 550.));
+                    let fit = |size: Vec2| {
+                        (area.width() / size.x.max(logical_width))
+                            .min(area.height() / size.y.max(1.))
+                            .min(1.)
+                            .max(f32::EPSILON)
+                    };
+                    let scale = fit(previous);
+                    let layer = LayerId::new(ui.layer_id().order, key);
+                    ctx.set_sublayer(ui.layer_id(), layer);
+                    let transform = emath::TSTransform::from_translation(area.min.to_vec2())
+                        * emath::TSTransform::from_scaling(scale);
+                    ctx.set_transform_layer(layer, transform);
+                    let mut content = ui.new_child(
+                        UiBuilder::new()
+                            .id_salt("general-cards")
+                            .layer_id(layer)
+                            .max_rect(Rect::from_min_size(Pos2::ZERO, vec2(logical_width, 2048.))),
+                    );
+                    content.set_clip_rect(transform.inverse() * area);
+                    content.spacing_mut().item_spacing = vec2(5., 4.);
+                    content.columns(3, |columns| {
+                        for (index, column) in columns.iter_mut().enumerate() {
+                            let panel = panel_frame().show(column, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing = vec2(5., 4.);
+                                ui.style_mut().visuals.override_text_color = None;
+                                paint(ui, index);
+                            });
+                            #[cfg(test)]
+                            ctx.data_mut(|d| {
+                                let rect = transform * panel.response.rect;
+                                d.insert_temp(
+                                    Id::new(("settings-extent", index)),
+                                    (rect.size(), rect),
+                                );
+                            });
+                            #[cfg(not(test))]
+                            let _ = panel;
+                        }
                     });
+                    let measured = content.min_rect().size().max(vec2(logical_width, 1.));
+                    ui.data_mut(|d| d.insert_temp(key, (logical_width, measured)));
+                    if (fit(measured) - scale).abs() > 0.001 {
+                        ctx.request_repaint();
+                        if !ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
+                            ctx.request_discard("fit general settings");
+                        }
+                    }
+                    #[cfg(test)]
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            Id::new("general-fit-bounds"),
+                            (area, transform * content.min_rect()),
+                        );
+                    });
+                } else {
+                    let mut column = |ui: &mut Ui, index: usize| {
+                        panel_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let scroll = ScrollArea::vertical()
+                                .id_salt(("settings-content", page, current, index))
+                                .max_height(height)
+                                .auto_shrink([false, false])
+                                .scroll_source(scroll_area::ScrollSource {
+                                    drag: false,
+                                    ..Default::default()
+                                })
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing = vec2(5., 5.);
+                                    ui.style_mut().visuals.override_text_color = None;
+                                    paint(ui, index);
+                                    if narrow {
+                                        ui.separator();
+                                        paint(ui, 1);
+                                    }
+                                });
+                            #[cfg(test)]
+                            ctx.data_mut(|d| {
+                                d.insert_temp(
+                                    Id::new(("settings-extent", index)),
+                                    (scroll.content_size, scroll.inner_rect),
+                                )
+                            });
+                            #[cfg(not(test))]
+                            let _ = scroll;
+                        });
+                    };
+                    if narrow {
+                        column(ui, 0);
+                    } else {
+                        ui.columns_const(|[left, right]| {
+                            column(left, 0);
+                            column(right, 1);
+                        });
+                    }
                 }
             });
         if start && let Some(index) = self.services {

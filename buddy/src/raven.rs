@@ -202,6 +202,13 @@ impl eframe::App for Raven {
     }
 }
 impl Game for Raven {
+    fn sync_device_names(
+        &mut self,
+        local: &str,
+        names: &std::collections::BTreeMap<String, String>,
+    ) {
+        self.app.set_device_names(local, names);
+    }
     fn apply_renderer(&mut self, mode: crate::overlay_renderer::Mode) {
         Raven::apply_renderer(self, mode);
     }
@@ -235,8 +242,9 @@ impl Game for Raven {
     fn game_settings(&mut self, ui: &mut Ui) {
         let _ = ui; // Overlay controls are presented by the shared host.
     }
-    fn library_settings(&mut self, ui: &mut Ui) {
+    fn library_settings(&mut self, ui: &mut Ui) -> bool {
         self.app.game_settings(ui, dk2b::plugin::russian(ui.ctx()));
+        false
     }
     fn overlay_action(&mut self, action: Action) {
         toggle(&mut self.control, action);

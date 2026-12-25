@@ -2,10 +2,10 @@
 //! public party contacts. No service starts before pairing or opening the panel.
 mod archives;
 use anyhow::{Result, ensure};
-use buddy_net::{Transport, canonical_id, invites};
+use buddy_net::{Transport, canonical_id, device_identity, invites};
 use eframe::egui::*;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     sync::mpsc,
     time::Duration,
@@ -17,6 +17,8 @@ pub use buddy_net::recordings::{Library, Live};
 #[derive(Default, Clone)]
 struct Status {
     id: String,
+    name: String,
+    peer_names: BTreeMap<String, String>,
     peers: BTreeSet<String>,
     reachable: BTreeSet<String>,
     last_sync: Option<std::time::Instant>,
@@ -31,6 +33,7 @@ enum Action {
     Add(String),
     Remove(String),
     Sync,
+    Rename(String),
 }
 
 enum InviteResult {
@@ -41,6 +44,7 @@ enum InviteResult {
 pub struct Devices {
     started: bool,
     input: String,
+    name_draft: Option<String>,
     status: Status,
     send: channel::UnboundedSender<Action>,
     receive: mpsc::Receiver<Status>,
@@ -54,8 +58,11 @@ impl Devices {
         Self {
             started: false,
             input: String::new(),
+            name_draft: None,
             status: Status {
                 id: "a".repeat(64),
+                name: "Test PC".into(),
+                peer_names: BTreeMap::from([("b".repeat(64), "Test Mac".into())]),
                 peers: ["b".repeat(64), "c".repeat(64)].into_iter().collect(),
                 ..Default::default()
             },
@@ -84,7 +91,13 @@ impl Devices {
         Self {
             started: false,
             input: String::new(),
-            status: Status::default(),
+            name_draft: None,
+            status: Status {
+                name: device_dir()
+                    .map(|dir| load_device_name(&dir))
+                    .unwrap_or_else(|_| device_identity::default_name()),
+                ..Default::default()
+            },
             send,
             receive,
         }
@@ -102,6 +115,13 @@ impl Devices {
     pub fn poll(&mut self) {
         while let Ok(status) = self.receive.try_recv() {
             self.status = status;
+            if self
+                .name_draft
+                .as_ref()
+                .is_some_and(|n| n.trim() == self.status.name)
+            {
+                self.name_draft = None;
+            }
         }
     }
 
@@ -110,6 +130,10 @@ impl Devices {
             self.started = true;
             self.action(Action::Open);
         }
+    }
+
+    pub fn identity_names(&self) -> (&str, &BTreeMap<String, String>) {
+        (&self.status.name, &self.status.peer_names)
     }
 
     fn counts(&self) -> (usize, usize) {
@@ -268,44 +292,61 @@ impl Devices {
         ));
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(tr("This PC", "Этот ПК"));
-            let invite = self.status.invite.as_ref().filter(|invite| invite.valid());
-            let label = invite
-                .map(|invite| invite.code.as_str())
-                .unwrap_or(tr("Show my ID", "Показать ID"));
-            let code = invite.map(|invite| invite.code.clone());
-            let button = ui.add_enabled(
-                !self.status.id.is_empty() && !self.status.invite_pending,
-                Button::new(RichText::new(label).monospace()),
+            ui.label(tr("Device name", "Имя устройства"));
+            let mut draft = self
+                .name_draft
+                .clone()
+                .unwrap_or_else(|| self.status.name.clone());
+            let response = ui.add(
+                TextEdit::singleline(&mut draft)
+                    .id_salt("device-name")
+                    .char_limit(48)
+                    .desired_width((ui.available_width() - 45.).max(60.)),
             );
-            let button = button.on_hover_text(tr(
-                "Copy my ID (valid for 5 minutes)",
-                "Скопировать ID (5 минут)",
-            ));
-            if button.clicked() {
-                if let Some(code) = code {
-                    ui.ctx().copy_text(code);
-                    crate::platform::toast(
-                        ui.ctx(),
-                        tr("Device ID copied", "ID устройства скопирован"),
-                        false,
-                    );
-                } else {
+            if response.changed() {
+                self.name_draft = Some(draft.clone());
+            }
+            let valid = device_identity::normalize(&draft)
+                .ok()
+                .filter(|name| name != &self.status.name);
+            if ui
+                .add_enabled(valid.is_some(), Button::new(dk2b::plugin::glyph("check")))
+                .on_hover_text(tr("Save device name", "Сохранить имя устройства"))
+                .clicked()
+                || (valid.is_some()
+                    && response.lost_focus()
+                    && ui.input(|i| i.key_pressed(Key::Enter)))
+            {
+                if let Some(name) = valid {
+                    self.action(Action::Rename(name));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("Device code", "Код устройства"));
+            let code = self
+                .status
+                .invite
+                .as_ref()
+                .filter(|invite| invite.valid())
+                .map(|invite| invite.code.as_str());
+            match dk2b::plugin::invite_code_control(
+                ui,
+                code,
+                self.status.invite_pending,
+                &self.status.id,
+            ) {
+                dk2b::plugin::InviteAction::Generate => {
                     self.status.invite_pending = true;
                     self.status.invite_error = None;
                     self.action(Action::PublishInvite);
                 }
-            }
-            if self.status.invite_pending {
-                ui.spinner();
-            }
-            if !self.status.id.is_empty() {
-                button.context_menu(|ui| {
-                    if ui.button(tr("Copy full ID", "Полный ID")).clicked() {
-                        ui.ctx().copy_text(self.status.id.clone());
-                        ui.close();
-                    }
-                });
+                dk2b::plugin::InviteAction::Copied => crate::platform::toast(
+                    ui.ctx(),
+                    tr("Device ID copied", "ID устройства скопирован"),
+                    false,
+                ),
+                dk2b::plugin::InviteAction::None => {}
             }
         });
         ui.horizontal(|ui| {
@@ -351,31 +392,62 @@ impl Devices {
             "Обменяйтесь кодами на обоих устройствах. Срок 5 минут.",
         ));
         if total > 0 {
-            ScrollArea::vertical()
-                .id_salt("own-peer-list")
-                .max_height(90.)
-                .show(ui, |ui| {
-                    for peer in self.status.peers.clone() {
-                        let available = online > 0 && self.status.reachable.contains(&peer);
-                        ui.horizontal(|ui| {
-                            ui.colored_label(if available { mint } else { Color32::GRAY }, "●");
-                            ui.monospace(format!("{}…{}", &peer[..8], &peer[peer.len() - 4..]))
-                                .on_hover_text(&peer);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .small_button(tr("Unpair", "Отвязать"))
-                                    .on_hover_text(tr(
-                                        "Downloaded copies stay here",
-                                        "Скачанные записи сохранятся",
-                                    ))
-                                    .clicked()
-                                {
-                                    self.action(Action::Remove(peer));
-                                }
-                            });
-                        });
+            // At most four rows on General. More paired devices remain available
+            // by page without introducing another vertical scroll region.
+            const PAGE: usize = 4;
+            let pages = total.div_ceil(PAGE);
+            let key = ui.id().with("own-peer-page");
+            let mut page = ui
+                .data(|d| d.get_temp::<usize>(key))
+                .unwrap_or(0)
+                .min(pages - 1);
+            if pages > 1 {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(page > 0, Button::new("‹")).clicked() {
+                        page -= 1;
+                    }
+                    ui.weak(format!("{}/{}", page + 1, pages));
+                    if ui.add_enabled(page + 1 < pages, Button::new("›")).clicked() {
+                        page += 1;
                     }
                 });
+            }
+            ui.data_mut(|d| d.insert_temp(key, page));
+            for peer in self
+                .status
+                .peers
+                .iter()
+                .skip(page * PAGE)
+                .take(PAGE)
+                .cloned()
+                .collect::<Vec<_>>()
+            {
+                let available = online > 0 && self.status.reachable.contains(&peer);
+                let name = self
+                    .status
+                    .peer_names
+                    .get(&peer)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        format!("{} · {}", tr("Unnamed device", "Без имени"), &peer[..6])
+                    });
+                ui.horizontal(|ui| {
+                    ui.colored_label(if available { mint } else { Color32::GRAY }, "•");
+                    let max = (ui.available_width() - 62.).max(40.);
+                    ui.add_sized([max, 20.], Label::new(&name).truncate())
+                        .on_hover_text(format!("{name}\n{peer}"));
+                    if ui
+                        .small_button(tr("Unpair", "Отвязать"))
+                        .on_hover_text(tr(
+                            "Downloaded copies stay here",
+                            "Загруженные копии останутся здесь",
+                        ))
+                        .clicked()
+                    {
+                        self.action(Action::Remove(peer));
+                    }
+                });
+            }
         }
         let note = if !self.input.is_empty() && !invites::valid_input(&self.input) {
             tr("Enter 8 characters", "Введите 8 символов")
@@ -397,21 +469,76 @@ impl Devices {
     }
 }
 
+fn device_dir() -> Result<std::path::PathBuf> {
+    Ok(directories::ProjectDirs::from("io", "Buddy", "Buddy")
+        .ok_or_else(|| anyhow::anyhow!("No local data directory"))?
+        .data_local_dir()
+        .join("devices-v1"))
+}
+fn load_device_name(dir: &std::path::Path) -> String {
+    fs::read(dir.join("device-name.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<String>(&b).ok())
+        .and_then(|s| device_identity::normalize(&s).ok())
+        .unwrap_or_else(device_identity::default_name)
+}
+fn write_json<T: serde::Serialize>(file: &std::path::Path, value: &T) -> Result<()> {
+    let dir = file
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("No settings directory"))?;
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, value)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(file)?;
+    Ok(())
+}
+fn remember_name(status: &mut Status, file: &std::path::Path, peer: &str, name: String) {
+    if !status.peers.contains(peer) || status.peer_names.get(peer) == Some(&name) {
+        return;
+    }
+    if status.peer_names.len() >= 256 && !status.peer_names.contains_key(peer) {
+        if let Some(old) = status
+            .peer_names
+            .keys()
+            .find(|id| !status.peers.contains(*id))
+            .cloned()
+        {
+            status.peer_names.remove(&old);
+        }
+    }
+    status.peer_names.insert(peer.to_owned(), name);
+    if let Err(error) = write_json(file, &status.peer_names) {
+        eprintln!("Cannot persist device names: {error}");
+    }
+}
 async fn service(
     library: fn() -> Result<Library>,
     mut commands: channel::UnboundedReceiver<Action>,
     events: &mpsc::Sender<Status>,
 ) -> Result<()> {
-    let dir = directories::ProjectDirs::from("io", "Buddy", "Buddy")
-        .ok_or_else(|| anyhow::anyhow!("No local data directory"))?
-        .data_local_dir()
-        .join("devices-v1");
+    let dir = device_dir()?;
     let lib = library()?;
-    let file = dir.join(format!(
-        "trusted-{}.json",
-        blake3::hash(lib.protocol).to_hex()
-    ));
-    let mut status = Status::default();
+    let suffix = blake3::hash(lib.protocol).to_hex();
+    let file = dir.join(format!("trusted-{suffix}.json"));
+    let names_file = dir.join(format!("device-names-{suffix}.json"));
+    let names = fs::read(&names_file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
+        .unwrap_or_default();
+    let mut status = Status {
+        name: load_device_name(&dir),
+        peer_names: names
+            .into_iter()
+            .filter_map(|(id, name)| {
+                let canonical = canonical_id(&id).ok()?;
+                let normalized = device_identity::normalize(&name).ok()?;
+                (canonical == id).then_some((id, normalized))
+            })
+            .take(256)
+            .collect(),
+        ..Default::default()
+    };
     if file.exists() {
         let saved: BTreeSet<String> = serde_json::from_slice(&fs::read(&file)?)?;
         for id in saved {
@@ -432,6 +559,9 @@ async fn service(
     let mut in_flight = BTreeSet::<String>::new();
     let mut sync = tokio::task::JoinSet::<(String, Result<usize>, bool, bool)>::new();
     let mut invite_tasks = tokio::task::JoinSet::<InviteResult>::new();
+    let mut name_tasks = tokio::task::JoinSet::<(String, Result<String>)>::new();
+    let mut name_in_flight = BTreeSet::<String>::new();
+    let mut last_name = HashMap::<String, std::time::Instant>::new();
     let mut completed = 0;
     let mut failed = 0;
     loop {
@@ -464,10 +594,23 @@ async fn service(
                     }
                     Action::Remove(id) => { peers.remove(&id); }
                     Action::Sync => { last_history.clear(); live_backoff.clear(); interval.reset_immediately(); },
+                    Action::Rename(name) => {
+                        match device_identity::normalize(&name).and_then(|name| {
+                            write_json(&dir.join("device-name.json"),&name)?;
+                            Ok(name)
+                        }) {
+                            Ok(name) => {
+                                status.name=name; status.invite_error=None; status.message="Device name saved".into();
+                                name_tasks.abort_all();name_tasks.detach_all();name_in_flight.clear();last_name.clear();
+                                interval.reset_immediately();
+                            }
+                            Err(error)=>status.invite_error=Some(error.to_string()),
+                        }
+                    }
                     Action::Open => {}
                 }
                 match save_peers(&dir, &file, &mut status, peers) {
-                    Ok(true) => { last_history.clear(); live_backoff.clear(); in_flight.clear(); sync.abort_all(); sync.detach_all(); interval.reset_immediately(); }
+                    Ok(true) => { last_history.clear(); live_backoff.clear(); in_flight.clear(); sync.abort_all(); sync.detach_all(); name_tasks.abort_all(); name_tasks.detach_all(); name_in_flight.clear(); last_name.clear(); interval.reset_immediately(); }
                     Ok(false) => {}
                     Err(error) => status.invite_error = Some(error.to_string()),
                 }
@@ -484,13 +627,21 @@ async fn service(
                     Err(error) => Err(error.into()),
                 };
                 match result {
-                    Ok(true) => { last_history.clear(); live_backoff.clear(); in_flight.clear(); sync.abort_all(); sync.detach_all(); interval.reset_immediately(); }
+                    Ok(true) => { last_history.clear(); live_backoff.clear(); in_flight.clear(); sync.abort_all(); sync.detach_all(); name_tasks.abort_all(); name_tasks.detach_all(); name_in_flight.clear(); last_name.clear(); interval.reset_immediately(); }
                     Ok(false) => {}
                     Err(error) => status.invite_error = Some(error.to_string()),
                 }
             }
             Some(request) = incoming.recv() => {
                 if !status.peers.contains(&request.peer) {continue}
+                if let Some(profile)=device_identity::decode(&request.bytes) {
+                    if let Ok(name)=profile {
+                        remember_name(&mut status,&names_file,&request.peer,name);
+                        if let Ok(response)=device_identity::encode(&status.name) {let _=request.reply.send(response);}
+                        let _=events.send(status.clone());
+                    }
+                    continue;
+                }
                 let lib = lib.clone();
                 let peers = status.peers.clone();
                 let bytes = tokio::task::spawn_blocking(move || archives::reply_authorized(&lib,&request.peer,&peers,&request.bytes)).await?;
@@ -501,6 +652,12 @@ async fn service(
                 if status.peers.is_empty() {continue}
                 if sync.is_empty() { completed=0; failed=0; }
                 for peer in &status.peers {
+                    if !name_in_flight.contains(peer) && last_name.get(peer).is_none_or(|t|t.elapsed()>=Duration::from_secs(30)) {
+                        last_name.insert(peer.clone(),std::time::Instant::now());
+                        name_in_flight.insert(peer.clone());
+                        let (net,peer,name)=(net.clone(),peer.clone(),status.name.clone());
+                        name_tasks.spawn(async move {let result=device_identity::exchange(&net,&peer,&name).await;(peer,result)});
+                    }
                     if in_flight.contains(peer) { continue; }
                     let history = last_history.get(peer).is_none_or(|last| last.elapsed() >= Duration::from_secs(60));
                     if !history && live_backoff.get(peer).is_some_and(|last| last.elapsed()<Duration::from_secs(15)) { continue; }
@@ -522,6 +679,12 @@ async fn service(
                         } else { live_result };
                         (peer,result,history,live_failed)
                     });
+                }
+            }
+            Some(result)=name_tasks.join_next(),if !name_tasks.is_empty()=> {
+                match result {
+                    Ok((peer,result))=>{name_in_flight.remove(&peer);if let Ok(name)=result {remember_name(&mut status,&names_file,&peer,name);}},
+                    Err(_)=>{name_in_flight.clear();}
                 }
             }
             Some(result) = sync.join_next(), if !sync.is_empty() => {
@@ -547,6 +710,7 @@ async fn service(
         let _ = events.send(status.clone());
     }
     invite_tasks.abort_all();
+    name_tasks.abort_all();
     net.close().await;
     Ok(())
 }

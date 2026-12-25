@@ -454,6 +454,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "gethostname",
  "getrandom 0.4.3",
  "iroh",
  "iroh-mdns-address-lookup",

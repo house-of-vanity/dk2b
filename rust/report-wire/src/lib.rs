@@ -15,6 +15,60 @@ pub const STATUS_ALPN: &[u8] = b"dk2b/report-status/1";
 pub const MAX_COMPRESSED: usize = 96 * 1024 * 1024;
 const MAX_JSON: u64 = 768 * 1024 * 1024;
 
+/// A frozen platform-configured delivery destination. The existing v1 upload
+/// and receipt wire formats are unchanged; callers own the compatible payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportTarget(EndpointId);
+impl ReportTarget {
+    pub fn parse(value: &str) -> Result<Self> {
+        Ok(Self(
+            value
+                .trim()
+                .parse::<EndpointId>()
+                .context("Set the report endpoint in Settings")?,
+        ))
+    }
+    pub fn id(&self) -> String {
+        self.0.to_string()
+    }
+    pub async fn upload_with_progress(
+        &self,
+        endpoint: &Endpoint,
+        bytes: &[u8],
+        report_id: &str,
+        progress: impl FnMut(usize) + Send,
+    ) -> Result<()> {
+        upload_with_progress(endpoint, self.0, bytes, report_id, progress).await
+    }
+}
+/// Cloneable handle supplied by the platform to all game plugins. A plugin
+/// snapshots the destination when it prepares an explicitly requested upload.
+#[derive(Clone, Default)]
+pub struct ReportAccess(std::sync::Arc<std::sync::RwLock<Option<ReportTarget>>>);
+impl ReportAccess {
+    pub fn update(&self, value: &str) -> Result<()> {
+        let target = if value.trim().is_empty() {
+            None
+        } else {
+            Some(ReportTarget::parse(value)?)
+        };
+        let mut stored = self
+            .0
+            .write()
+            .map_err(|_| anyhow::anyhow!("Report configuration unavailable"))?;
+        if *stored != target {
+            *stored = target;
+        }
+        Ok(())
+    }
+    pub fn target(&self) -> Option<ReportTarget> {
+        self.0.read().ok().and_then(|value| value.clone())
+    }
+    pub fn enabled(&self) -> bool {
+        self.target().is_some()
+    }
+}
+
 pub fn encode(report: &Report) -> Result<Vec<u8>> {
     report.validate().map_err(anyhow::Error::msg)?;
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
@@ -208,4 +262,21 @@ mod tests {
         bytes[original - 8] ^= 1;
         assert!(decode(&bytes[..original]).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn shared_report_access_retains_frozen_target_and_disables_without_network() {
+    let access = ReportAccess::default();
+    let plugin = access.clone();
+    assert!(!plugin.enabled());
+    let id = iroh::SecretKey::generate().public().to_string();
+    access.update(&id).unwrap();
+    let frozen = plugin.target().unwrap();
+    assert_eq!(frozen.id(), id);
+    assert!(access.update("not-an-endpoint").is_err());
+    assert_eq!(plugin.target(), Some(frozen.clone()));
+    access.update("").unwrap();
+    assert!(!plugin.enabled());
+    assert_eq!(frozen.id(), id);
 }

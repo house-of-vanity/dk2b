@@ -291,6 +291,8 @@ pub(super) fn language_choice(
 struct Preferences {
     language: Language,
     ai: AiConfig,
+    dev_mode: Option<bool>,
+    report_endpoint: Option<String>,
 }
 
 /// Shared language is authoritative even when a Dota recorder sends a stale
@@ -360,6 +362,9 @@ pub struct GeneralSettings {
     notice: Option<Notice>,
     last_ai_attempt: Cell<Option<Instant>>,
     last_language_attempt: Cell<Option<Instant>>,
+    last_dev_attempt: Cell<Option<Instant>>,
+    last_report_attempt: Cell<Option<Instant>>,
+    report_draft: Option<String>,
 }
 
 impl GeneralSettings {
@@ -376,7 +381,7 @@ impl GeneralSettings {
         let mut settings = Self::in_memory(ctx);
         settings.path = path;
         settings.memory_only = false;
-        let saved = match loaded {
+        let mut saved = match loaded {
             Ok(Some(Some(saved))) => saved,
             Ok(_) => match legacy.as_deref().map(read_preferences).transpose() {
                 Ok(Some(Some(saved))) => saved,
@@ -402,6 +407,24 @@ impl GeneralSettings {
                 return settings;
             }
         };
+        // Old general.json did not own this setting. Import only the existing
+        // value from the legacy recorder, never implicitly disable developer
+        // mode (turning it off can require explicit retention confirmation).
+        if saved.dev_mode.is_none() {
+            saved.dev_mode = legacy
+                .as_deref()
+                .and_then(|path| read_preferences(path).ok().flatten())
+                .and_then(|p| p.dev_mode);
+        }
+        if saved.report_endpoint.is_none() {
+            saved.report_endpoint = legacy
+                .as_deref()
+                .and_then(|p| read_preferences(p).ok().flatten())
+                .and_then(|p| p.report_endpoint)
+                .filter(|value| {
+                    value.is_empty() || dk2b_report_wire::ReportTarget::parse(value).is_ok()
+                });
+        }
         settings.saved = saved;
         settings.draft = settings.saved.ai.clone();
         settings.active = true;
@@ -425,6 +448,9 @@ impl GeneralSettings {
             notice: None,
             last_ai_attempt: Cell::new(None),
             last_language_attempt: Cell::new(None),
+            last_dev_attempt: Cell::new(None),
+            last_report_attempt: Cell::new(None),
+            report_draft: None,
         }
     }
 
@@ -450,6 +476,8 @@ impl GeneralSettings {
         self.active = true;
         self.last_ai_attempt.set(None);
         self.last_language_attempt.set(None);
+        self.last_dev_attempt.set(None);
+        self.last_report_attempt.set(None);
         true
     }
 
@@ -487,7 +515,11 @@ impl GeneralSettings {
             } else {
                 i18n::current(ui.ctx())
             };
-            if self.save(Preferences { ai, language }) {
+            if self.save(Preferences {
+                ai,
+                language,
+                ..self.saved.clone()
+            }) {
                 install_hosted_language(ui.ctx(), self.saved.language);
                 self.notice = Some(Notice::Success("AI settings saved"));
             }
@@ -500,6 +532,85 @@ impl GeneralSettings {
             };
             ui.colored_label(colour, message);
         }
+    }
+
+    pub fn report_endpoint(&self) -> &str {
+        self.saved.report_endpoint.as_deref().unwrap_or("")
+    }
+    pub fn report_ui(&mut self, ui: &mut Ui) {
+        let l = lang(ui);
+        let saved = self.report_endpoint().to_owned();
+        let mut draft = self.report_draft.clone().unwrap_or_else(|| saved.clone());
+        let mut commit = false;
+        card(ui, |ui| {
+            heading(ui, "database", l.text("Report server"), None);
+            property(ui, "ID", |ui| {
+                let field = edit(
+                    ui,
+                    "general_report_endpoint",
+                    &mut draft,
+                    "iroh Endpoint ID",
+                    false,
+                    26. + ui.spacing().item_spacing.x,
+                );
+                let dirty = draft.trim() != saved;
+                commit = action(ui, "check", l.text("Save"), dirty && !self.load_failed).clicked()
+                    || (dirty
+                        && !self.load_failed
+                        && field.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            });
+            ui.weak(l.text("Report uploads require plugin support."));
+        });
+        if commit {
+            let value = if draft.trim().is_empty() {
+                Ok(String::new())
+            } else {
+                dk2b_report_wire::ReportTarget::parse(&draft).map(|target| target.id())
+            };
+            match value {
+                Ok(endpoint) => {
+                    if self.save(Preferences {
+                        report_endpoint: Some(endpoint),
+                        ..self.saved.clone()
+                    }) {
+                        self.report_draft = None;
+                        self.notice = Some(Notice::Success("Settings saved"));
+                    } else {
+                        self.report_draft = Some(draft);
+                    }
+                }
+                Err(_) => {
+                    self.report_draft = Some(draft);
+                    self.notice = Some(Notice::Error(l.text("Invalid iroh Endpoint ID").into()));
+                }
+            }
+        } else {
+            self.report_draft = (draft != saved).then_some(draft);
+        }
+    }
+
+    pub fn developer_ui(&mut self, ui: &mut Ui) {
+        let l = lang(ui);
+        let mut enabled = self.saved.dev_mode.unwrap_or(false);
+        if ui
+            .add_enabled(
+                !self.load_failed,
+                egui::Checkbox::new(&mut enabled, l.text("Developer mode")),
+            )
+            .changed()
+        {
+            let _ = self.set_developer_mode(enabled);
+        }
+    }
+    pub fn set_developer_mode(&mut self, enabled: bool) -> bool {
+        self.save(Preferences {
+            dev_mode: Some(enabled),
+            ..self.saved.clone()
+        })
+    }
+    pub fn developer_mode(&self) -> Option<bool> {
+        self.saved.dev_mode
     }
 
     /// The persisted common settings win only after a successful local save.
@@ -529,6 +640,29 @@ impl GeneralSettings {
             }
             if app.tx.send(ClientCommand::SetLanguage(target)).is_ok() {
                 app.pending_language = Some(target);
+            }
+        }
+        if let Some(target) = self.saved.dev_mode
+            && snapshot.dev_mode != target
+            && snapshot.history_confirmation.is_none()
+            && app.settings_ui.pending_dev_mode.is_none()
+            && due(&self.last_dev_attempt)
+        {
+            if app.tx.send(ClientCommand::SetDevMode(target)).is_ok() {
+                app.settings_ui.pending_dev_mode = Some(target);
+            }
+        }
+        if let Some(target) = self.saved.report_endpoint.as_ref()
+            && snapshot.report_endpoint != *target
+            && app.settings_ui.pending_endpoint.is_none()
+            && due(&self.last_report_attempt)
+        {
+            if app
+                .tx
+                .send(ClientCommand::SetReportEndpoint(target.clone()))
+                .is_ok()
+            {
+                app.settings_ui.pending_endpoint = Some(target.clone());
             }
         }
         if app.settings_ui.saved_ai != self.saved.ai
@@ -597,6 +731,31 @@ mod tests {
         let reopened = GeneralSettings::from_paths(&ctx, Some(common), Some(legacy));
         assert_eq!(reopened.saved.language, Language::Japanese);
         assert_eq!(reopened.ai_config().provider, AiProvider::Codex);
+    }
+
+    #[test]
+    fn old_common_settings_adopt_legacy_developer_mode_without_turning_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("legacy.json");
+        let common = dir.path().join("general.json");
+        let endpoint = iroh::SecretKey::generate().public().to_string();
+        fs::write(
+            &legacy,
+            serde_json::to_vec(&serde_json::json!({"dev_mode":true,"report_endpoint":endpoint}))
+                .unwrap(),
+        )
+        .unwrap();
+        fs::write(&common, br#"{"language":"ru"}"#).unwrap();
+        let ctx = egui::Context::default();
+        let mut settings =
+            GeneralSettings::from_paths(&ctx, Some(common.clone()), Some(legacy.clone()));
+        assert_eq!(settings.developer_mode(), Some(true));
+        assert_eq!(settings.report_endpoint(), endpoint);
+        assert!(settings.set_developer_mode(true));
+        assert_eq!(
+            GeneralSettings::from_paths(&ctx, Some(common), Some(legacy)).developer_mode(),
+            Some(true)
+        );
     }
 
     #[test]

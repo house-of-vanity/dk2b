@@ -321,8 +321,14 @@ impl Keys {
                                 .selected(listening),
                         );
                         #[cfg(test)]
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(Id::new(("binding", i)), response.rect));
+                        {
+                            let rect = ui
+                                .ctx()
+                                .layer_transform_to_global(response.layer_id)
+                                .map_or(response.rect, |t| t * response.rect);
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(Id::new(("binding", i)), rect));
+                        }
                         if response.clicked() {
                             self.capture = (!listening).then_some(i);
                         }

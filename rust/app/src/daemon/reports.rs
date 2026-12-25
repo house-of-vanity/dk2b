@@ -1,6 +1,6 @@
 use super::AppState;
 use crate::model::{ReportDelivery, ReportDraft, ReportStatus, now_ms};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     path::{Path, PathBuf},
@@ -61,9 +61,7 @@ impl Reports {
                 && draft.comment.len() <= dk2b_report_types::MAX_COMMENT_BYTES,
             "Invalid report comment"
         );
-        let target = destination
-            .parse::<iroh::EndpointId>()
-            .context("Set the report endpoint in Settings")?;
+        let target = dk2b_report_wire::ReportTarget::parse(&destination)?;
         let Ok(guard) = self.job.clone().try_lock_owned() else {
             ensure!(
                 self.view
@@ -86,8 +84,12 @@ impl Reports {
         let service = self.clone();
         tokio::spawn(async move {
             let _guard = guard;
-            let draft=delivery.draft.clone();
-            let _=app.blocking(move|s|crate::dev_notes::delivery(s.store.connection(),&draft,"sending")).await;
+            let draft = delivery.draft.clone();
+            let _ = app
+                .blocking(move |s| {
+                    crate::dev_notes::delivery(s.store.connection(), &draft, "sending")
+                })
+                .await;
             use futures_util::FutureExt;
             let outcome = std::panic::AssertUnwindSafe(service.transfer(&app, &delivery, target))
                 .catch_unwind()
@@ -103,9 +105,15 @@ impl Reports {
                     let _ = tokio::task::spawn_blocking(move || record_error(&db, &record)).await;
                 }
             }
-            let draft=delivery.draft.clone();
-            let status=if delivery.status==ReportStatus::Sent {"sent"} else {"failed"};
-            let _=app.blocking(move|s|crate::dev_notes::delivery(s.store.connection(),&draft,status)).await;
+            let draft = delivery.draft.clone();
+            let status = if delivery.status == ReportStatus::Sent {
+                "sent"
+            } else {
+                "failed"
+            };
+            let _ = app
+                .blocking(move |s| crate::dev_notes::delivery(s.store.connection(), &draft, status))
+                .await;
             service.view.send_replace(Some(delivery));
         });
         Ok(())
@@ -115,7 +123,7 @@ impl Reports {
         &self,
         app: &AppState,
         delivery: &ReportDelivery,
-        target: iroh::EndpointId,
+        target: dk2b_report_wire::ReportTarget,
     ) -> Result<()> {
         app.team.flush(Some(delivery.draft.match_id)).await?;
         let db = self.db.clone();
@@ -147,12 +155,8 @@ impl Reports {
         });
         let endpoint = app.party.report_endpoint().await?;
         let mut last_update = std::time::Instant::now();
-        dk2b_report_wire::upload_with_progress(
-            &endpoint,
-            target,
-            &bytes,
-            &delivery.draft.report_id,
-            |sent| {
+        target
+            .upload_with_progress(&endpoint, &bytes, &delivery.draft.report_id, |sent| {
                 if sent == bytes.len() || last_update.elapsed() >= Duration::from_millis(100) {
                     self.view.send_modify(|view| {
                         if let Some(record) = view {
@@ -164,9 +168,8 @@ impl Reports {
                     });
                     last_update = std::time::Instant::now();
                 }
-            },
-        )
-        .await?;
+            })
+            .await?;
         let db = self.db.clone();
         let id = delivery.draft.report_id.clone();
         tokio::task::spawn_blocking(move || acknowledge(&db, &id)).await?

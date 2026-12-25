@@ -77,7 +77,7 @@ fn switch_both_games_at_minimum_and_wide_sizes() {
                 click(&mut host, &ctx, size, gear);
                 assert_eq!(host.settings, Some(Page::General));
                 assert_eq!(start, anchor());
-                for page in [Page::Game(0), Page::Game(1), Page::General] {
+                for page in [Page::Game(host.current), Page::General] {
                     click(
                         &mut host,
                         &ctx,
@@ -85,7 +85,7 @@ fn switch_both_games_at_minimum_and_wide_sizes() {
                         rect(Id::new(("settings-page", page))),
                     );
                     assert_eq!(host.settings, Some(page));
-                    for i in 0..2usize {
+                    for i in 0..if page == Page::General { 3 } else { 2 } {
                         let (content, rect) = ctx.data(|d| {
                             d.get_temp::<(Vec2, Rect)>(Id::new(("settings-extent", i)))
                                 .unwrap()
@@ -96,6 +96,36 @@ fn switch_both_games_at_minimum_and_wide_sizes() {
                             rect.size()
                         );
                         assert!(ctx.content_rect().contains_rect(rect));
+                    }
+                    if page == Page::General {
+                        let (available, actual) = ctx.data(|d| {
+                            d.get_temp::<(Rect, Rect)>(Id::new("general-fit-bounds"))
+                                .unwrap()
+                        });
+                        assert!(
+                            available.expand(1.).contains_rect(actual),
+                            "General content exceeds modal: {available:?} / {actual:?}"
+                        );
+                        let prior = rect(Id::new(("binding", 0usize)));
+                        frame(
+                            &mut host,
+                            &ctx,
+                            size,
+                            vec![
+                                Event::PointerMoved(available.center()),
+                                Event::MouseWheel {
+                                    unit: MouseWheelUnit::Point,
+                                    delta: vec2(0., -500.),
+                                    modifiers: Modifiers::NONE,
+                                },
+                            ],
+                        );
+                        frame(&mut host, &ctx, size, vec![]);
+                        assert_eq!(
+                            prior,
+                            rect(Id::new(("binding", 0usize))),
+                            "General scrolled"
+                        );
                     }
                     assert_eq!(gear, rect(Id::new("gear-rect")));
                 }

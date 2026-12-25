@@ -149,3 +149,68 @@ async fn ravenswatch_adapter_replicates_live_rows_and_final_zstd_without_duplica
     tokio::join!(a.close(), b.close());
     Ok(())
 }
+
+#[tokio::test]
+async fn authenticated_device_names_are_updated_and_persisted_without_changing_ids() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("device-name.json");
+    write_json(&file, &"My Windows".to_string())?;
+    assert_eq!(load_device_name(dir.path()), "My Windows");
+    let routes = MemoryLookup::new();
+    let (a, mut rx) = buddy_net::loopback::open(SecretKey::generate(), routes.clone()).await?;
+    let (b, _) = buddy_net::loopback::open(SecretKey::generate(), routes).await?;
+    let a_id = a.local_id();
+    let b_id = b.local_id();
+    let cache = dir.path().join("names.json");
+    let state = std::sync::Arc::new(std::sync::Mutex::new(Status {
+        name: "My Windows".into(),
+        id: a_id.clone(),
+        peers: BTreeSet::from([b_id.clone()]),
+        ..Default::default()
+    }));
+    let state_w = state.clone();
+    let cache_w = cache.clone();
+    let server = tokio::spawn(async move {
+        while let Some(req) = rx.recv().await {
+            let mut s = state_w.lock().unwrap();
+            if !s.peers.contains(&req.peer) {
+                continue;
+            }
+            if let Some(Ok(name)) = device_identity::decode(&req.bytes) {
+                remember_name(&mut s, &cache_w, &req.peer, name);
+                let _ = req.reply.send(device_identity::encode(&s.name).unwrap());
+            }
+        }
+    });
+    assert_eq!(
+        device_identity::exchange(&b, &a_id, "My MacBook").await?,
+        "My Windows"
+    );
+    assert_eq!(
+        state
+            .lock()
+            .unwrap()
+            .peer_names
+            .get(&b_id)
+            .map(String::as_str),
+        Some("My MacBook")
+    );
+    state.lock().unwrap().name = "Gaming PC".into();
+    assert_eq!(
+        device_identity::exchange(&b, &a_id, "MacBook Pro").await?,
+        "Gaming PC"
+    );
+    let cached: BTreeMap<String, String> = serde_json::from_slice(&fs::read(&cache)?)?;
+    assert_eq!(cached.get(&b_id).map(String::as_str), Some("MacBook Pro"));
+    assert_eq!(state.lock().unwrap().id, a_id);
+    remember_name(
+        &mut state.lock().unwrap(),
+        &cache,
+        &"c".repeat(64),
+        "Unpaired".into(),
+    );
+    assert_eq!(state.lock().unwrap().peer_names.len(), 1);
+    server.abort();
+    tokio::join!(a.close(), b.close());
+    Ok(())
+}

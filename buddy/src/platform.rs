@@ -57,8 +57,18 @@ pub trait Game: eframe::App {
     fn apply_renderer(&mut self, _mode: Mode) {}
     /// Retain a clone if the game needs optional AI-assisted features.
     fn sync_ai(&mut self, _service: &dk2b::plugin::ai::AiAccess) {}
+    fn sync_developer_mode(&mut self, _enabled: Option<bool>) {}
+    fn sync_report_access(&mut self, _reports: &dk2b::plugin::reports::ReportAccess) {}
+    fn sync_device_names(
+        &mut self,
+        _local: &str,
+        _names: &std::collections::BTreeMap<String, String>,
+    ) {
+    }
     fn overlay_controls(&mut self, _ui: &mut Ui) {}
-    fn library_settings(&mut self, _: &mut Ui) {}
+    fn library_settings(&mut self, _: &mut Ui) -> bool {
+        false
+    }
     fn activate_game(&mut self) {}
     fn resume_game(&mut self) {}
     fn all_devices(&mut self) {}
@@ -78,6 +88,9 @@ pub trait SharedUi {
     fn agents(&mut self, ctx: &Context, devices: &mut dyn FnMut(&mut Ui, bool));
     fn sync_general(&mut self, general: &dk2b::plugin::GeneralSettings, ctx: &Context);
     fn profile(&mut self, ui: &mut Ui);
+    fn dev_confirmation(&mut self, _ui: &mut Ui) -> Option<bool> {
+        None
+    }
     fn notifications(&mut self, ctx: &Context);
 }
 
@@ -338,6 +351,7 @@ struct Host {
     renderer: Mode,
     general: dk2b::plugin::GeneralSettings,
     ai: dk2b::plugin::ai::AiAccess,
+    reports: dk2b::plugin::reports::ReportAccess,
     keys: Keys,
     open_library: bool,
     base: std::sync::Arc<Style>,
@@ -407,6 +421,7 @@ impl Host {
             settings: None,
             renderer: Mode::load(),
             ai: Default::default(),
+            reports: Default::default(),
             general: if cfg!(test) {
                 dk2b::plugin::GeneralSettings::in_memory(ctx)
             } else {
@@ -517,9 +532,16 @@ impl Host {
         let current = self.current;
         self.entries[current].poll(ctx);
         self.ai.update(self.general.ai_config());
+        let _ = self.reports.update(self.general.report_endpoint());
         for entry in &mut self.entries {
             if let State::Ready(game) = &mut entry.state {
                 game.sync_ai(&self.ai);
+                game.sync_report_access(&self.reports);
+                game.sync_developer_mode(self.general.developer_mode());
+                if let Some(devices) = &self.devices {
+                    let (local, names) = devices.identity_names();
+                    game.sync_device_names(local, names);
+                }
             }
         }
         fit_desktop(ctx, self.gamescope);

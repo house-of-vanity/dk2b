@@ -224,8 +224,8 @@ impl BuddyApp {
         }
     }
 
-    pub fn match_settings_hosted(&mut self, ui: &mut Ui) {
-        self.match_settings(ui);
+    pub fn match_settings_hosted(&mut self, ui: &mut Ui) -> bool {
+        self.match_settings_impl(ui, true)
     }
 
     pub fn game_settings(&mut self, ui: &mut Ui) {
@@ -392,72 +392,79 @@ impl BuddyApp {
         }
     }
     pub fn match_settings(&mut self, ui: &mut Ui) {
+        if self.match_settings_impl(ui, false) {
+            self.open_overlay_editor();
+        }
+    }
+    /// Return a requested editor opening to the hosted settings modal.
+    fn match_settings_impl(&mut self, ui: &mut Ui, hosted: bool) -> bool {
+        let mut editor = false;
         let l = lang(ui);
         card(ui, |ui| {
             let Some(snapshot) = self.snapshot.clone() else {
                 ui.weak(l.text("Connecting…"));
                 return;
             };
-            let busy = self.settings_ui.pending_dev_mode.is_some();
-            let mut enabled = snapshot.dev_mode || self.settings_ui.pending_dev_mode == Some(true);
-            let header = ui
-                .horizontal(|ui| {
-                    ui.colored_label(GREEN, glyph("database"));
-                    let label =
-                        ui.label(RichText::new(l.text("Developer mode")).strong().size(15.));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let toggle = ui
-                            .add_enabled_ui(
-                                !busy && snapshot.history_confirmation.is_none(),
-                                |ui| desktop::switch(ui, &mut enabled, ""),
-                            )
-                            .inner
-                            .labelled_by(label.id);
-                        if toggle.changed() {
-                            self.settings_ui.pending_dev_mode = Some(enabled);
-                            self.send(ClientCommand::SetDevMode(enabled));
-                        }
-                        if busy {
-                            ui.add(egui::Spinner::new().size(12.));
-                        }
-                        if desktop::icon_action(
-                            ui,
-                            "arrows-out",
-                            l.text("Overlay editor"),
-                            snapshot.dev_mode,
-                        )
-                        .clicked()
-                        {
-                            self.open_overlay_editor();
-                        }
-                    });
-                })
-                .response;
-            if let Some((token, count)) = &snapshot.history_confirmation {
-                egui::Popup::from_response(&header)
-                    .id(header.id.with("retention_confirm"))
-                    .open(true)
-                    .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
-                    .width(240.)
-                    .show(|ui| {
-                        ui.strong(l.text("Return to 1 GB?"));
-                        ui.label(l.format("Oldest matches to delete: {0}", &[count.to_string()]));
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(!busy, Button::new(l.text("Cancel")).frame(false))
-                                .clicked()
-                            {
-                                self.send(ClientCommand::CancelDevExit);
+            if hosted {
+                heading(ui, "database", l.text("History"), None);
+            } else {
+                let busy = self.settings_ui.pending_dev_mode.is_some();
+                let mut enabled =
+                    snapshot.dev_mode || self.settings_ui.pending_dev_mode == Some(true);
+                let header = ui
+                    .horizontal(|ui| {
+                        ui.colored_label(GREEN, glyph("database"));
+                        let label =
+                            ui.label(RichText::new(l.text("Developer mode")).strong().size(15.));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let toggle = ui
+                                .add_enabled_ui(
+                                    !busy && snapshot.history_confirmation.is_none(),
+                                    |ui| desktop::switch(ui, &mut enabled, ""),
+                                )
+                                .inner
+                                .labelled_by(label.id);
+                            if toggle.changed() {
+                                self.settings_ui.pending_dev_mode = Some(enabled);
+                                self.send(ClientCommand::SetDevMode(enabled));
                             }
-                            if ui
-                                .add_enabled(!busy, Button::new(l.text("Turn off")).frame(false))
-                                .clicked()
-                            {
-                                self.settings_ui.pending_dev_mode = Some(false);
-                                self.send(ClientCommand::ConfirmDevExit(token.clone()));
+                            if busy {
+                                ui.add(egui::Spinner::new().size(12.));
                             }
                         });
-                    });
+                    })
+                    .response;
+                if let Some((token, count)) = &snapshot.history_confirmation {
+                    egui::Popup::from_response(&header)
+                        .id(header.id.with("retention_confirm"))
+                        .open(true)
+                        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+                        .width(240.)
+                        .show(|ui| {
+                            ui.strong(l.text("Return to 1 GB?"));
+                            ui.label(
+                                l.format("Oldest matches to delete: {0}", &[count.to_string()]),
+                            );
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(!busy, Button::new(l.text("Cancel")).frame(false))
+                                    .clicked()
+                                {
+                                    self.send(ClientCommand::CancelDevExit);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !busy,
+                                        Button::new(l.text("Turn off")).frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    self.settings_ui.pending_dev_mode = Some(false);
+                                    self.send(ClientCommand::ConfirmDevExit(token.clone()));
+                                }
+                            });
+                        });
+                }
             }
             let mut open = egui::collapsing_header::CollapsingState::load_with_default_open(
                 ui.ctx(),
@@ -483,9 +490,53 @@ impl BuddyApp {
                     }
                 }
                 self.history_size(ui, &snapshot);
-                self.developer_settings(ui);
+                if !hosted {
+                    self.developer_settings(ui);
+                }
             });
+            if ui
+                .add_sized(
+                    [ui.available_width(), 27.],
+                    Button::new(l.text("Open overlay editor")),
+                )
+                .clicked()
+            {
+                editor = true;
+            }
         });
+        editor
+    }
+
+    /// The global Developer toggle may request destructive retention changes.
+    /// Keep the recorder's tokenized confirmation, and let the platform revert
+    /// its saved preference on cancellation.
+    pub fn hosted_dev_confirmation(&mut self, ui: &mut Ui) -> Option<bool> {
+        let snapshot = self.snapshot.clone()?;
+        let (token, count) = snapshot.history_confirmation.as_ref()?;
+        let l = lang(ui);
+        let busy = self.settings_ui.pending_dev_mode.is_some();
+        let mut outcome = None;
+        ui.separator();
+        ui.strong(l.text("Return to 1 GB?"));
+        ui.label(l.format("Oldest matches to delete: {0}", &[count.to_string()]));
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!busy, Button::new(l.text("Cancel")))
+                .clicked()
+            {
+                self.send(ClientCommand::CancelDevExit);
+                outcome = Some(false);
+            }
+            if ui
+                .add_enabled(!busy, Button::new(l.text("Turn off")))
+                .clicked()
+            {
+                self.settings_ui.pending_dev_mode = Some(false);
+                self.send(ClientCommand::ConfirmDevExit(token.clone()));
+                outcome = Some(true);
+            }
+        });
+        outcome
     }
     fn history_size(&mut self, ui: &mut Ui, snapshot: &crate::model::UiSnapshot) {
         let l = lang(ui);

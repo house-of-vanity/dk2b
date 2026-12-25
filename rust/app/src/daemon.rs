@@ -761,10 +761,9 @@ async fn socket_commands(
                     ClientCommand::SetReportEndpoint(value)=>{
                         let dir = state.dir.clone();
                         state.blocking(move|s| {
-                            anyhow::ensure!(s.config.dev_mode,"Enable developer mode first");
                             let mut next=s.config.clone();
                             next.report_endpoint=if value.trim().is_empty() {String::new()}
-                                else {crate::party_transport::canonical_id(&value)?};
+                                else {dk2b_report_wire::ReportTarget::parse(&value)?.id()};
                             config::save(&dir,&next)?;
                             s.config=next;
                             Ok(())

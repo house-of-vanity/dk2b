@@ -151,7 +151,78 @@ pub mod plugin {
     pub use crate::vulkan_overlay::{Bridge, Mode, register_raven};
     /// Shared AI provider, callable by any game plugin using General preferences.
     pub use dk2b_ai_provider as ai;
+    pub use dk2b_report_wire as reports;
     use eframe::egui;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum InviteAction {
+        None,
+        Generate,
+        Copied,
+    }
+
+    /// Shared selectable read-only invite field with separate explicit actions.
+    /// No invitation is published until the caller handles Generate.
+    pub fn invite_code_field(ui: &mut egui::Ui, code: Option<&str>, pending: bool) -> InviteAction {
+        let l = i18n::lang(ui);
+        let mut read_only = code.unwrap_or("");
+        ui.add_sized(
+            [100., 22.],
+            egui::TextEdit::singleline(&mut read_only)
+                .id_salt("readonly-invite-code")
+                .font(egui::TextStyle::Monospace)
+                .hint_text(if pending {
+                    l.text("Please wait")
+                } else {
+                    "—"
+                }),
+        )
+        .on_hover_text(l.text("Invite code is valid for 5 minutes"));
+        let copied = ui
+            .add_enabled(
+                code.is_some(),
+                egui::Button::new(glyph("copy")).min_size(egui::vec2(24., 22.)),
+            )
+            .on_hover_text(l.text("Copy my ID"));
+        if copied.clicked()
+            && let Some(code) = code
+        {
+            ui.ctx().copy_text(code.to_owned());
+            return InviteAction::Copied;
+        }
+        InviteAction::None
+    }
+
+    pub fn invite_code_control(
+        ui: &mut egui::Ui,
+        code: Option<&str>,
+        pending: bool,
+        endpoint: &str,
+    ) -> InviteAction {
+        let l = i18n::lang(ui);
+        let label = if code.is_some() {
+            glyph("arrow-clockwise")
+        } else {
+            l.text("Generate code")
+        };
+        let generate = ui
+            .add_enabled(!endpoint.is_empty() && !pending, egui::Button::new(label))
+            .on_hover_text(l.text("Invite code is valid for 5 minutes"));
+        if !endpoint.is_empty() {
+            generate.context_menu(|ui| {
+                if ui.button(l.text("Copy full ID")).clicked() {
+                    ui.ctx().copy_text(endpoint.to_owned());
+                    ui.close();
+                }
+            });
+        }
+        let action = invite_code_field(ui, code, pending);
+        if generate.clicked() {
+            InviteAction::Generate
+        } else {
+            action
+        }
+    }
 
     pub fn wake() {
         #[cfg(windows)]
