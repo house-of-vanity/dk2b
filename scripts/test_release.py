@@ -19,16 +19,25 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 release.version(tag)
 
-    def test_tag_version_updates_only_application(self):
+    def test_tag_version_updates_only_release_packages(self):
         root = Path(__file__).resolve().parents[1]
         for tag in ("v2.3.4", "v2.3.4-rc2"):
             with self.subTest(tag=tag), tempfile.TemporaryDirectory() as directory:
                 destination = Path(directory)
-                (destination / "rust/app").mkdir(parents=True)
-                (destination / "buddy").mkdir()
-                for name in ("Cargo.lock", "rust/app/Cargo.toml",
-                             "buddy/Cargo.toml", "buddy/Cargo.lock"):
-                    (destination / name).write_bytes((root / name).read_bytes())
+                manifests = {
+                    "rust/app/Cargo.toml": "dk2b",
+                    "buddy/Cargo.toml": "buddy",
+                    "rust/reports-server/Cargo.toml": "dk2b-reports",
+                    "rust/reports-web/Cargo.toml": "dk2b-reports-web",
+                }
+                for name in ("Cargo.lock", "buddy/Cargo.lock", *manifests):
+                    target = destination / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes((root / name).read_bytes())
+                before_manifests = {
+                    name: tomllib.loads((destination / name).read_text(encoding="utf-8"))
+                    for name in manifests
+                }
                 before = tomllib.loads((destination / "Cargo.lock").read_text())
                 before_buddy = tomllib.loads((destination / "buddy/Cargo.lock").read_text())
                 previous = Path.cwd()
@@ -40,15 +49,18 @@ class ReleaseTests(unittest.TestCase):
                     os.chdir(previous)
                 after = tomllib.loads((destination / "Cargo.lock").read_text())
                 for package in before["package"]:
-                    if package["name"] == "dk2b":
+                    if package["name"] in ("dk2b", "dk2b-reports", "dk2b-reports-web"):
                         package["version"] = tag[1:]
                 self.assertEqual(before, after)
                 for package in before_buddy["package"]:
                     if package["name"] in ("dk2b", "buddy"):
                         package["version"] = tag[1:]
                 self.assertEqual(before_buddy, tomllib.loads((destination / "buddy/Cargo.lock").read_text()))
-                for manifest in ("rust/app/Cargo.toml", "buddy/Cargo.toml"):
-                    self.assertEqual(tomllib.loads((destination / manifest).read_text())["package"]["version"], tag[1:])
+                for manifest, package in manifests.items():
+                    after_manifest = tomllib.loads((destination / manifest).read_text(encoding="utf-8"))
+                    self.assertEqual(after_manifest["package"]["name"], package)
+                    before_manifests[manifest]["package"]["version"] = tag[1:]
+                    self.assertEqual(before_manifests[manifest], after_manifest)
 
 
 if __name__ == "__main__":
