@@ -10,6 +10,8 @@ catalog signing key, or long-running Arch Repo wait job is needed for either.
 
 1. Push `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-rcN` to the GitHub mirror
    `house-of-vanity/dk2b`. Its commit must belong to the default branch.
+   When pushing through the Gitea origin, publish the branch first and wait
+   until the GitHub mirror contains the commit before publishing the tag.
 2. The release workflow builds Windows x64, Arch x86_64 and macOS arm64 with the
    version from the tag, including RC suffixes. No version commit is required.
 3. All three builds must pass before the draft GitHub Release receives all
@@ -20,12 +22,13 @@ catalog signing key, or long-running Arch Repo wait job is needed for either.
    all three packages. A raw registry authentication failure cannot block
    the GitHub release or the other direct publication.
 5. The Windows installer remains available as a GitHub Release asset.
-   WinGet catalogue publication is separate: the historical shared publisher
-   `house-of-vanity/arch_repo` currently expects the old single `dk2b` Arch
-   asset before updating its signed catalogue. New split releases require
-   a separate compatible catalogue migration; this release workflow neither
-   triggers nor waits on that shared producer. Existing WinGet versions are
-   not modified.
+   WinGet catalogue publication is separate. The updated
+   `house-of-vanity/arch_repo` publisher registers dk2b as WinGet-only and
+   discovers the released Windows installer independently of the three Arch
+   packages. Publish the compatible publisher branch to its default branch
+   before the dk2b tag. This release workflow does not trigger or wait for
+   that publisher; verify the exact version in the signed WinGet source or
+   its release receipt before announcing WinGet availability.
 
 ## One-time setup
 
@@ -70,9 +73,10 @@ build and the macOS `.app` bundle without `plugins.txt` load both.
 The macOS DMG contains `Buddy.app` and an `Applications` symlink for drag-and-drop
 installation, and is also uploaded directly to the OpenArtifact `binaries` raw
 repository (`dk2b/TAG/macos-arm64/`).
-CI checks out `house-of-vanity/mod-ravenswatch-buddy` at the pinned integration
-commit `136af38221612f5f37ba8d23e21915edeb3818c5` (upstream Ravenswatch v0.4.1)
-next to this repository.
+CI checks out `house-of-vanity/mod-ravenswatch-buddy` at the integration
+commit recorded in [buddy/ravenswatch-revision.txt](../buddy/ravenswatch-revision.txt)
+(upstream Ravenswatch v0.4.1) next to this repository. Push that exact commit
+to the integration fork before publishing the Buddy tag.
 The ZIP, DMG and installer include README and all embedded fonts' license notices.
 There is no root application license yet; WinGet says `License not specified`.
 
@@ -126,10 +130,17 @@ sudo pacman -S dk2b-dota2
 sudo pacman -S dk2b-ravenswatch
 ```
 
-For Windows, download the installer from the tagged GitHub Release. Existing
-versions indexed by the [Hexor WinGet source](https://github.com/house-of-vanity/arch_repo#windows-setup-with-winget)
-remain available; the signed catalogue's split release migration is separate
-from direct Arch and macOS publication.
+For Windows, download the installer from the tagged GitHub Release or use the
+[Hexor WinGet source](https://github.com/house-of-vanity/arch_repo#windows-setup-with-winget)
+after the independent signed catalogue publisher has completed. For RC5,
+verify availability explicitly:
+
+```powershell
+winget source update --name hexor
+winget show --source hexor --id Hexor.Dk2b --exact --version 0.1.1-rc5
+```
+
+A successful GitHub Release alone does not establish WinGet availability.
 
 The application data directory is outside the installation directory and is not
 deleted by the new uninstaller.
