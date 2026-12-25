@@ -11,10 +11,10 @@ fn signed_segment(p: &egui::Painter, a: egui::Pos2, av: f64, b: egui::Pos2, bv: 
     let draw = |a: egui::Pos2, b: egui::Pos2, color: Color32| {
         p.add(egui::Shape::convex_polygon(
             vec![pos2(a.x, zero), a, b, pos2(b.x, zero)],
-            color.gamma_multiply(0.35),
+            color.gamma_multiply(0.46),
             Stroke::NONE,
         ));
-        p.line_segment([a, b], Stroke::new(1.5_f32, color));
+        p.line_segment([a, b], Stroke::new(2.0_f32, color));
     };
     if (av < 0. && bv > 0.) || (av > 0. && bv < 0.) {
         let t = (av.abs() / (av.abs() + bv.abs())) as f32;
@@ -25,6 +25,50 @@ fn signed_segment(p: &egui::Painter, a: egui::Pos2, av: f64, b: egui::Pos2, bv: 
         draw(a, b, lead_color(if av == 0. { bv } else { av }));
     }
 }
+/// A linear, zero-inclusive domain based on both observed extremes, not
+/// the larger absolute extreme mirrored into an unused half of the plot.
+fn lead_domain(min: f64, max: f64) -> (f64, f64) {
+    let lo = min.min(0.);
+    let hi = max.max(0.);
+    let span = hi - lo;
+    if span == 0. {
+        return (-1., 1.);
+    }
+    let padding = (span * 0.045).max(0.5);
+    (
+        if lo < 0. { lo - padding } else { 0. },
+        if hi > 0. { hi + padding } else { 0. },
+    )
+}
+
+/// Whole-number 1/2/5 grid increments, with no dense or fractional kill ticks.
+fn lead_tick_step(span: f64, height: f32) -> f64 {
+    let target = (height / 12.).floor().clamp(2., 5.) as f64;
+    let wanted = (span / target * 0.75).max(1.);
+    let magnitude = 10_f64.powf(wanted.log10().floor());
+    [1., 2., 5., 10.]
+        .into_iter()
+        .map(|n| n * magnitude)
+        .find(|n| *n >= wanted)
+        .unwrap_or(10. * magnitude)
+}
+
+fn lead_tick_label(value: f64) -> String {
+    if value == 0. {
+        return "0".into();
+    }
+    if value.abs() >= 1000. {
+        let v = value / 1000.;
+        if v.fract() == 0. {
+            format!("{v:+.0}k")
+        } else {
+            format!("{v:+.1}k")
+        }
+    } else {
+        format!("{value:+.0}")
+    }
+}
+
 fn chart(
     ui: &mut Ui,
     points: &[GraphSample],
@@ -41,6 +85,7 @@ fn chart(
     let (min, max) = points
         .iter()
         .filter_map(get)
+        .filter(|v| v.is_finite())
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
             (a.min(v), b.max(v))
         });
@@ -52,9 +97,7 @@ fn chart(
             egui::Sense::hover()
         },
     );
-    #[cfg(test)]
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(egui::Id::new("graph-test-rect"), r));
+
     let p = ui.painter_at(r);
     p.rect_filled(r, 3., Color32::from_rgb(33, 28, 28));
     let selected = if let Some(t) = cursor {
@@ -90,17 +133,44 @@ fn chart(
             color
         },
     );
-    let plot = egui::Rect::from_min_max(r.min + vec2(6., 24.), r.max - vec2(6., 15.));
+    // Keep titles and the time ruler compact so the data gets most of the height.
+    let inset = if teams.is_some() { 36. } else { 6. };
+    let plot = egui::Rect::from_min_max(r.min + vec2(inset, 20.), r.max - vec2(6., 13.));
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new("graph-test-rect"), plot));
     if min.is_finite() {
-        let extent = min.abs().max(max.abs()).max(1.);
         let (lo, hi) = if teams.is_some() {
-            (-extent, extent)
+            lead_domain(min, max)
         } else {
             (min.min(0.), max.max(min.min(0.) + 1.).max(0.))
         };
         let x = |t: f64| plot.left() + ((t - first) / (last - first).max(1.)) as f32 * plot.width();
         let y = |v: f64| plot.bottom() - ((v - lo) / (hi - lo)) as f32 * plot.height();
-        if teams.is_some() || (lo < 0. && hi > 0.) {
+        if teams.is_some() {
+            let zero = y(0.);
+            let step = lead_tick_step(hi - lo, plot.height());
+            let mut tick = (lo / step).ceil() * step;
+            while tick <= hi {
+                // Leave room around the zero label and title; the grid follows
+                // the same linear projection as the data and hover marker.
+                if tick != 0. && (y(tick) - zero).abs() >= 10. {
+                    p.hline(
+                        plot.x_range(),
+                        y(tick),
+                        Stroke::new(0.7_f32, Color32::from_gray(60)),
+                    );
+                    p.text(
+                        pos2(plot.left() - 4., y(tick)),
+                        egui::Align2::RIGHT_CENTER,
+                        lead_tick_label(tick),
+                        egui::FontId::monospace(9.),
+                        Color32::from_gray(166),
+                    );
+                }
+                tick += step;
+            }
+        } else if lo < 0. && hi > 0. {
             p.hline(
                 plot.x_range(),
                 y(0.),
@@ -109,7 +179,7 @@ fn chart(
         }
         let mut previous = None;
         for sample in points {
-            if let Some(value) = get(sample) {
+            if let Some(value) = get(sample).filter(|v| v.is_finite()) {
                 let pos = pos2(x(sample.clock), y(value));
                 if let Some((prev, old)) = previous {
                     if teams.is_some() {
@@ -132,6 +202,22 @@ fn chart(
             } else {
                 previous = None;
             }
+        }
+        if teams.is_some() {
+            // Paint the baseline after the translucent area so it remains
+            // visible even when the advantage stays on one side all match.
+            p.hline(
+                plot.x_range(),
+                y(0.),
+                Stroke::new(1.1_f32, Color32::from_gray(148)),
+            );
+            p.text(
+                pos2(plot.left() - 4., y(0.)),
+                egui::Align2::RIGHT_CENTER,
+                "0",
+                egui::FontId::monospace(9.),
+                Color32::from_gray(192),
+            );
         }
         if let Some(clock) = cursor {
             p.vline(
@@ -166,7 +252,7 @@ fn chart(
                 .iter()
                 .min_by(|a, b| (a.clock - time).abs().total_cmp(&(b.clock - time).abs()))
                 .unwrap();
-            if let Some(v) = get(nearest) {
+            if let Some(v) = get(nearest).filter(|v| v.is_finite()) {
                 p.circle_filled(pos2(x(nearest.clock), y(v)), 3., Color32::WHITE);
                 let tooltip = if let Some(teams) = teams {
                     let (radiant, dire) = teams(nearest);
@@ -270,9 +356,8 @@ pub(super) fn show(
     ];
     let cols = if ui.available_width() >= 350. { 2 } else { 1 };
     let rows = specs.len().div_ceil(cols);
-    let height = (((ui.available_height() - ui.spacing().item_spacing.y * rows as f32 - 3.)
+    let height = ((ui.available_height() - ui.spacing().item_spacing.y * rows as f32 - 3.)
         / rows as f32)
-        * 0.66)
         .clamp(64., 110.);
     let mut target = None;
     for group in specs.chunks(cols) {
@@ -295,6 +380,89 @@ pub(super) fn show(
 mod tests {
     use super::*;
     #[test]
+    fn signed_lead_domain_uses_actual_extremes_without_mirroring() {
+        for (min, max) in [(0., 32.), (-2., 32.), (-32., 0.), (-32., 2.)] {
+            let (lo, hi) = lead_domain(min, max);
+            assert!(lo <= min.min(0.) && hi >= max.max(0.));
+            // An advantage of 32 uses nearly all the plot, not half.
+            assert!(32. / (hi - lo) >= 0.8);
+            assert!(5. / (hi - lo) > 0.12);
+        }
+        assert_eq!(lead_domain(0., 0.), (-1., 1.));
+        let (lo, hi) = lead_domain(-12., 12.);
+        assert_eq!(lo, -hi);
+        assert_eq!(lead_tick_step(34., 48.), 10.);
+    }
+
+    #[test]
+    fn signed_lead_chart_has_readable_ticks_and_real_vertical_separation() {
+        let ctx = egui::Context::default();
+        let points: Vec<_> = [0., -2., 10., 15., 32.]
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| GraphSample {
+                clock: i as f64 * 60.,
+                kill_lead: Some(v),
+                ..Default::default()
+            })
+            .collect();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(300., 200.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = chart(
+                        ui,
+                        &points,
+                        None,
+                        true,
+                        "Team kill lead",
+                        RADIANT,
+                        |p| p.kill_lead,
+                        Some(|p| (p.radiant_kills, p.dire_kills)),
+                        100.,
+                    );
+                });
+            },
+        );
+        for label in ["0", "+10", "+20", "+30", "+32"] {
+            assert!(
+                output.shapes.iter().any(|s| {
+                    matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == label)
+                }),
+                "missing tick/header {label}"
+            );
+        }
+        let segments: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == RADIANT => {
+                    Some(*points)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(segments.iter().any(|p| (p[0].y - p[1].y).abs() >= 8.));
+        let min_y = segments
+            .iter()
+            .flatten()
+            .map(|p| p.y)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = segments
+            .iter()
+            .flatten()
+            .map(|p| p.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(max_y - min_y > 54., "{min_y}..{max_y}");
+    }
+
+    #[test]
     fn signed_lead_crossing_draws_both_teams_without_a_false_bridge() {
         let ctx = egui::Context::default();
         let out = ctx.run(Default::default(), |ctx| {
@@ -309,8 +477,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(fills.contains(&RADIANT.gamma_multiply(0.35)));
-        assert!(fills.contains(&DIRE.gamma_multiply(0.35)));
+        assert!(fills.contains(&RADIANT.gamma_multiply(0.46)));
+        assert!(fills.contains(&DIRE.gamma_multiply(0.46)));
     }
     #[test]
     fn archive_graph_click_seeks_and_live_hover_does_not() {
