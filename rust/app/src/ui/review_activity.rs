@@ -25,7 +25,7 @@ pub(super) fn show(
     // The map owns the complete right-hand dashboard column. Keep the
     // terrain square and place its compact legend and item timings below it.
     let seek_to = map(ui, data, cursor, seek, background);
-    summaries(ui, data, seek, icons, catalog).or(seek_to)
+    summaries(ui, data, cursor, seek, icons, catalog).or(seek_to)
 }
 
 fn map(
@@ -59,7 +59,7 @@ fn map(
             });
         let uv = egui::Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
         if let Some(bg) = background {
-            painter.image(bg.texture, plot, uv, Color32::WHITE);
+            painter.image(bg.texture, plot, uv, Color32::from_gray(218));
         } else {
             for i in 1..4 {
                 let f = i as f32 / 4.;
@@ -87,10 +87,11 @@ fn map(
         );
         let painter = painter.with_clip_rect(plot);
         let active = |clock: f64| cursor.is_none_or(|t| clock <= t);
+        // Shade the terrain first, not the heat; edge lanes should stay visible.
+        vignette(&painter, plot);
         if let Some(texture) = heat_texture(ui, data, cursor, bounds) {
             painter.image(texture.id(), plot, uv, Color32::WHITE);
         }
-        vignette(&painter, plot);
         // Skull pins stay above the heat and use the same compact circular
         // silhouette as the current-position marker. A nearby death wins
         // the hit test even when many ordinary route samples overlap it.
@@ -118,9 +119,9 @@ fn map(
             painter.circle_stroke(
                 at,
                 4.2,
-                Stroke::new(1.3_f32, Color32::from_rgb(173, 255, 215)),
+                Stroke::new(1.3_f32, Color32::from_rgb(152, 238, 255)),
             );
-            painter.circle_filled(at, 1.8, Color32::from_rgb(173, 255, 215));
+            painter.circle_filled(at, 1.8, Color32::from_rgb(152, 238, 255));
         }
         for point in data.route.iter().filter(|p| p.death && active(p.clock)) {
             let at = project(point.x, point.y);
@@ -165,13 +166,20 @@ fn map(
             if seek && response.clicked() {
                 requested = Some(point.clock);
             }
-            response.clone().on_hover_text(format!(
+            let mut hint = format!(
                 "{} · {}\n({:.0}, {:.0})",
                 clock_label(point.clock),
                 death,
                 point.x,
                 point.y
-            ));
+            );
+            if background.is_some() {
+                let lane = crate::overlay_metrics::calibrated_lane((point.x, point.y))
+                    .unwrap_or("unclassified");
+                hint.push_str("\n");
+                hint.push_str(tr(ui, zone_label(lane)));
+            }
+            response.clone().on_hover_text(hint);
         } else if let Some(bg) = background {
             response.on_hover_text(&bg.label);
         } else {
@@ -184,8 +192,13 @@ fn map(
 
     if !data.presence.is_empty() {
         ui.horizontal(|ui| {
-            for color in [heat_color(0.3), heat_color(0.65), heat_color(1.)] {
-                let (r, _) = ui.allocate_exact_size(vec2(12., 7.), Sense::hover());
+            for color in [
+                heat_color(0.04),
+                heat_color(0.18),
+                heat_color(0.45),
+                heat_color(1.),
+            ] {
+                let (r, _) = ui.allocate_exact_size(vec2(11., 8.), Sense::hover());
                 ui.painter().rect_filled(r, 2., color);
             }
             ui.small(tr(ui, "Heat intensity (relative dwell)"))
@@ -225,7 +238,7 @@ fn vignette(painter: &egui::Painter, rect: egui::Rect) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn known_zones(data: &ActivityAnalytics) -> Vec<(&'static str, Color32, f64)> {
+fn known_zones(data: &ActivityAnalytics, cursor: Option<f64>) -> Vec<(&'static str, Color32, f64)> {
     let palette = [
         ("top", Color32::from_rgb(112, 196, 252)),
         ("mid", Color32::from_rgb(188, 153, 255)),
@@ -235,12 +248,23 @@ fn known_zones(data: &ActivityAnalytics) -> Vec<(&'static str, Color32, f64)> {
     let mut ranked = palette
         .into_iter()
         .filter_map(|(key, color)| {
-            let seconds = data
-                .zones
-                .iter()
-                .filter(|z| z.zone == key && z.seconds.is_finite() && z.seconds > 0.)
-                .map(|z| z.seconds)
-                .sum::<f64>();
+            let seconds = if let Some(at) = cursor.filter(|_| !data.zone_history.is_empty())
+                && data.zone_history.iter().any(|slice| slice.until > at)
+            {
+                data.zone_history
+                    .iter()
+                    .filter(|z| {
+                        z.zone == key && z.until <= at && z.seconds.is_finite() && z.seconds > 0.
+                    })
+                    .map(|z| z.seconds)
+                    .sum::<f64>()
+            } else {
+                data.zones
+                    .iter()
+                    .filter(|z| z.zone == key && z.seconds.is_finite() && z.seconds > 0.)
+                    .map(|z| z.seconds)
+                    .sum::<f64>()
+            };
             (seconds > 0.).then_some((key, color, seconds))
         })
         .collect::<Vec<_>>();
@@ -277,14 +301,22 @@ fn lane_icon(p: &egui::Painter, r: egui::Rect, key: &str, color: Color32) {
 fn summaries(
     ui: &mut Ui,
     data: &ActivityAnalytics,
+    cursor: Option<f64>,
     seek: bool,
     icons: &mut crate::icons::Icons,
     catalog: &crate::chat_text::ChatText,
 ) -> Option<f64> {
     let mut requested = None;
     ui.label(egui::RichText::new(tr(ui, "Observed alive time by location")).strong())
-        .on_hover_text(tr(ui, "Totals across recorded match"));
-    let zones = known_zones(data);
+        .on_hover_text(tr(
+            ui,
+            if cursor.is_some() && !data.zone_history.is_empty() {
+                "Location time through selected snapshot (15 s buckets)"
+            } else {
+                "Totals across recorded match"
+            },
+        ));
+    let zones = known_zones(data, cursor);
     let total: f64 = zones.iter().map(|(_, _, seconds)| seconds).sum();
     if total <= 0. {
         ui.weak(tr(ui, "Insufficient continuous observations"));
@@ -584,16 +616,23 @@ fn heat_color(t: f32) -> Color32 {
         return Color32::TRANSPARENT;
     }
     let t = t.clamp(0., 1.);
-    let (a, b, f) = if t < 0.55 {
-        ([55., 224., 100.], [255., 227., 54.], t / 0.55)
+    // The terrain is mostly green, muted tan and charcoal. Use a distinct
+    // electric blue/violet -> magenta -> luminous cream ramp. Gamma-expand
+    // the lower densities so short lane visits do not vanish under a hotspot.
+    let strength = t.powf(0.42);
+    let (a, b, f) = if strength < 0.56 {
+        ([79., 139., 255.], [221., 64., 252.], strength / 0.56)
     } else {
-        ([255., 227., 54.], [255., 49., 30.], (t - 0.55) / 0.45)
+        (
+            [221., 64., 252.],
+            [255., 240., 184.],
+            (strength - 0.56) / 0.44,
+        )
     };
     let rgb = std::array::from_fn::<_, 3, _>(|i| (a[i] + (b[i] - a[i]) * f) as u8);
-    let opacity = (t.sqrt() * 190.) as u8;
+    let opacity = (t.powf(0.30) * 230.) as u8;
     Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], opacity)
 }
-
 fn raster(data: &ActivityAnalytics, cursor: Option<f64>, bounds: Bounds) -> egui::ColorImage {
     let mut seed = vec![0_f32; HEAT_SIZE * HEAT_SIZE];
     let step = crate::store::activity_analytics::CELL_SIZE;
@@ -683,6 +722,18 @@ mod tests {
         );
     }
     #[test]
+    fn heat_palette_is_distinct_from_green_terrain_even_at_low_density() {
+        let low = heat_color(0.1);
+        assert!(low.a() > 100);
+        assert!(low.b() > low.g());
+        let mid = heat_color(0.4);
+        assert!(mid.r() > mid.g() && mid.b() > mid.g());
+        let peak = heat_color(1.);
+        assert!(peak.a() > 220 && peak.r() > peak.b());
+        assert_eq!(heat_color(0.), Color32::TRANSPARENT);
+    }
+
+    #[test]
     fn gaussian_density_fades_and_respects_cursor_and_world_bounds() {
         let bounds = Bounds::new(-5000., 5000., -5000., 5000.).unwrap();
         let data = ActivityAnalytics {
@@ -728,13 +779,28 @@ mod tests {
 
 #[cfg(test)]
 #[test]
+fn zone_legend_matches_the_heat_cursor_without_future_samples() {
+    let data: ActivityAnalytics = serde_json::from_value(serde_json::json!({
+        "zones":[{"zone":"top","seconds":15.},{"zone":"bot","seconds":45.}],
+        "zone_history":[{"zone":"top","seconds":15.,"until":15.},
+                        {"zone":"bot","seconds":45.,"until":60.}]}))
+    .unwrap();
+    let now = known_zones(&data, Some(20.));
+    assert_eq!(now.iter().map(|z| z.0).collect::<Vec<_>>(), vec!["top"]);
+    assert_eq!(now[0].2, 15.);
+    assert_eq!(known_zones(&data, None)[0].0, "bot");
+    assert!(known_zones(&data, Some(1.)).is_empty());
+}
+
+#[cfg(test)]
+#[test]
 fn zone_legend_ignores_unknown_and_ranks_known_locations() {
     let data: ActivityAnalytics = serde_json::from_value(serde_json::json!({"zones":[
         {"zone":"top","seconds":15.},{"zone":"unknown","seconds":900.},
         {"zone":"mid","seconds":45.},{"zone":"unclassified","seconds":30.}
     ]}))
     .unwrap();
-    let zones = known_zones(&data);
+    let zones = known_zones(&data, None);
     assert_eq!(
         zones.iter().map(|z| z.0).collect::<Vec<_>>(),
         vec!["mid", "unclassified", "top"]

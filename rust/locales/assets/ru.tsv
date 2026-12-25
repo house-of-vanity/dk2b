@@ -4747,3 +4747,4 @@ Estimated from level and known bonuses; temporary effects or patch differences m
 Off cooldown	Без кулдауна
 Estimated from earlier cooldown	Расчёт по предыдущему наблюдению
 Item appearance	Появление предметов
+Location time through selected snapshot (15 s buckets)	Время до выбранного кадра (интервалы по 15 с)

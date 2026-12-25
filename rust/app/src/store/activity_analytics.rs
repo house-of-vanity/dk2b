@@ -16,6 +16,7 @@ const MAX_GAP: f64 = 10.0;
 pub struct ActivityAnalytics {
     pub route: Vec<RoutePoint>,
     pub zones: Vec<ZoneTime>,
+    pub zone_history: Vec<ZoneSlice>,
     pub items: Vec<ItemMoment>,
     pub presence: Vec<PresenceCell>,
     pub presence_truncated: bool,
@@ -34,6 +35,13 @@ pub struct RoutePoint {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ZoneTime {
     pub zone: String,
+    pub seconds: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ZoneSlice {
+    pub zone: String,
+    pub until: f64,
     pub seconds: f64,
 }
 
@@ -70,15 +78,9 @@ struct ActivityState {
     items_seen: HashSet<String>,
     inventory_started: bool,
     presence_index: HashMap<(i64, i32, i32), usize>,
+    zone_index: HashMap<(i64, &'static str), usize>,
+    geometry: crate::overlay_metrics::LaneGeometry,
     data: ActivityAnalytics,
-}
-
-fn zone(raw: &Value, position: Option<(f64, f64)>) -> &'static str {
-    crate::overlay_metrics::observed_lane(raw).unwrap_or(if position.is_some() {
-        "unclassified"
-    } else {
-        "unknown"
-    })
 }
 
 fn durable(id: &str) -> bool {
@@ -167,31 +169,28 @@ impl ActivityState {
             session,
             alive,
             position,
-            zone: zone(raw, position),
+            zone: self
+                .geometry
+                .activity_lane(raw, position)
+                .unwrap_or(if position.is_some() {
+                    "unclassified"
+                } else {
+                    "unknown"
+                }),
         };
         let previous = self.previous;
         let prev = previous.as_ref().filter(|p| continuous(p, &now));
-        // Attribute only intervals bracketed by positive alive observations.
-        // A lane transition is not attributable to either lane.
+        // Attribute intervals bracketed by positive alive observations to
+        // sampled endpoints, just like heat density. Unknown positions remain
+        // unknown rather than being credited to a lane.
         if let Some(p) = prev
             && p.alive == Some(true)
             && alive == Some(true)
             && clock > p.clock
         {
-            let label = if p.zone == now.zone {
-                now.zone
-            } else {
-                "unknown"
-            };
             let seconds = clock - p.clock;
-            if let Some(entry) = self.data.zones.iter_mut().find(|z| z.zone == label) {
-                entry.seconds += seconds;
-            } else {
-                self.data.zones.push(ZoneTime {
-                    zone: label.into(),
-                    seconds,
-                });
-            }
+            self.zone_time(p.zone, clock, seconds / 2.);
+            self.zone_time(now.zone, clock, seconds / 2.);
         }
         if let (Some((x, y)), Some(alive)) = (position, alive) {
             let death = !alive && prev.is_some_and(|p| p.alive == Some(true));
@@ -247,6 +246,46 @@ impl ActivityState {
                 }
             }
             self.inventory_started = true;
+        }
+    }
+
+    fn zone_time(&mut self, zone: &'static str, clock: f64, seconds: f64) {
+        if let Some(entry) = self.data.zones.iter_mut().find(|z| z.zone == zone) {
+            entry.seconds += seconds;
+        } else {
+            self.data.zones.push(ZoneTime {
+                zone: zone.into(),
+                seconds,
+            });
+        }
+        let bucket = (clock / 15.).floor() as i64;
+        if let Some(&i) = self.zone_index.get(&(bucket, zone)) {
+            let entry = &mut self.data.zone_history[i];
+            entry.seconds += seconds;
+            entry.until = entry.until.max(clock);
+        } else {
+            // Same bounded scale as the heat samples; long recordings still
+            // retain the full-match totals separately.
+            if self.data.zone_history.len() >= PRESENCE_LIMIT {
+                self.data.zone_history.drain(..PRESENCE_LIMIT / 4);
+                self.zone_index.clear();
+                for (i, slice) in self.data.zone_history.iter().enumerate() {
+                    if let Some(key) = ["top", "mid", "bot", "unclassified", "unknown"]
+                        .into_iter()
+                        .find(|s| *s == slice.zone)
+                    {
+                        self.zone_index
+                            .insert(((slice.until / 15.).floor() as i64, key), i);
+                    }
+                }
+            }
+            self.zone_index
+                .insert((bucket, zone), self.data.zone_history.len());
+            self.data.zone_history.push(ZoneSlice {
+                zone: zone.into(),
+                until: clock,
+                seconds,
+            });
         }
     }
 
@@ -345,6 +384,56 @@ mod tests {
         assert_eq!(cache.get(&db, 1)?.items.len(), 1);
         assert!(cache.get(&db, 2)?.route.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn lane_transitions_credit_the_observed_endpoints_and_keep_cursor_buckets() {
+        let mut state = ActivityState::default();
+        state.observe(
+            1,
+            10.,
+            &json!({"hero":{"alive":true,"xpos":0,"ypos":0},"lane":"mid"}),
+        );
+        state.observe(
+            1,
+            12.,
+            &json!({"hero":{"alive":true,"xpos":20,"ypos":20},"lane":"bot"}),
+        );
+        state.observe(
+            1,
+            16.,
+            &json!({"hero":{"alive":true,"xpos":30,"ypos":30},"lane":"bot"}),
+        );
+        assert_eq!(
+            state
+                .data
+                .zones
+                .iter()
+                .find(|z| z.zone == "mid")
+                .unwrap()
+                .seconds,
+            1.
+        );
+        assert_eq!(
+            state
+                .data
+                .zones
+                .iter()
+                .find(|z| z.zone == "bot")
+                .unwrap()
+                .seconds,
+            5.
+        );
+        assert_eq!(
+            state
+                .data
+                .zone_history
+                .iter()
+                .filter(|z| z.until <= 12.)
+                .map(|z| z.seconds)
+                .sum::<f64>(),
+            2.
+        );
     }
 
     #[test]

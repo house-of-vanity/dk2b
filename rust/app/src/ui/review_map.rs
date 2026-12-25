@@ -50,29 +50,8 @@ pub(super) struct MapBackground {
 }
 
 fn verified_build(raw: &Value) -> Option<&'static str> {
-    if raw["map"]["name"]
-        .as_str()
-        .is_some_and(|name| !matches!(name, "dota" | "dota_8" | "start"))
-        || raw["map"]["customgamename"]
-            .as_str()
-            .is_some_and(|name| !name.is_empty())
-    {
-        return None;
-    }
-    let v = &raw["dk2b_game_version"];
-    match (
-        v["client"].as_str()?,
-        v["server"].as_str()?,
-        v["revision"].as_str()?,
-    ) {
-        ("7047", "7047", "11363779") => Some("7047"),
-        ("7048", "7048", "11364761") => Some("7048"),
-        ("7049", "7049", "11364989") => Some("7049"),
-        ("7052", "7052", "11365878") => Some("7052"),
-        _ => None,
-    }
+    crate::overlay_metrics::verified_742a_build(raw)
 }
-
 pub(super) fn technical_label(raw: &Value) -> (String, String) {
     let build = raw["dk2b_game_version"]["client"]
         .as_str()

@@ -4747,3 +4747,4 @@ Estimated from level and known bonuses; temporary effects or patch differences m
 Off cooldown	クールダウン完了
 Estimated from earlier cooldown	以前のクールダウンから推定
 Item appearance	アイテム出現
+Location time through selected snapshot (15 s buckets)	選択した時点までの滞在時間（15秒単位）
