@@ -122,8 +122,9 @@ impl Host {
         let mut start = false;
         let tr = |en, rus| if ru { rus } else { en };
         let viewport = ctx.content_rect().size();
-        let width = (viewport.x - 42.).clamp(320., 1130.);
-        let height = (viewport.y - 100.).clamp(168., 680.);
+        let width = (viewport.x - 42.).clamp(320., 1050.);
+        let height =
+            (viewport.y - 100.).clamp(168., if page == Page::General { 475. } else { 540. });
         let response = Modal::new(Id::new("buddy-settings"))
             .frame(
                 Frame::popup(ctx.style().as_ref())
@@ -133,7 +134,7 @@ impl Host {
             )
             .show(ctx, |ui| {
                 ui.set_width(width);
-                ui.set_height(height + 63.);
+                ui.set_height(height + 46.);
                 ui.spacing_mut().item_spacing = vec2(6., 4.);
                 ui.spacing_mut().button_padding = vec2(6., 3.);
                 ui.spacing_mut().interact_size.y = 22.;
@@ -215,49 +216,62 @@ impl Host {
                 }
                 let mut paint = |ui: &mut Ui, column: usize| match (page, column) {
                     (Page::General, 0) => {
-                        self.keys.panel(ui, ru);
-                        ui.separator();
-                        self.overlay_settings(ui, ru);
+                        buddy_widgets::settings::card(ui, |ui| {
+                            buddy_widgets::settings::heading(
+                                ui,
+                                dk2b::plugin::glyph("eye"),
+                                tr("Overlay", "Оверлей"),
+                            );
+                            self.overlay_settings(ui, ru);
+                            ui.separator();
+                            self.keys.panel(ui, ru);
+                        });
                         self.general.language_ui(ui);
-                        self.general.developer_ui(ui);
-                        if let Some(index) = self.services
-                            && let State::Ready(game) = &mut self.entries[index].state
-                            && let Some(shared) = game.shared_ui()
-                            && shared.dev_confirmation(ui) == Some(false)
-                        {
-                            self.general.set_developer_mode(true);
-                        }
+                        buddy_widgets::settings::card(ui, |ui| {
+                            self.general.developer_ui(ui);
+                            if let Some(index) = self.services
+                                && let State::Ready(game) = &mut self.entries[index].state
+                                && let Some(shared) = game.shared_ui()
+                                && shared.dev_confirmation(ui) == Some(false)
+                            {
+                                self.general.set_developer_mode(true);
+                            }
+                        });
                     }
                     (Page::General, 1) => {
-                        ui.strong(tr("Connections", "Подключения"));
-                        if let Some(devices) = &mut self.devices {
-                            devices.open();
-                            if devices.panel(ui, ru) {
-                                self.open_library = true;
+                        buddy_widgets::settings::card(ui, |ui| {
+                            buddy_widgets::settings::heading(
+                                ui,
+                                dk2b::plugin::glyph("users"),
+                                tr("Network profile", "Сетевой профиль"),
+                            );
+                            if let Some(index) = self.services {
+                                if let State::Ready(game) = &mut self.entries[index].state
+                                    && let Some(shared) = game.shared_ui()
+                                {
+                                    shared.profile(ui);
+                                } else if matches!(
+                                    self.entries[index].state,
+                                    State::Idle | State::Failed(_)
+                                ) {
+                                    start |=
+                                        ui.button(tr("Open friends", "Открыть друзей")).clicked();
+                                } else {
+                                    ui.spinner();
+                                }
                             }
-                        }
-                        if let Some(index) = self.services {
-                            if let State::Ready(game) = &mut self.entries[index].state
-                                && let Some(shared) = game.shared_ui()
-                            {
-                                shared.profile(ui);
-                                ui.small(tr(
-                                    "Use this profile ID for friends.",
-                                    "ID профиля для добавления в друзья.",
-                                ));
-                            } else if matches!(
-                                self.entries[index].state,
-                                State::Idle | State::Failed(_)
-                            ) {
-                                start |= ui.button(tr("Open friends", "Открыть друзей")).clicked();
-                            } else {
-                                ui.spinner();
+                            if let Some(devices) = &mut self.devices {
+                                ui.separator();
+                                devices.open();
+                                if devices.panel(ui, ru) {
+                                    self.open_library = true;
+                                }
                             }
-                        }
+                        });
                     }
                     (Page::General, _) => {
-                        self.general.report_ui(ui);
                         self.general.assistant_ui(ui);
+                        self.general.report_ui(ui);
                     }
                     (Page::Game(index), 0) => match &mut self.entries[index].state {
                         State::Ready(game) => game.game_settings(ui),
@@ -297,13 +311,13 @@ impl Host {
                     // Three independent cards, fitted into one interaction-aware
                     // scene. No outer or per-column scrolling on General.
                     let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-                    let logical_width = width.max(1050.);
+                    let logical_width = width.max(1030.);
                     let key = ui.id().with("general-fixed-fit");
                     let previous = ui
                         .data(|d| d.get_temp::<(f32, Vec2)>(key))
                         .filter(|(w, _)| (*w - logical_width).abs() < 0.5)
                         .map(|(_, size)| size)
-                        .unwrap_or(vec2(logical_width, 550.));
+                        .unwrap_or(vec2(logical_width, 440.));
                     let fit = |size: Vec2| {
                         (area.width() / size.x.max(logical_width))
                             .min(area.height() / size.y.max(1.))
@@ -326,7 +340,7 @@ impl Host {
                     content.spacing_mut().item_spacing = vec2(5., 4.);
                     content.columns(3, |columns| {
                         for (index, column) in columns.iter_mut().enumerate() {
-                            let panel = panel_frame().show(column, |ui| {
+                            let panel = column.scope(|ui| {
                                 ui.set_width(ui.available_width());
                                 ui.spacing_mut().item_spacing = vec2(5., 4.);
                                 ui.style_mut().visuals.override_text_color = None;

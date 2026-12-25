@@ -478,7 +478,6 @@ impl Host {
 
     fn overlay_settings(&mut self, ui: &mut Ui, ru: bool) {
         let tr = |en, rus| if ru { rus } else { en };
-        ui.strong(tr("Overlay", "Оверлей"));
         let caps = self
             .entries
             .iter()

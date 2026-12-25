@@ -13,6 +13,7 @@ pub fn install(fonts: &mut egui::FontDefinitions) {
 }
 pub fn glyph(name: &str) -> &'static str {
     match name {
+        "desktop" => "\u{e560}",
         "coins" => "\u{e78e}",
         "drop" => "\u{e210}",
         "timer" => "\u{e492}",

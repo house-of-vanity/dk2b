@@ -530,7 +530,12 @@ impl GeneralSettings {
                 Notice::Warning(message) => (Color32::YELLOW, message.as_str()),
                 Notice::Success(label) => (Color32::LIGHT_GREEN, lang(ui).text(*label)),
             };
-            ui.colored_label(colour, message);
+            buddy_widgets::settings::notice(
+                ui,
+                crate::phosphor::glyph("warning-circle"),
+                message,
+                colour,
+            );
         }
     }
 
@@ -543,7 +548,15 @@ impl GeneralSettings {
         let mut draft = self.report_draft.clone().unwrap_or_else(|| saved.clone());
         let mut commit = false;
         card(ui, |ui| {
-            heading(ui, "database", l.text("Report server"), None);
+            ui.horizontal(|ui| {
+                buddy_widgets::settings::title(
+                    ui,
+                    crate::phosphor::glyph("database"),
+                    l.text("Report server"),
+                )
+                .on_hover_text(l.text("Report uploads require plugin support."));
+            });
+            ui.separator();
             property(ui, "ID", |ui| {
                 let field = edit(
                     ui,
@@ -560,7 +573,6 @@ impl GeneralSettings {
                         && field.lost_focus()
                         && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             });
-            ui.weak(l.text("Report uploads require plugin support."));
         });
         if commit {
             let value = if draft.trim().is_empty() {

@@ -224,6 +224,58 @@ pub mod plugin {
         }
     }
 
+    /// Fixed-size actions and an expanding selectable invite field; the row
+    /// is identical before generation, while pending and after expiry.
+    pub fn compact_invite_code(
+        ui: &mut egui::Ui,
+        code: Option<&str>,
+        pending: bool,
+        endpoint: &str,
+    ) -> InviteAction {
+        use buddy_widgets::settings::{ACTION, ROW, icon_action};
+        let l = i18n::lang(ui);
+        let gap = ui.spacing().item_spacing.x;
+        let mut read_only = code.unwrap_or("");
+        ui.add_sized(
+            [(ui.available_width() - 2. * (ACTION + gap)).max(24.), ROW],
+            egui::TextEdit::singleline(&mut read_only)
+                .id_salt("compact-invite-code")
+                .desired_width(f32::INFINITY)
+                .font(egui::TextStyle::Monospace)
+                .hint_text(if pending {
+                    l.text("Please wait")
+                } else {
+                    "ABCD-EFGH"
+                }),
+        )
+        .on_hover_text(l.text("Invite code is valid for 5 minutes"));
+        let generate = icon_action(
+            ui,
+            glyph("arrow-clockwise"),
+            l.text("Generate code"),
+            !endpoint.is_empty() && !pending,
+        );
+        if !endpoint.is_empty() {
+            generate.context_menu(|ui| {
+                if ui.button(l.text("Copy full ID")).clicked() {
+                    ui.ctx().copy_text(endpoint.to_owned());
+                    ui.close();
+                }
+            });
+        }
+        let copy = icon_action(ui, glyph("copy"), l.text("Copy my ID"), code.is_some());
+        if generate.clicked() {
+            InviteAction::Generate
+        } else if copy.clicked()
+            && let Some(code) = code
+        {
+            ui.ctx().copy_text(code.to_owned());
+            InviteAction::Copied
+        } else {
+            InviteAction::None
+        }
+    }
+
     pub fn wake() {
         #[cfg(windows)]
         crate::native_overlay::root_wake::wake();

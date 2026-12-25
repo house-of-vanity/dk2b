@@ -61,16 +61,11 @@ impl State {
 }
 
 fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
-    desktop::surface().inner_margin(7).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        body(ui);
-    });
+    buddy_widgets::settings::card(ui, body);
 }
-
 fn heading(ui: &mut Ui, icon: &str, title: &str, toggle: Option<(&mut bool, &str)>) {
     ui.horizontal(|ui| {
-        ui.colored_label(GREEN, glyph(icon));
-        let heading = ui.label(RichText::new(title).strong().size(15.));
+        let heading = buddy_widgets::settings::title(ui, glyph(icon), title);
         if let Some((enabled, hint)) = toggle {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 desktop::switch(ui, enabled, "")
@@ -81,20 +76,8 @@ fn heading(ui: &mut Ui, icon: &str, title: &str, toggle: Option<(&mut bool, &str
     });
     ui.separator();
 }
-
 fn property(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        let width = (ui.available_width() * 0.31).clamp(78., 122.);
-        ui.allocate_ui_with_layout(
-            vec2(width, 22.),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.set_min_width(width);
-                ui.add(egui::Label::new(RichText::new(name).size(12.).color(MUTED)).truncate());
-            },
-        );
-        content(ui);
-    });
+    buddy_widgets::settings::property(ui, name, content);
 }
 
 fn edit(
@@ -117,7 +100,7 @@ fn edit(
 }
 
 pub(super) fn action(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
-    desktop::icon_action(ui, icon, label, enabled)
+    buddy_widgets::settings::icon_action(ui, glyph(icon), label, enabled)
 }
 
 impl BuddyApp {
@@ -156,27 +139,32 @@ impl BuddyApp {
         let l = lang(ui);
         card(ui, |ui| {
             heading(ui, "users", l.text("Network profile"), None);
-            if let Some(snapshot) = &self.snapshot {
-                if let Some(command) = self.party_ui.settings(
-                    ui,
-                    &snapshot.party,
-                    &mut self.icons,
-                    self.settings_ui.pending_name.is_some(),
-                    &mut self.toasts,
-                ) {
-                    match self.tx.send(ClientCommand::Party(command.clone())) {
-                        Ok(()) => {
-                            if let PartyCommand::SetNickname(name) = command {
-                                self.settings_ui.pending_name = Some(name);
-                            }
-                        }
-                        Err(_) => self.toasts.error("Daemon connection worker stopped".into()),
-                    }
-                }
-            } else {
-                ui.weak(l.text("Connecting…"));
-            }
+            self.party_settings_body(ui);
         });
+    }
+
+    pub fn party_settings_body(&mut self, ui: &mut Ui) {
+        let l = lang(ui);
+        if let Some(snapshot) = &self.snapshot {
+            if let Some(command) = self.party_ui.settings(
+                ui,
+                &snapshot.party,
+                &mut self.icons,
+                self.settings_ui.pending_name.is_some(),
+                &mut self.toasts,
+            ) {
+                match self.tx.send(ClientCommand::Party(command.clone())) {
+                    Ok(()) => {
+                        if let PartyCommand::SetNickname(name) = command {
+                            self.settings_ui.pending_name = Some(name);
+                        }
+                    }
+                    Err(_) => self.toasts.error("Daemon connection worker stopped".into()),
+                }
+            }
+        } else {
+            ui.weak(l.text("Connecting…"));
+        }
     }
 
     fn assistant_settings(&mut self, ui: &mut Ui) {

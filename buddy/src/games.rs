@@ -40,7 +40,7 @@ impl crate::platform::SharedUi for dota::Desktop {
         self.hosted_dev_confirmation(ui)
     }
     fn profile(&mut self, ui: &mut egui::Ui) {
-        self.party_settings_card(ui);
+        self.party_settings_body(ui);
     }
     fn notifications(&mut self, ctx: &egui::Context) {
         self.show_notifications(ctx);

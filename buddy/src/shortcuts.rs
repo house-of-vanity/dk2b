@@ -274,7 +274,7 @@ impl Keys {
         self.capture = None;
     }
     pub fn panel(&mut self, ui: &mut Ui, ru: bool) {
-        Frame::group(ui.style()).show(ui, |ui| {
+        ui.scope(|ui| {
             ui.set_width(ui.available_width());
             ui.strong(if ru {
                 "Клавиши оверлея"
@@ -346,22 +346,18 @@ impl Keys {
                     });
                 });
             }
-            let note = if self.capture.is_some() {
-                if ru {
-                    "Esc для отмены"
-                } else {
-                    "Esc to cancel"
-                }
-            } else if ru {
-                "Нажми сочетание для замены"
-            } else {
-                "Click a shortcut to change it"
-            };
-            ui.add_sized(
-                [ui.available_width(), 21.],
-                Label::new(RichText::new(note).small()).truncate(),
-            )
-            .on_hover_text(note);
+            if self.capture.is_some() {
+                buddy_widgets::settings::notice(
+                    ui,
+                    dk2b::plugin::glyph("warning-circle"),
+                    if ru {
+                        "Esc для отмены"
+                    } else {
+                        "Esc to cancel"
+                    },
+                    buddy_widgets::settings::GOLD,
+                );
+            }
         });
     }
 }

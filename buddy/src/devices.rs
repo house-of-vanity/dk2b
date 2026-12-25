@@ -255,53 +255,46 @@ impl Devices {
         let (online, total) = self.counts();
         let mut added = false;
         let mint = Color32::from_rgb(113, 222, 181);
+        use buddy_widgets::settings::{ACCENT, ACTION, ROW, icon_action, notice, property};
         ui.horizontal(|ui| {
+            ui.colored_label(ACCENT, dk2b::plugin::glyph("desktop"));
             ui.strong(tr("My devices", "Мои устройства"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(total > 0, Button::new(tr("Sync", "Обновить")))
-                    .clicked()
+                if icon_action(
+                    ui,
+                    dk2b::plugin::glyph("arrow-clockwise"),
+                    tr("Sync", "Синхронизация"),
+                    total > 0,
+                )
+                .clicked()
                 {
                     self.action(Action::Sync);
                 }
+                ui.label(
+                    RichText::new(format!("{online}/{total}"))
+                        .color(mint)
+                        .monospace(),
+                )
+                .on_hover_text(tr(
+                    "Other devices online / paired",
+                    "Устройств в сети / сопряжено",
+                ));
             });
         });
-        ui.horizontal(|ui| {
-            for (count, label, tint) in [
-                (online, tr("online", "в сети"), mint),
-                (
-                    total,
-                    tr("paired", "привязано"),
-                    Color32::from_rgb(235, 193, 118),
-                ),
-            ] {
-                ui.label(
-                    RichText::new(count.to_string())
-                        .size(21.)
-                        .strong()
-                        .color(tint),
-                );
-                ui.weak(label);
-                ui.add_space(5.);
-            }
-        })
-        .response
-        .on_hover_text(tr(
-            "Other computers at last sync",
-            "Другие компьютеры при последнем обмене",
-        ));
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label(tr("Device name", "Имя устройства"));
+        property(ui, tr("Device name", "Имя устройства"), |ui| {
             let mut draft = self
                 .name_draft
                 .clone()
                 .unwrap_or_else(|| self.status.name.clone());
-            let response = ui.add(
+            let response = ui.add_sized(
+                [
+                    (ui.available_width() - ACTION - ui.spacing().item_spacing.x).max(24.),
+                    ROW,
+                ],
                 TextEdit::singleline(&mut draft)
                     .id_salt("device-name")
                     .char_limit(48)
-                    .desired_width((ui.available_width() - 45.).max(60.)),
+                    .desired_width(f32::INFINITY),
             );
             if response.changed() {
                 self.name_draft = Some(draft.clone());
@@ -309,10 +302,13 @@ impl Devices {
             let valid = device_identity::normalize(&draft)
                 .ok()
                 .filter(|name| name != &self.status.name);
-            if ui
-                .add_enabled(valid.is_some(), Button::new(dk2b::plugin::glyph("check")))
-                .on_hover_text(tr("Save device name", "Сохранить имя устройства"))
-                .clicked()
+            if icon_action(
+                ui,
+                dk2b::plugin::glyph("check"),
+                tr("Save device name", "Сохранить имя устройства"),
+                valid.is_some(),
+            )
+            .clicked()
                 || (valid.is_some()
                     && response.lost_focus()
                     && ui.input(|i| i.key_pressed(Key::Enter)))
@@ -322,15 +318,14 @@ impl Devices {
                 }
             }
         });
-        ui.horizontal(|ui| {
-            ui.label(tr("Device code", "Код устройства"));
+        property(ui, tr("Device code", "Код устройства"), |ui| {
             let code = self
                 .status
                 .invite
                 .as_ref()
                 .filter(|invite| invite.valid())
                 .map(|invite| invite.code.as_str());
-            match dk2b::plugin::invite_code_control(
+            match dk2b::plugin::compact_invite_code(
                 ui,
                 code,
                 self.status.invite_pending,
@@ -349,12 +344,16 @@ impl Devices {
                 dk2b::plugin::InviteAction::None => {}
             }
         });
-        ui.horizontal(|ui| {
-            let field = ui.add(
+        property(ui, tr("Pair device", "Связать"), |ui| {
+            let field = ui.add_sized(
+                [
+                    (ui.available_width() - ACTION - ui.spacing().item_spacing.x).max(24.),
+                    ROW,
+                ],
                 TextEdit::singleline(&mut self.input)
                     .hint_text("ABCD-EFGH")
                     .font(TextStyle::Monospace)
-                    .desired_width((ui.available_width() - 94.).clamp(40., 110.))
+                    .desired_width(f32::INFINITY)
                     .char_limit(128),
             );
             let valid = total < 16
@@ -369,13 +368,16 @@ impl Devices {
                         .as_ref()
                         .is_ok_and(|code| code == &invite.code)
                 });
-            if ui
-                .add_enabled(valid, Button::new(tr("Pair", "Привязать")))
-                .on_hover_text(tr(
-                    "Pair only your own devices. Shares completed runs and player names.",
-                    "Только свои устройства. Будут доступны записи забегов с именами игроков.",
-                ))
-                .clicked()
+            if icon_action(
+                ui,
+                dk2b::plugin::glyph("plug"),
+                tr(
+                    "Pair only your own devices",
+                    "Связать только свои устройства",
+                ),
+                valid,
+            )
+            .clicked()
                 || (valid && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
             {
                 let input = std::mem::take(&mut self.input);
@@ -387,10 +389,6 @@ impl Devices {
                 added = true;
             }
         });
-        ui.small(tr(
-            "Exchange codes on both devices. Codes expire in 5 minutes.",
-            "Обменяйтесь кодами на обоих устройствах. Срок 5 минут.",
-        ));
         if total > 0 {
             // At most four rows on General. More paired devices remain available
             // by page without introducing another vertical scroll region.
@@ -431,22 +429,48 @@ impl Devices {
                     .unwrap_or_else(|| {
                         format!("{} · {}", tr("Unnamed device", "Без имени"), &peer[..6])
                     });
-                ui.horizontal(|ui| {
-                    ui.colored_label(if available { mint } else { Color32::GRAY }, "•");
-                    let max = (ui.available_width() - 62.).max(40.);
-                    ui.add_sized([max, 20.], Label::new(&name).truncate())
-                        .on_hover_text(format!("{name}\n{peer}"));
-                    if ui
-                        .small_button(tr("Unpair", "Отвязать"))
-                        .on_hover_text(tr(
-                            "Downloaded copies stay here",
-                            "Загруженные копии останутся здесь",
-                        ))
-                        .clicked()
-                    {
-                        self.action(Action::Remove(peer));
-                    }
-                });
+                Frame::new()
+                    .fill(Color32::from_rgb(28, 26, 27))
+                    .corner_radius(4)
+                    .inner_margin(3)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                if available { mint } else { Color32::GRAY },
+                                dk2b::plugin::glyph("desktop"),
+                            );
+                            let (dot, _) = ui.allocate_exact_size(vec2(7., ROW), Sense::hover());
+                            ui.painter().circle_filled(
+                                dot.center(),
+                                2.5,
+                                if available { mint } else { Color32::GRAY },
+                            );
+                            let width =
+                                (ui.available_width() - ACTION - ui.spacing().item_spacing.x)
+                                    .max(25.);
+                            ui.allocate_ui_with_layout(
+                                vec2(width, ROW),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.add(Label::new(&name).truncate())
+                                        .on_hover_text(format!("{name}\n{peer}"));
+                                },
+                            );
+                            if icon_action(
+                                ui,
+                                dk2b::plugin::glyph("sign-out"),
+                                tr(
+                                    "Unpair · downloaded copies stay here",
+                                    "Отвязать · скачанные копии сохранятся",
+                                ),
+                                true,
+                            )
+                            .clicked()
+                            {
+                                self.action(Action::Remove(peer));
+                            }
+                        });
+                    });
             }
         }
         let note = if !self.input.is_empty() && !invites::valid_input(&self.input) {
@@ -455,16 +479,17 @@ impl Devices {
             error
         } else if self.status.invite_pending {
             tr("Looking up invite code...", "Получение кода...")
-        } else if self.status.message == "Ready" {
+        } else if matches!(
+            self.status.message.as_str(),
+            "Ready" | "0 new · 0 unavailable"
+        ) {
             ""
         } else {
             &self.status.message
         };
-        ui.add_sized(
-            [ui.available_width(), 17.],
-            Label::new(RichText::new(note).small().color(mint)).truncate(),
-        )
-        .on_hover_text(note);
+        if !note.is_empty() {
+            notice(ui, dk2b::plugin::glyph("warning-circle"), note, mint);
+        }
         added
     }
 }

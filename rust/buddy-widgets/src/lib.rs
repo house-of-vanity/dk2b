@@ -1,4 +1,5 @@
 //! Shared serializable widget tree. Each game owns its block keys, scenes and data.
+pub mod settings;
 pub mod shell;
 
 use serde::{Deserialize, Serialize};

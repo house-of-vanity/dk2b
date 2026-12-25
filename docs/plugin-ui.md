@@ -67,3 +67,7 @@ existing outbox, export, receipt validation and developer-mode delivery gate.
 The current v1 server still accepts the existing Dota report schema; no server
 or web rewrite and no new Ravenswatch uploads are enabled. A future plugin must
 negotiate a supported report schema before sending its own payload.
+
+## Settings design system
+
+Use `buddy_widgets::settings` for hosted settings: `card`/`card_frame`, `heading`, `property`, `icon_action` and `notice`. Cards have a common neutral warm surface, restrained accent, and consistent spacing. Form labels have a shared reserved column and controls use 24-point rows; trailing icon actions have fixed targets, accessible labels and tooltips. Keep inputs in the same position in loading, disabled and enabled states. Put routine explanations on the relevant control's tooltip; use `notice` for actionable status, warnings and errors. Avoid nested decorative frames, duplicate headings, and empty helper rows. The host owns the General layout, private device pairing and friend invitations; plugins own their game-specific inputs and may still design their unique game views.
