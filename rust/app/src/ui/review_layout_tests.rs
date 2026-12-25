@@ -2423,6 +2423,11 @@ fn desktop_match_dashboard_fits_without_scrolling() {
     let (mut app, commands, _dir) = archived_app();
     let snapshot = std::sync::Arc::make_mut(app.snapshot.as_mut().unwrap());
     let detail = snapshot.selected.as_mut().unwrap();
+    detail.latest["player"]["team_name"] = json!("radiant");
+    detail.latest["player"]["team_slot"] = json!(0);
+    detail.latest["player"]["team2"]["player1"] =
+        json!({"team_name":"radiant","team_slot":1,"gpm":361,"xpm":546});
+    detail.latest["hero"]["team2"]["player1"] = json!({"name":"npc_dota_hero_axe"});
     detail.graphs = vec![
         crate::model::GraphSample {
             clock: 0.,
@@ -2479,6 +2484,13 @@ fn desktop_match_dashboard_fits_without_scrolling() {
                 "{label} below composer at {size:?}"
             );
         }
+        let ally_gpm = visible(&labels, "361", size).rect;
+        let ally_xpm = visible(&labels, "546", size).rect;
+        assert!(
+            ally_gpm.right() < ally_xpm.left(),
+            "rate columns overlap at {size:?}"
+        );
+        assert!((ally_gpm.center().y - ally_xpm.center().y).abs() < 1.);
         let title = visible(&labels, "Movement and item timings", size).rect;
         assert!(title.left() > visible(&labels, "Match graphs", size).rect.left());
         let points = vec![

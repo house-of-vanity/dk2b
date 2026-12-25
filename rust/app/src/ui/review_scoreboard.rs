@@ -4,7 +4,7 @@ use crate::{
     model::CombatHistory,
     team_state::TeamMember,
 };
-use eframe::egui::{self, Color32, RichText, Ui, vec2};
+use eframe::egui::{self, Color32, Ui, vec2};
 use serde_json::Value;
 #[derive(Clone, Default)]
 struct Slot {
@@ -146,7 +146,42 @@ fn approximate(slot: &Slot, i: usize) -> bool {
         .get(i)
         .is_some_and(|n| *n > slot.kda[i].unwrap_or(0))
 }
-const COLUMN: f32 = 28.;
+const KDA_COLUMN: f32 = 22.;
+const RATE_COLUMN: f32 = 34.;
+const METRICS_WIDTH: f32 = 3. * KDA_COLUMN + 2. * RATE_COLUMN;
+type Range = Option<(u64, u64)>;
+const RATE_LOW: Color32 = Color32::from_rgb(239, 128, 119);
+const RATE_MID: Color32 = Color32::from_rgb(233, 190, 129);
+const RATE_HIGH: Color32 = Color32::from_rgb(128, 218, 156);
+fn rate_ranges(team: &[Slot]) -> [Range; 2] {
+    std::array::from_fn(|metric| {
+        let mut values = team.iter().filter_map(|s| s.economy[metric]);
+        let first = values.next()?;
+        Some(values.fold((first, first), |(low, high), n| (low.min(n), high.max(n))))
+    })
+}
+fn rate_color(value: Option<u64>, range: Range) -> Color32 {
+    let Some((n, (lo, hi))) = value.zip(range) else {
+        return Color32::GRAY;
+    };
+    if lo == hi {
+        return RATE_MID;
+    }
+    let f = ((n.saturating_sub(lo) as f64) / (hi - lo) as f64).clamp(0., 1.) as f32;
+    let (a, b, t) = if f < 0.5 {
+        (RATE_LOW, RATE_MID, f * 2.)
+    } else {
+        (RATE_MID, RATE_HIGH, (f - 0.5) * 2.)
+    };
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+fn kda_x(r: egui::Rect, col: usize) -> f32 {
+    r.right() - 2. * RATE_COLUMN - (2 - col) as f32 * KDA_COLUMN - KDA_COLUMN / 2.
+}
+fn rate_x(r: egui::Rect, col: usize) -> f32 {
+    r.right() - (1 - col) as f32 * RATE_COLUMN - RATE_COLUMN / 2.
+}
 impl BuddyApp {
     pub(super) fn scoreboard(
         &mut self,
@@ -156,7 +191,15 @@ impl BuddyApp {
         combat: Option<&CombatHistory>,
         clock: Option<f64>,
     ) {
-        let slots = rows(raw, members, combat, clock);
+        let mut slots = rows(raw, members, combat, clock);
+        // Keep the scoreboard consistent with the rate charts, which omit the
+        // unstable initial rate calculation at nearly zero game time.
+        if clock.is_some_and(|t| t < 30.) {
+            for slot in &mut slots {
+                slot.economy[0] = None;
+                slot.economy[1] = None;
+            }
+        }
         let table = |app: &mut Self, ui: &mut Ui, side: usize| {
             desktop::surface().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -166,37 +209,70 @@ impl BuddyApp {
                 } else {
                     Color32::from_rgb(239, 128, 119)
                 };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(team).size(15.).strong().color(color));
-                    let key = if side == 0 {
-                        "radiant_score"
-                    } else {
-                        "dire_score"
-                    };
-                    ui.label(
-                        RichText::new(
-                            number(&raw["map"][key])
-                                .map(|n| n.to_string())
-                                .unwrap_or_else(|| "\u{2014}".into()),
-                        )
-                        .size(19.)
-                        .strong()
-                        .color(color),
+                let ranges = rate_ranges(&slots[side * 5..side * 5 + 5]);
+                let (header, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 25.), egui::Sense::hover());
+                let painter = ui.painter_at(header);
+                let label =
+                    painter.layout_no_wrap(team.into(), egui::FontId::proportional(14.), color);
+                let text_x = header.left() + 3.;
+                let score_x = text_x + label.size().x + 5.;
+                let title_clip = egui::Rect::from_min_max(
+                    header.min,
+                    egui::pos2(
+                        (header.right() - METRICS_WIDTH - 3.).max(header.left()),
+                        header.bottom(),
+                    ),
+                );
+                let title_painter = painter.with_clip_rect(title_clip);
+                title_painter.galley(
+                    egui::pos2(text_x, header.center().y - label.size().y / 2.),
+                    label,
+                    color,
+                );
+                let key = if side == 0 {
+                    "radiant_score"
+                } else {
+                    "dire_score"
+                };
+                let score = number(&raw["map"][key])
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "—".into());
+                title_painter.text(
+                    egui::pos2(score_x, header.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    score,
+                    egui::FontId::proportional(18.),
+                    color,
+                );
+                for (col, icon) in ["sword", "skull", "users"].into_iter().enumerate() {
+                    let center = egui::pos2(kda_x(header, col), header.center().y);
+                    painter.text(
+                        center,
+                        egui::Align2::CENTER_CENTER,
+                        crate::phosphor::glyph(icon),
+                        egui::FontId::proportional(12.),
+                        ui.visuals().weak_text_color(),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for icon in ["users", "skull", "sword"] {
-                            ui.add_sized(
-                                [COLUMN - ui.spacing().item_spacing.x, 18.],
-                                egui::Label::new(
-                                    RichText::new(crate::phosphor::glyph(icon))
-                                        .color(ui.visuals().weak_text_color()),
-                                )
-                                .selectable(false),
-                            )
-                            .on_hover_text(tr(ui, "K / D / A"));
-                        }
-                    });
-                });
+                }
+                for (col, name) in ["GPM", "XPM"].into_iter().enumerate() {
+                    let center = egui::pos2(rate_x(header, col), header.center().y);
+                    painter.text(
+                        center,
+                        egui::Align2::CENTER_CENTER,
+                        tr(ui, name),
+                        egui::FontId::proportional(10.),
+                        ui.visuals().weak_text_color(),
+                    );
+                    let hit =
+                        egui::Rect::from_center_size(center, vec2(RATE_COLUMN, header.height()));
+                    ui.interact(
+                        hit,
+                        ui.id().with(("rate-heading", side, col)),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_text(tr(ui, "Compared with observed teammates"));
+                }
                 ui.separator();
                 for i in side * 5..side * 5 + 5 {
                     let slot = &slots[i];
@@ -210,7 +286,7 @@ impl BuddyApp {
                         p.rect_filled(r, 3., Color32::from_rgb(59, 43, 35));
                     }
                     let art =
-                        egui::Rect::from_min_size(r.left_top() + vec2(3., 2.), vec2(34., 19.));
+                        egui::Rect::from_min_size(r.left_top() + vec2(3., 2.), vec2(30., 19.));
                     if let Some(texture) = key.and_then(|k| app.icons.get(ui.ctx(), "heroes", k)) {
                         crate::icons::paint_fitted(&p, art, &texture, Color32::WHITE);
                     } else {
@@ -228,15 +304,12 @@ impl BuddyApp {
                         .unwrap_or_else(|| format!("{team} {}", i % 5 + 1));
                     for col in 0..3 {
                         let number = metric(slot, col);
-                        let center = egui::pos2(
-                            r.right() - (2 - col) as f32 * COLUMN - COLUMN / 2.,
-                            r.center().y,
-                        );
+                        let center = egui::pos2(kda_x(r, col), r.center().y);
                         p.text(
                             center,
                             egui::Align2::CENTER_CENTER,
                             &number,
-                            egui::FontId::monospace(12.),
+                            egui::FontId::monospace(11.),
                             if approximate(slot, col) || slot.kda[col].is_none() {
                                 ui.visuals().weak_text_color()
                             } else {
@@ -244,10 +317,29 @@ impl BuddyApp {
                             },
                         );
                     }
+                    for col in 0..2 {
+                        let value = slot.economy[col];
+                        let center = egui::pos2(rate_x(r, col), r.center().y);
+                        let cell = egui::Rect::from_center_size(
+                            center,
+                            vec2(RATE_COLUMN - 3., r.height() - 5.),
+                        );
+                        let color = rate_color(value, ranges[col]);
+                        if value.is_some() {
+                            p.rect_filled(cell, 3., color.gamma_multiply(0.13));
+                        }
+                        p.text(
+                            center,
+                            egui::Align2::CENTER_CENTER,
+                            value.map_or_else(|| "·".into(), |n| n.to_string()),
+                            egui::FontId::monospace(11.),
+                            color,
+                        );
+                    }
                     let nr = egui::Rect::from_min_max(
-                        egui::pos2(art.right() + 7., r.top()),
+                        egui::pos2(art.right() + 5., r.top()),
                         egui::pos2(
-                            (r.right() - 3. * COLUMN - 4.).max(art.right() + 7.),
+                            (r.right() - METRICS_WIDTH - 4.).max(art.right() + 5.),
                             r.bottom(),
                         ),
                     );
@@ -328,6 +420,25 @@ mod tests {
     use super::*;
     use crate::model::{CombatHistory, HeroKill};
     use serde_json::json;
+    #[test]
+    fn rates_compare_separately_within_each_team_and_ignore_unknowns() {
+        let mut slots: [Slot; 10] = std::array::from_fn(|_| Slot::default());
+        slots[0].economy = [Some(200), Some(800), None, None];
+        slots[1].economy = [Some(400), Some(600), None, None];
+        slots[2].economy = [Some(600), Some(400), None, None];
+        slots[5].economy = [Some(900), Some(1000), None, None];
+        slots[6].economy = [Some(1000), Some(1000), None, None];
+        let r = rate_ranges(&slots[..5]);
+        let d = rate_ranges(&slots[5..]);
+        assert_eq!(r, [Some((200, 600)), Some((400, 800))]);
+        assert_eq!(d, [Some((900, 1000)), Some((1000, 1000))]);
+        assert_eq!(rate_color(slots[0].economy[0], r[0]), RATE_LOW);
+        assert_eq!(rate_color(slots[0].economy[1], r[1]), RATE_HIGH);
+        assert_eq!(rate_color(slots[1].economy[0], r[0]), RATE_MID);
+        assert_eq!(rate_color(slots[5].economy[0], d[0]), RATE_LOW);
+        assert_eq!(rate_color(slots[5].economy[1], d[1]), RATE_MID);
+        assert_eq!(rate_color(None, r[0]), Color32::GRAY);
+    }
     #[test]
     fn kda_does_not_invent_assists_or_future_counts() {
         let raw = json!({"player":{"team_name":"radiant","team_slot":0,"kills":7,"deaths":2,"assists":9},"hero":{"name":"npc_dota_hero_sniper"},"dk2b_draft":{"0":{"hero":"sniper"},"5":{"hero":"axe"}}});
