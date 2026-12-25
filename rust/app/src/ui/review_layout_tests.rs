@@ -2420,6 +2420,19 @@ fn desktop_match_dashboard_fits_without_scrolling() {
     detail.latest["player"]["team2"]["player1"] =
         json!({"team_name":"radiant","team_slot":1,"gpm":361,"xpm":546});
     detail.latest["hero"]["team2"]["player1"] = json!({"name":"npc_dota_hero_axe"});
+    detail.latest["dk2b_game_version"] =
+        json!({"client":"7052","server":"7052","revision":"11365878"});
+    detail.timeline.events = (0..100)
+        .map(|i| crate::model::LocalCombatEvent {
+            clock: 10. + i as f64 * 8.,
+            kind: if i % 2 == 0 {
+                crate::model::LocalCombatKind::Kill
+            } else {
+                crate::model::LocalCombatKind::Death
+            },
+            other_slot: Some(5),
+        })
+        .collect();
     detail.graphs = vec![
         crate::model::GraphSample {
             clock: 0.,
@@ -2443,6 +2456,8 @@ fn desktop_match_dashboard_fits_without_scrolling() {
     let ctx = egui::Context::default();
     for size in [
         egui::vec2(1398., 950.),
+        egui::vec2(1920., 720.),
+        egui::vec2(1100., 1250.),
         egui::vec2(1280., 720.),
         egui::vec2(1024., 576.),
         egui::vec2(640., 480.),
@@ -2466,7 +2481,6 @@ fn desktop_match_dashboard_fits_without_scrolling() {
             "Dire",
             "Match graphs",
             "Team kill lead",
-            "Movement and item timings",
             "First observed item appearances",
             "Observed alive time by location",
         ] {
@@ -2488,7 +2502,7 @@ fn desktop_match_dashboard_fits_without_scrolling() {
             (actual.right() - map.right()).abs() < 4.,
             "map does not fill the right column at {size:?}"
         );
-        if size.x > 1300. && size.y > 900. {
+        {
             assert!(
                 (area.right() - map.right()).abs() < 4.,
                 "map must reach the window edge at desktop size: {map:?} vs {area:?}"
@@ -2508,8 +2522,8 @@ fn desktop_match_dashboard_fits_without_scrolling() {
             "rate columns overlap at {size:?}"
         );
         assert!((ally_gpm.center().y - ally_xpm.center().y).abs() < 1.);
-        let title = visible(&labels, "Movement and item timings", size).rect;
-        assert!(title.left() > visible(&labels, "Match graphs", size).rect.left());
+        let title = visible(&labels, "First observed item appearances", size).rect;
+        assert!(map.left() > visible(&labels, "Match graphs", size).rect.left());
         let points = vec![
             egui::Event::PointerMoved(area.center()),
             egui::Event::MouseWheel {
@@ -2521,7 +2535,7 @@ fn desktop_match_dashboard_fits_without_scrolling() {
         frame(&ctx, &mut app, size, points);
         let after = frame(&ctx, &mut app, size, vec![]);
         assert_eq!(
-            visible(&after, "Movement and item timings", size).rect,
+            visible(&after, "First observed item appearances", size).rect,
             title,
             "wheel moved fixed dashboard at {size:?}"
         );

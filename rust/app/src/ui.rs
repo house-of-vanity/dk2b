@@ -1281,7 +1281,7 @@ impl BuddyApp {
         let id = detail.summary.id;
         self.review_timeline(ui, detail, show_back);
         self.overview_pane(ui, id, Some(detail), |app, ui| {
-            desktop::overview_columns(ui, |ui, left| {
+            desktop::overview_columns(ui, false, |ui, left| {
                 if left {
                     let l = lang(ui);
                     desktop::surface().show(ui, |ui| {

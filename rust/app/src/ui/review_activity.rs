@@ -22,7 +22,6 @@ pub(super) fn show(
     icons: &mut crate::icons::Icons,
     catalog: &crate::chat_text::ChatText,
 ) -> Option<f64> {
-    ui.label(egui::RichText::new(tr(ui, "Movement and item timings")).strong());
     // The map owns the complete right-hand dashboard column. Keep the
     // terrain square and place its compact legend and item timings below it.
     let seek_to = map(ui, data, cursor, seek, background);
@@ -40,14 +39,6 @@ fn map(
     if data.route.is_empty() {
         ui.weak(tr(ui, "No observed hero positions"));
     } else {
-        if let Some(bg) = background {
-            ui.weak(&bg.label);
-        } else {
-            ui.weak(tr(
-                ui,
-                "World-coordinate schematic (+/- 10000, not game terrain)",
-            ));
-        }
         let size = ui.available_width().max(1.);
         let (rect, response) = ui.allocate_exact_size(
             vec2(size, size),
@@ -86,11 +77,20 @@ fn map(
                 plot.top() + v as f32 * plot.height(),
             )
         };
+        // Dark, soft edge shading and a subtle bronze border; the terrain
+        // and its projected positions retain identical square coordinates.
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            3.,
+            Stroke::new(1_f32, Color32::from_rgb(112, 82, 59)),
+            egui::StrokeKind::Inside,
+        );
         let painter = painter.with_clip_rect(plot);
         let active = |clock: f64| cursor.is_none_or(|t| clock <= t);
         if let Some(texture) = heat_texture(ui, data, cursor, bounds) {
             painter.image(texture.id(), plot, uv, Color32::WHITE);
         }
+        vignette(&painter, plot);
         // No synthetic route line: density is the primary signal. Only
         // observed deaths and the cursor marker are visible over the heat.
         for point in data.route.iter().filter(|p| p.death && active(p.clock)) {
@@ -122,12 +122,19 @@ fn map(
             if seek && response.clicked() {
                 requested = Some(point.clock);
             }
-            response.on_hover_text(format!(
+            response.clone().on_hover_text(format!(
                 "{} · {}\n({:.0}, {:.0})",
                 clock_label(point.clock),
                 death,
                 point.x,
                 point.y
+            ));
+        } else if let Some(bg) = background {
+            response.on_hover_text(&bg.label);
+        } else {
+            response.on_hover_text(tr(
+                ui,
+                "World-coordinate schematic (+/- 10000, not game terrain)",
             ));
         }
     }
@@ -149,6 +156,30 @@ fn map(
         ui.weak(tr(ui, "Earlier heat samples omitted (sample limit)"));
     }
     requested
+}
+
+fn vignette(painter: &egui::Painter, rect: egui::Rect) {
+    let inner = rect.shrink(rect.width().min(rect.height()) * 0.10);
+    let mut mesh = egui::Mesh::default();
+    for (r, color) in [
+        (rect, Color32::from_black_alpha(95)),
+        (inner, Color32::TRANSPARENT),
+    ] {
+        for pos in [
+            r.left_top(),
+            r.right_top(),
+            r.right_bottom(),
+            r.left_bottom(),
+        ] {
+            mesh.colored_vertex(pos, color);
+        }
+    }
+    for i in 0..4_u32 {
+        let j = (i + 1) % 4;
+        mesh.add_triangle(i, j, j + 4);
+        mesh.add_triangle(i, j + 4, i + 4);
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn known_zones(data: &ActivityAnalytics) -> Vec<(&'static str, Color32, f64)> {
@@ -262,11 +293,11 @@ fn summaries(
     } else {
         ui.horizontal_wrapped(|ui| {
             // Keep the dashboard bounded: every event remains available in the
-            // interactive timeline, while this strip shows up to three rows.
+            // interactive timeline, while this strip shows up to two rows.
             let per_row = (ui.available_width() / (44. + ui.spacing().item_spacing.x))
                 .floor()
                 .max(1.) as usize;
-            let limit = per_row * 3;
+            let limit = per_row * 2;
             let overflow = data.items.len().saturating_sub(limit.saturating_sub(1));
             let shown = if data.items.len() > limit {
                 limit.saturating_sub(1)

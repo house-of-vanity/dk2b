@@ -15,25 +15,31 @@ const CRIMSON: Color32 = Color32::from_rgb(92, 40, 35);
 const MINT: Color32 = Color32::from_rgb(143, 224, 188);
 pub(super) const TITLE_FAMILY: &str = "Dota Chronicle";
 
-/// Keep the entire match overview in two bounded columns on desktop.
-pub(super) fn overview_columns(ui: &mut Ui, mut render: impl FnMut(&mut Ui, bool)) {
-    let width = ui.available_width();
-    if width >= 820. {
-        let gap = ui.spacing().item_spacing.x;
-        let left = (width * 0.56).clamp(460., width - 310.);
-        ui.horizontal_top(|ui| {
-            for (w, first) in [(left, true), (width - left - gap, false)] {
-                ui.allocate_ui_with_layout(egui::vec2(w, 0.), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(w);
-                    ui.set_max_width(w);
-                    render(ui, first);
-                });
-            }
-        });
-    } else {
-        render(ui, true);
-        render(ui, false);
+/// Size the square map from the actual height budget, not the window width.
+/// Extra horizontal space belongs to the statistics, never a blank margin.
+pub(super) fn overview_columns(ui: &mut Ui, live: bool, mut render: impl FnMut(&mut Ui, bool)) {
+    let area = ui.available_rect_before_wrap();
+    let width = area.width();
+    let height = area.height();
+    let gap = ui.spacing().item_spacing.x;
+    let reserve = if live { 275. } else { 185. };
+    let right = (height - reserve).max(280.).min(width - 460. - gap);
+    let left = width - right - gap;
+    let mut measured = egui::Rect::from_min_size(area.min, egui::vec2(width, 0.));
+    for (x, w, first) in [(0., left, true), (left + gap, right, false)] {
+        let rect = egui::Rect::from_min_size(area.min + egui::vec2(x, 0.), egui::vec2(w, height));
+        let mut column = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("overview-column", first))
+                .max_rect(rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        column.set_width(w);
+        column.set_max_width(w);
+        render(&mut column, first);
+        measured = measured.union(column.min_rect());
     }
+    ui.advance_cursor_after_rect(measured);
 }
 
 pub(super) fn display(size: f32) -> egui::FontId {
@@ -520,7 +526,7 @@ impl BuddyApp {
                 .pointer("/map/clock_time")
                 .and_then(serde_json::Value::as_f64);
             let mut selected = None;
-            overview_columns(ui, |ui, left| {
+            overview_columns(ui, true, |ui, left| {
                 if left {
                     surface().show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -606,35 +612,49 @@ impl BuddyApp {
             egui::Rect::from_min_max(egui::pos2(pane.left(), pane.bottom() - row), pane.max)
         };
         if !expanded {
-            let area = egui::Rect::from_min_max(
-                pane.min,
-                egui::pos2(
-                    pane.right(),
-                    (chat.top() - ui.spacing().item_spacing.y).max(pane.top()),
-                ),
+            let footer_h = 16.;
+            let bottom = chat.top() - ui.spacing().item_spacing.y;
+            let footer = egui::Rect::from_min_max(
+                egui::pos2(pane.left(), (bottom - footer_h).max(pane.top())),
+                egui::pos2(pane.right(), bottom.max(pane.top())),
             );
-            // The dashboard is a bounded, interactive scene, not a scroll
-            // container. Lay it out at a readable logical width, then fit
-            // its measured dimensions into the actual post-timeline space.
-            // Scaling the layer transforms hit tests as well as painting.
+            let area = egui::Rect::from_min_max(pane.min, egui::pos2(pane.right(), footer.top()));
+            if footer.is_positive() {
+                let raw = review
+                    .map(|d| &d.latest)
+                    .or_else(|| self.snapshot.as_ref().and_then(|s| s.live.as_ref()));
+                if let Some(raw) = raw {
+                    let (label, tooltip) = super::review_map::technical_label(raw);
+                    ui.painter_at(footer).text(
+                        footer.right_center() - egui::vec2(4., 0.),
+                        egui::Align2::RIGHT_CENTER,
+                        label,
+                        egui::FontId::proportional(10.),
+                        ui.visuals().weak_text_color(),
+                    );
+                    ui.interact(
+                        footer,
+                        ui.id().with("map-technical-footer"),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_text(tooltip);
+                }
+            }
+            // Start with a minimum readable scene; expand its logical width
+            // to fill the window even when vertical scaling is required.
             if area.is_positive() {
-                let width = area.width().max(920.);
-                let fit_id = ui.id().with(("overview_fit", review.is_some()));
-                let previous = ui
-                    .data(|d| d.get_temp::<(f32, egui::Vec2)>(fit_id))
-                    .filter(|(old_width, _)| (*old_width - width).abs() < 0.5)
-                    .map(|(_, size)| size)
-                    .unwrap_or(egui::vec2(
-                        width,
-                        if review.is_some() { 700. } else { 900. },
-                    ));
-                let fit = |size: egui::Vec2| {
-                    (area.width() / size.x.max(width))
-                        .min(area.height() / size.y.max(1.))
-                        .min(1.)
-                        .max(f32::EPSILON)
-                };
-                let scale = fit(previous);
+                let base_scale = (area.width() / 920.)
+                    .min(area.height() / 610.)
+                    .min(1.)
+                    .max(f32::EPSILON);
+                let fit_id = ui.id().with(("overview_fit", id, review.is_some()));
+                let scale = ui
+                    .data(|d| d.get_temp::<(egui::Vec2, f32)>(fit_id))
+                    .filter(|(old_area, _)| (*old_area - area.size()).length() < 0.5)
+                    .map(|(_, scale)| scale)
+                    .unwrap_or(base_scale)
+                    .min(base_scale);
+                let logical = area.size() / scale;
                 let layer = egui::LayerId::new(ui.layer_id().order, fit_id);
                 ui.ctx().set_sublayer(ui.layer_id(), layer);
                 let transform = egui::emath::TSTransform::from_translation(area.min.to_vec2())
@@ -644,16 +664,19 @@ impl BuddyApp {
                     egui::UiBuilder::new()
                         .id_salt(("overview_content", id, review.is_some()))
                         .layer_id(layer)
-                        .max_rect(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(width, 2048.),
-                        )),
+                        .max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, logical)),
                 );
                 content.set_clip_rect(transform.inverse() * area);
                 overview(self, &mut content);
-                let measured = content.min_rect().size().max(egui::vec2(width, 1.));
-                ui.data_mut(|d| d.insert_temp(fit_id, (width, measured)));
-                if (fit(measured) - scale).abs() > 0.001 {
+                let measured = content.min_rect().size();
+                let overflow = (measured.y / logical.y).max(measured.x / logical.x).max(1.);
+                let next_scale = if overflow > 1.002 {
+                    (scale / overflow).max(f32::EPSILON)
+                } else {
+                    scale
+                };
+                ui.data_mut(|d| d.insert_temp(fit_id, (area.size(), next_scale)));
+                if (next_scale - scale).abs() > 0.001 {
                     ui.ctx().request_repaint();
                     if !ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
                         ui.ctx().request_discard("fit match overview");

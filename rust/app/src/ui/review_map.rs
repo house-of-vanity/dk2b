@@ -73,6 +73,23 @@ fn verified_build(raw: &Value) -> Option<&'static str> {
     }
 }
 
+pub(super) fn technical_label(raw: &Value) -> (String, String) {
+    let build = raw["dk2b_game_version"]["client"]
+        .as_str()
+        .filter(|v| !v.is_empty());
+    let label = match (verified_build(raw), build) {
+        (Some(build), _) => format!("Dota 7.42a · {build}"),
+        (_, Some(build)) => format!("Dota · {build}"),
+        _ => "Dota · —".into(),
+    };
+    let detail = if let Some(build) = verified_build(raw) {
+        format!("7.42 terrain reference / 7.42a build {build}")
+    } else {
+        "World-coordinate schematic (+/- 10000, not game terrain)".into()
+    };
+    (label, detail)
+}
+
 fn hash_matches(bytes: &[u8]) -> bool {
     bytes.len() as u64 <= MAX_BYTES && format!("{:x}", Sha256::digest(bytes)) == SHA256
 }

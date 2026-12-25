@@ -34,6 +34,7 @@ fn chart(
     color: Color32,
     get: Metric,
     teams: Option<Teams>,
+    height: f32,
 ) -> Option<f64> {
     let first = points.first()?.clock;
     let last = points.last()?.clock;
@@ -44,7 +45,7 @@ fn chart(
             (a.min(v), b.max(v))
         });
     let (r, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 75.),
+        vec2(ui.available_width(), height),
         if seek {
             egui::Sense::click()
         } else {
@@ -267,20 +268,20 @@ pub(super) fn show(
             Some(|p| (p.radiant_kills, p.dire_kills)),
         ),
     ];
-    let cols = if ui.available_width() >= 780. {
-        4
-    } else if ui.available_width() >= 350. {
-        2
-    } else {
-        1
-    };
+    let cols = if ui.available_width() >= 350. { 2 } else { 1 };
+    let rows = specs.len().div_ceil(cols);
+    let height = ((ui.available_height() - ui.spacing().item_spacing.y * rows as f32 - 3.)
+        / rows as f32)
+        .max(75.);
     let mut target = None;
     for group in specs.chunks(cols) {
         ui.columns(cols, |columns| {
             for (i, (key, color, get, teams)) in group.iter().enumerate() {
                 let ui = &mut columns[i];
                 let title = tr(ui, key);
-                if let Some(time) = chart(ui, points, cursor, seek, title, *color, *get, *teams) {
+                if let Some(time) = chart(
+                    ui, points, cursor, seek, title, *color, *get, *teams, height,
+                ) {
                     target = Some(time);
                 }
             }
@@ -347,6 +348,7 @@ mod tests {
                             Color32::LIGHT_GREEN,
                             |p| p.gpm,
                             None,
+                            75.,
                         );
                     });
                 },
