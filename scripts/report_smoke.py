@@ -212,6 +212,10 @@ def exercise(args, root, collector, model):
             submit(ws, draft)
             full_path = "/api/reports/" + draft["report_id"]
             manifest = http(collector.base, full_path)
+            require(manifest.get("game_id") == "dota2", "Game plugin identity is missing")
+            require(any(g["id"] == "dota2" for g in http(collector.base, "/api/games")), "Dota plugin missing from registry")
+            index = http(collector.base, full_path + "/review")
+            require(index["version"] >= 1 and index["graphs"], "Server did not produce the shared review index")
             require(any(e["clock"] == CLOCK + 3.25 and e["kind"] == "kill" and e["other_slot"] == 5
                         for e in manifest["timeline"]["events"]), "Missing timeline kill marker")
             require(manifest["nickname"] == "Smoke Reviewer", "Reporter nickname was not exported")

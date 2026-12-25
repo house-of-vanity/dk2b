@@ -11,11 +11,16 @@ pub struct Review {
     pub failed_frame: bool,
     pub loading: Option<Cursor>,
     pub heroes: [Option<String>; 10],
+    pub index: Option<dota_review::report::ReviewIndex>,
+    pub index_error: Option<String>,
     pub timeline: dk2b_report_types::ArchiveTimeline,
 }
 
 impl Review {
     pub fn new(report: Report) -> Result<Self, String> {
+        if !crate::plugins::supports(&report.game_id) {
+            return Err(format!("Unsupported report game: {}", report.game_id));
+        }
         if report.selected().is_none() {
             return Err("The selected packet is missing from this report".into());
         }
@@ -35,6 +40,8 @@ impl Review {
             cursor: report.cursor,
             report,
             times,
+            index: None,
+            index_error: None,
             frame: None,
             formatted: None,
             loading: None,

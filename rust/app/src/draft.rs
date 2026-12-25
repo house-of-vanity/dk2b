@@ -73,21 +73,7 @@ fn add_observed(slots: &mut serde_json::Map<String, Value>, slot: u64, name: &st
     );
 }
 
-pub(crate) fn player_slot(player: &Value, team: Option<&str>) -> Option<u64> {
-    if let Some(index) = player["team_slot"].as_u64().filter(|n| *n < 5) {
-        match team {
-            Some("radiant") => return Some(index),
-            Some("dire") => return Some(5 + index),
-            _ => {}
-        }
-    }
-    match (player["player_slot"].as_u64()?, team) {
-        (slot @ 128..=132, Some("dire")) => Some(slot - 128 + 5),
-        // Plain participant IDs can be interleaved between the two teams.
-        // Older agents sent only this ID. Never let it displace an assigned hero.
-        _ => None,
-    }
-}
+pub(crate) use dota_review::player_slot;
 
 pub(crate) fn scoreboard_slot(player: &Value) -> Option<u8> {
     let team = player["team_name"].as_str()?;

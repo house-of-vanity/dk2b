@@ -7,18 +7,7 @@ pub struct Entity {
     pub kind: String,
     pub name: String,
 }
-pub fn hero_title(id: &str) -> String {
-    if id == "bex" {
-        return "Bex & Bogg".into();
-    }
-    id.split('_')
-        .filter_map(|word| {
-            let mut chars = word.chars();
-            Some(chars.next()?.to_uppercase().collect::<String>() + chars.as_str())
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+pub use dota_review::hero_title;
 #[derive(Default)]
 pub struct Catalog {
     terms: HashMap<char, Vec<(String, Entity)>>,

@@ -3,7 +3,13 @@ name = "dk2b-reports"
 version = "0.1.0-rc1"
 edition = "2024"
 
+[features]
+default = ["dota2"]
+dota2 = ["dep:dota-review"]
+
 [dependencies]
+dota-review = { path = "../dota-review", optional = true }
+futures-util = "0.3"
 dk2b-locales = { path = "../locales" }
 anyhow = "1"
 axum = { version="0.8", features=["json"] }

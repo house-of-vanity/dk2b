@@ -24,6 +24,8 @@ pub struct Service {
 pub fn router(state: Service, web: PathBuf) -> Router {
     Router::new()
         .route("/api/status", get(status))
+        .route("/api/games", get(games))
+        .route("/api/reports/{id}/review", get(review_index))
         .route("/api/ai/defaults", get(ai_defaults))
         .route("/api/reference", get(reference))
         .route("/api/reports", get(list))
@@ -32,6 +34,7 @@ pub fn router(state: Service, web: PathBuf) -> Router {
         .route("/api/reports/{id}/packets/{packet}", get(packet))
         .route("/api/reports/{id}/chat", get(chat).post(ask))
         .route("/api/icons/{kind}/{key}", get(icon))
+        .route("/api/terrain/7.42", get(terrain))
         .fallback_service(ServeDir::new(web).precompressed_gzip())
         .with_state(state)
 }
@@ -62,6 +65,18 @@ async fn status(State(s): State<Service>) -> Json<Value> {
     Json(json!({"endpoint_id":s.endpoint_id,"format":dk2b_report_types::VERSION}))
 }
 
+async fn games() -> Json<Value> {
+    Json(crate::plugins::list())
+}
+async fn review_index(
+    State(s): State<Service>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Error> {
+    Ok(Json(
+        db::review_index(&s.db, &id).await?.ok_or_else(absent)?,
+    ))
+}
+
 async fn ai_defaults() -> Json<dk2b_report_types::AnalystSettings> {
     Json(analyst::defaults())
 }
@@ -76,13 +91,8 @@ async fn reference(
 ) -> Result<Response, Error> {
     if let Some(id) = query.report {
         let report = db::metadata(&s.db, &id).await?.ok_or_else(absent)?;
-        let bundle = report
-            .reference
-            .and_then(|v| serde_json::from_value::<dk2b_dota_assets::reference::Bundle>(v).ok())
-            .filter(|b| b.valid());
-        let data = bundle
-            .map(|b| json!({"items":b.items,"abilities":b.abilities,"heroes":b.heroes}))
-            .unwrap_or_else(|| json!({}));
+        let game = crate::plugins::for_report(&report)?;
+        let data = (game.reference)(&report);
         return Ok((
             [(header::CACHE_CONTROL, "private, max-age=3600")],
             Json(data),
@@ -211,4 +221,76 @@ async fn icon(State(s): State<Service>, Path((kind, key)): Path<(String, String)
             .into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+#[cfg(feature = "dota2")]
+async fn terrain(State(s): State<Service>) -> Result<Response, Error> {
+    use dota_review::review_map::{CACHE_NAME, MAX_BYTES, URL, hash_matches};
+    let path = s
+        .workdir
+        .parent()
+        .unwrap_or(&s.workdir)
+        .join("maps")
+        .join(CACHE_NAME);
+    let bytes = if let Ok(bytes) = tokio::fs::read(&path).await
+        && hash_matches(&bytes)
+    {
+        bytes
+    } else {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(anyhow::Error::from)?;
+        let mut response = client
+            .get(URL)
+            .send()
+            .await
+            .map_err(anyhow::Error::from)?
+            .error_for_status()
+            .map_err(anyhow::Error::from)?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(anyhow::Error::from)? {
+            if bytes.len() + chunk.len() > MAX_BYTES as usize {
+                return Err(Error(
+                    StatusCode::BAD_GATEWAY,
+                    "Map reference too large".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !hash_matches(&bytes) {
+            return Err(Error(
+                StatusCode::BAD_GATEWAY,
+                "Map reference fingerprint mismatch".into(),
+            ));
+        }
+        let cache = path.clone();
+        let saved = bytes.clone();
+        let _ = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            use std::io::Write;
+            let dir = cache
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("Missing map cache directory"))?;
+            std::fs::create_dir_all(dir)?;
+            let mut f = tempfile::NamedTempFile::new_in(dir)?;
+            f.write_all(&saved)?;
+            f.persist(cache)?;
+            Ok(())
+        })
+        .await;
+        bytes
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+#[cfg(not(feature = "dota2"))]
+async fn terrain() -> Result<Response, Error> {
+    Err(absent())
 }

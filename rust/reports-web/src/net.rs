@@ -115,3 +115,20 @@ pub fn icon(ctx: &Context, inbox: &Inbox, kind: &str, key: &str) {
         ctx.request_repaint();
     });
 }
+
+pub fn terrain(ctx: &Context, inbox: &Inbox) {
+    let (ctx, inbox) = (ctx.clone(), inbox.clone());
+    spawn_local(async move {
+        let result = async {
+            let response = request("/api/terrain/7.42", None).await?;
+            let buffer = JsFuture::from(response.array_buffer().map_err(js_error)?)
+                .await
+                .map_err(js_error)?;
+            let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+            dota_review::review_map::decode(&bytes).map_err(|e| e.to_string())
+        }
+        .await;
+        inbox.borrow_mut().push(Event::Terrain(result.ok()));
+        ctx.request_repaint();
+    });
+}

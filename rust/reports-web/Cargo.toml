@@ -7,6 +7,13 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["dota2"]
+dota2 = []
+
+[dependencies]
+dota-review = { path = "../dota-review" }
+
 [dev-dependencies]
 dk2b-report-types = { path = "../report-types" }
 serde_json = "1"

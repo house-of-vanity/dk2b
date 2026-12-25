@@ -1,5 +1,4 @@
 use crate::entities::{Catalog, Entity};
-use dk2b_dota_assets::reference::Bundle;
 use serde_json::Value;
 
 /// Recorded values take precedence. Ranges express an unresolved selectable
@@ -159,7 +158,11 @@ const ATTR_KEYS: [&[&str]; 3] = [
 ];
 
 impl HeroStats {
-    pub(crate) fn from_snapshot(raw: &Value, catalog: &Catalog, pinned: Option<&Bundle>) -> Self {
+    pub(crate) fn from_snapshot(
+        raw: &Value,
+        catalog: &Catalog,
+        pinned: Option<(&Value, &Value)>,
+    ) -> Self {
         let hero = &raw["hero"];
         let name = hero["name"]
             .as_str()
@@ -206,7 +209,7 @@ impl HeroStats {
             let treads = id.starts_with("power_treads");
             let lookup = if treads { "power_treads" } else { id };
             let current = catalog.item(lookup);
-            let pinned_item = pinned.and_then(|b| b.items.get(lookup));
+            let pinned_item = pinned.and_then(|b| b.0.get(lookup));
             // Neutral enhancements have tier-specific values. GSI item_level
             // is not the neutral tier; take the range unless tier is explicit.
             let tier = if slot.starts_with("neutral") {
@@ -327,7 +330,7 @@ impl HeroStats {
                 let d = definition(catalog, "abilities", id);
                 if let Some(v) = bonus(
                     d,
-                    pinned.and_then(|b| b.abilities.get(id)),
+                    pinned.and_then(|b| b.1.get(id)),
                     "passive_attack_range_bonus",
                     Some(lvl),
                 ) {
@@ -556,11 +559,12 @@ mod tests {
     #[test]
     fn exact_build_item_values_precede_current_catalog() {
         let c = catalog();
-        let pinned = Bundle {
+        let pinned = dk2b_dota_assets::reference::Bundle {
             items: json!({"wraith_band":{"values":{"bonus_strength":"4"}}}),
             ..Default::default()
         };
-        let stats = HeroStats::from_snapshot(&snapshot(), &c, Some(&pinned));
+        let stats =
+            HeroStats::from_snapshot(&snapshot(), &c, Some((&pinned.items, &pinned.abilities)));
         assert_eq!(stats.attrs[0], Some(Span::estimated(47.)));
     }
 }

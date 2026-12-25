@@ -1,13 +1,14 @@
 FROM rust:bookworm AS build
 WORKDIR /build
+ARG BUDDY_REPORT_GAMES=dota2
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 COPY Cargo.lock ./
 RUN rustup target add wasm32-unknown-unknown \
     && cargo install wasm-bindgen-cli --locked --version "$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"]=="wasm-bindgen"))')"
 COPY Cargo.toml ./
 COPY rust/ rust/
-RUN python3 rust/reports-web/build.py \
-    && cargo build --locked --release -p dk2b-reports
+RUN python3 rust/reports-web/build.py --games "$BUDDY_REPORT_GAMES" \
+    && cargo build --locked --release -p dk2b-reports --no-default-features --features "$BUDDY_REPORT_GAMES"
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \

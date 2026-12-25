@@ -14,13 +14,14 @@ def build():
     parser.add_argument("--wasm-bindgen", default=os.environ.get("WASM_BINDGEN", "wasm-bindgen"))
     parser.add_argument("--out", type=Path, default=root / "target/reports-web")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--games", default=os.environ.get("BUDDY_REPORT_GAMES", "dota2"))
     args = parser.parse_args()
     common = ["--locked"] + (["--offline"] if args.offline else [])
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", *common], cwd=root))
     target = Path(metadata["target_directory"])
     subprocess.run(["cargo", "build", "--release", "-p", "dk2b-reports-web",
-                    "--target", "wasm32-unknown-unknown", *common], cwd=root, check=True)
+                    "--target", "wasm32-unknown-unknown", "--no-default-features", "--features", args.games, *common], cwd=root, check=True)
     args.out.mkdir(parents=True, exist_ok=True)
     subprocess.run([args.wasm_bindgen, "--target", "web", "--no-typescript", "--out-name", "reports",
                     "--out-dir", str(args.out),

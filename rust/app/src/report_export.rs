@@ -51,6 +51,7 @@ pub(crate) fn export(
         },
     )?;
     let report = Report {
+        game_id: dk2b_report_types::DOTA_GAME_ID.into(),
         version: dk2b_report_types::VERSION,
         id: id.to_owned(),
         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -73,6 +74,7 @@ pub(crate) fn export(
             "notes": crate::dev_notes::notes(&db, match_id)?,
             "heroes": crate::kill_events::heroes(&db, match_id)?,
             "events": crate::kill_events::local_marks(&db, match_id)?,
+            "kills": crate::kill_events::kills(&db, match_id, i64::MAX,None,-1)?,
             "tavern": crate::tavern::intervals(&db, match_id)?,
             "sessions": sessions(&db, match_id)?,
         }),

@@ -2,6 +2,7 @@ CREATE TABLE IF NOT EXISTS dk2b_reports (
     seq bigserial UNIQUE NOT NULL, id text PRIMARY KEY, sender text NOT NULL,
     digest text NOT NULL, metadata json NOT NULL, received_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE dk2b_reports ADD COLUMN IF NOT EXISTS review_index json;
 CREATE TABLE IF NOT EXISTS dk2b_report_packets (
     report_id text NOT NULL REFERENCES dk2b_reports ON DELETE CASCADE,
     id bigint NOT NULL, session_id bigint NOT NULL, received_ms bigint NOT NULL,

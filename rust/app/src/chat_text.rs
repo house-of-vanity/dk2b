@@ -303,7 +303,9 @@ impl ChatText {
             .as_ref()
             .and_then(|(_, bundle, _)| bundle.as_ref());
         card.hero_stats = Some(crate::entity_tooltip::HeroStats::from_snapshot(
-            raw, &catalog, pinned,
+            raw,
+            &catalog,
+            pinned.map(|b| (&b.items, &b.abilities)),
         ));
     }
 
@@ -743,5 +745,31 @@ mod tests {
                 assert!(ui.min_rect().height() > 40.0, "Text did not wrap into multiple rows");
             });
         });
+    }
+}
+
+impl dota_review::icons::Catalog for ChatText {
+    fn attach_hero_tooltip(
+        &self,
+        response: &egui::Response,
+        painted: egui::Rect,
+        name: &str,
+        snapshot: &serde_json::Value,
+    ) -> bool {
+        self.attach_hero_tooltip(response, painted, name, snapshot);
+        true
+    }
+    fn definition(&self, kind: &str, name: &str) -> Option<serde_json::Value> {
+        self.with_definition(kind, name, |v| v.cloned())
+    }
+    fn attach_tooltip(
+        &self,
+        response: &egui::Response,
+        painted: egui::Rect,
+        kind: &str,
+        name: &str,
+        status: Option<(String, egui::Color32)>,
+    ) -> bool {
+        self.attach_tooltip(response, painted, kind, name, status)
     }
 }

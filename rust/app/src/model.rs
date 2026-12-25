@@ -190,20 +190,7 @@ pub struct MatchDetail {
     pub timeline: ArchiveTimeline,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct GraphSample {
-    pub radiant_kills: Option<f64>,
-    pub dire_kills: Option<f64>,
-    pub radiant_net_worth: Option<f64>,
-    pub dire_net_worth: Option<f64>,
-    pub clock: f64,
-    pub gpm: Option<f64>,
-    pub xpm: Option<f64>,
-    pub gold: Option<f64>,
-    pub team_gold_lead: Option<f64>,
-    pub kill_lead: Option<f64>,
-}
+pub use dota_review::GraphSample;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CombatHistory {
@@ -217,39 +204,7 @@ pub struct CombatHistory {
     pub final_stats: [FinalPlayerStats; 10],
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FinalPlayerStats {
-    pub kills: Option<u64>,
-    pub deaths: Option<u64>,
-    pub assists: Option<u64>,
-    pub gpm: Option<u64>,
-    pub xpm: Option<u64>,
-    /// Explicit cumulative gold only; never GPM * duration or net worth.
-    pub total_gold: Option<u64>,
-    pub gold_balance: Option<u64>,
-    pub observed_clock: Option<f64>,
-    pub observed_kills_min: Option<u64>,
-    pub observed_deaths_min: Option<u64>,
-}
-
-impl FinalPlayerStats {
-    /// Reported counter, or a stronger lower bound from the deduplicated log.
-    /// The second result indicates that the value is an observed minimum.
-    pub fn kda_metric(&self, index: usize) -> (Option<u64>, bool) {
-        let (reported, minimum) = match index {
-            0 => (self.kills, self.observed_kills_min),
-            1 => (self.deaths, self.observed_deaths_min),
-            2 => (self.assists, None),
-            _ => return (None, false),
-        };
-        if let Some(n) = minimum.filter(|n| *n > 0 && reported.is_none_or(|r| *n > r)) {
-            (Some(n), true)
-        } else {
-            (reported, false)
-        }
-    }
-}
+pub use dota_review::scoreboard::{FinalPlayerStats, HeroKill};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ArchivedParticipant {
@@ -258,13 +213,6 @@ pub enum ArchivedParticipant {
         endpoint_id: String,
         nickname: String,
     },
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct HeroKill {
-    pub clock: f64,
-    pub killer: Option<u8>,
-    pub victim: Option<u8>,
 }
 
 pub use dk2b_report_types::{ArchiveTimeline, LocalCombatEvent, LocalCombatKind, TavernInterval};
@@ -444,33 +392,7 @@ pub struct OverlayPlan {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PurchaseOption {
-    pub item: String,
-    pub reason: String,
-    #[serde(default)]
-    pub reason_ru: String,
-    #[serde(default)]
-    pub reasons: std::collections::BTreeMap<String, String>,
-    pub cost: u64,
-}
-
-impl PurchaseOption {
-    pub fn reason_for(&self, language: crate::i18n::Language) -> &str {
-        if let Some(text) = self
-            .reasons
-            .get(language.code())
-            .filter(|s| !s.trim().is_empty())
-        {
-            return text;
-        }
-        if language == crate::i18n::Language::Russian && !self.reason_ru.trim().is_empty() {
-            return &self.reason_ru;
-        }
-        language.text(&self.reason)
-    }
-}
-
+pub use dota_review::recommendations::PurchaseOption;
 #[cfg(test)]
 mod localization_tests {
     use super::*;

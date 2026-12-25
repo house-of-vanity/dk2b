@@ -1,58 +1,9 @@
 use crate::{model::GraphSample, store::Store};
 use anyhow::Result;
+pub(crate) use dota_review::graph_sample as sample;
 use rusqlite::params;
 use serde_json::Value;
-fn number(v: &Value) -> Option<f64> {
-    v.as_f64()
-        .or_else(|| v.as_str()?.parse().ok())
-        .filter(|v| v.is_finite() && *v >= 0.)
-}
-fn total(raw: &Value, side: &str) -> Option<f64> {
-    let team = raw["player"][side].as_object()?;
-    let mut slots = [None; 5];
-    let name = if side == "team2" { "radiant" } else { "dire" };
-    for p in team.values() {
-        if p["team_name"].as_str().is_some_and(|t| t != name) {
-            continue;
-        }
-        let i = crate::draft::player_slot(p, Some(name)).map(|i| (i % 5) as usize)?;
-        if slots[i].is_some() {
-            return None;
-        }
-        slots[i] = number(&p["net_worth"]);
-    }
-    slots.into_iter().try_fold(0., |sum, v| Some(sum + v?))
-}
-// At the horn Dota reports cumulative income divided by near-zero elapsed
-// match time. The raw rate is not useful until enough game time has elapsed.
-const RATE_START: f64 = 30.;
-pub(crate) fn sample(clock: f64, raw: &Value) -> GraphSample {
-    let radiant_net_worth = total(raw, "team2");
-    let dire_net_worth = total(raw, "team3");
-    let radiant_kills = number(&raw["map"]["radiant_score"]);
-    let dire_kills = number(&raw["map"]["dire_score"]);
-    GraphSample {
-        clock,
-        gpm: (clock >= RATE_START)
-            .then(|| number(&raw["player"]["gpm"]))
-            .flatten(),
-        xpm: (clock >= RATE_START)
-            .then(|| number(&raw["player"]["xpm"]))
-            .flatten(),
-        gold: number(&raw["player"]["gold"]).or_else(|| {
-            Some(
-                number(&raw["player"]["gold_reliable"])?
-                    + number(&raw["player"]["gold_unreliable"])?,
-            )
-        }),
-        radiant_net_worth,
-        dire_net_worth,
-        radiant_kills,
-        dire_kills,
-        team_gold_lead: radiant_net_worth.zip(dire_net_worth).map(|(a, b)| a - b),
-        kill_lead: radiant_kills.zip(dire_kills).map(|(a, b)| a - b),
-    }
-}
+
 impl Store {
     pub(crate) fn graphs(&self, id: i64) -> Result<Vec<GraphSample>> {
         let (first, last): (Option<f64>, Option<f64>) = self.db.query_row(

@@ -6,6 +6,7 @@ on:
       - 'buddy/**'
       - 'rust/app/**'
       - 'rust/buddy-widgets/**'
+      - 'rust/dota-review/**'
       - 'rust/locales/**'
       - 'Cargo.*'
       - '.github/workflows/ui-contract.yml'
@@ -15,6 +16,7 @@ on:
       - 'buddy/**'
       - 'rust/app/**'
       - 'rust/buddy-widgets/**'
+      - 'rust/dota-review/**'
       - 'rust/locales/**'
       - 'Cargo.*'
       - '.github/workflows/ui-contract.yml'
@@ -61,6 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p buddy-widgets shell::tests
+          cargo test --locked -p dota-review
           cargo test --locked -p dk2b --lib ui::review_layout_tests
       - name: Cross-plugin desktop and Gamescope scale
         run: cargo test --locked --manifest-path buddy/Cargo.toml --bin buddy platform::tests

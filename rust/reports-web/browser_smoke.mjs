@@ -1,12 +1,17 @@
 // Live-browser smoke for the report receiver. Pass a URL ending in #<report UUID>.
 import { parseArgs } from "node:util";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import assert from "node:assert/strict";
 import { setTimeout as wait } from "node:timers/promises";
 
+// Node 20 exposes the native WebSocket behind this flag; newer Node needs no flag.
+if (typeof WebSocket === "undefined") {
+    const child = spawnSync(process.execPath, ["--experimental-websocket", ...process.argv.slice(1)], {stdio:"inherit"});
+    process.exit(child.status ?? 1);
+}
 const { values: opt } = parseArgs({ options: Object.fromEntries(
     ["url", "packet-id", "clock", "hero", "browser", "screenshots"].map(k => [k, {type:"string"}])) });
 for (const name of ["url", "packet-id", "clock", "hero"]) {
@@ -49,7 +54,7 @@ try {
     ws=new WebSocket(target);
     await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
     let seq=0;
-    const pending=new Map(), errors=[], packets=[];
+    const pending=new Map(), errors=[], packets=[]; let reviewLoaded=false;
     ws.onmessage=e=>{
         const msg=JSON.parse(e.data);
         const promise=pending.get(msg.id);
@@ -64,6 +69,7 @@ try {
         if(msg.method==="Network.responseReceived") {
             const r=msg.params.response;
             if(r.url.includes("/packets/")) packets.push({url:new URL(r.url),status:r.status});
+            if(r.url.endsWith("/review") && r.status===200) reviewLoaded=true;
         }
     };
     function cdp(method,params={}) {
@@ -122,7 +128,7 @@ try {
         assert.fail("Timeline did not load packet "+packet.id+" at "+expectedClock+"; last response "+packets.at(-1)?.url);
     }
     for(const [width,height] of [[1190,800],[390,710]]){
-        packets.length=0;
+        packets.length=0; reviewLoaded=false;
         await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
         // Leaving the document ensures both sizes independently restore the bookmarked packet.
         await cdp("Page.navigate",{url:"about:blank"});
@@ -141,7 +147,7 @@ try {
             const right=packets.some(r=>r.status===200 &&
                 r.url.pathname.endsWith("/packets/"+opt["packet-id"]) &&
                 Number(r.url.searchParams.get("clock"))===seconds);
-            if(lastState.started && right && lastState.rendered?.endsWith("#"+opt["packet-id"]) && lastState.title.toLowerCase().startsWith(expectedHero+" · "+expectedTime)) {
+            if(lastState.started && right && reviewLoaded && lastState.rendered?.endsWith("#"+opt["packet-id"]) && lastState.title.toLowerCase().startsWith(expectedHero+" · "+expectedTime)) {
                 ok=true; break;
             }
             if(errors.length) break;
@@ -180,7 +186,7 @@ try {
     }
     assert.equal(errors.length,0,errors.join("\n"));
 } finally {
-    if (ws?.readyState===WebSocket.OPEN) ws.close();
+    if (ws && ws.readyState===WebSocket.OPEN) ws.close();
     proc.kill();
     await Promise.race([exited, wait(2500)]);
     assert.equal(path.dirname(path.resolve(profile)),path.resolve(os.tmpdir()));

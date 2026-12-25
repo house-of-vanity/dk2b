@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 
 pub const VERSION: u32 = 1;
+pub const DOTA_GAME_ID: &str = "dota2";
+fn legacy_game_id() -> String {
+    DOTA_GAME_ID.into()
+}
 pub const MAX_COMMENT_BYTES: usize = 8192;
 
 /// Per-reviewer selection. Empty provider uses the receiver's environment defaults.
@@ -55,6 +59,8 @@ pub struct Report {
     /// Sealed, immutable game facts used for this match. Absent on legacy reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<Value>,
+    #[serde(default = "legacy_game_id")]
+    pub game_id: String,
     pub version: u32,
     pub id: String,
     pub agent_version: String,

@@ -1230,6 +1230,7 @@ dependencies = [
  "dk2b-overlay-wire",
  "dk2b-report-types",
  "dk2b-report-wire",
+ "dota-review",
  "eframe",
  "fs2",
  "futures-util",
@@ -1354,6 +1355,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
+]
+
+[[package]]
+name = "dota-review"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dk2b-locales",
+ "dk2b-report-types",
+ "egui",
+ "image",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

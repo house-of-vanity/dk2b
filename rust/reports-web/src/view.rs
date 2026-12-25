@@ -29,7 +29,7 @@ pub fn row(ui: &mut Ui, entry: &Entry, selected: bool, icons: &mut Icons, inbox:
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let key = entry.hero.trim_start_matches("npc_dota_hero_");
-    let title = entity_name(key);
+    let title = if crate::plugins::supports(&entry.game_id){entity_name(key)}else{entry.game_id.clone()};
     icons.draw(&mut child, inbox, "heroes", key, vec2(40., 26.), &title);
     let nickname = entry
         .nickname
@@ -138,13 +138,27 @@ pub fn header(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, i
         })
         .inner;
     if let Some((low, high)) = review.bounds() {
-        let (seek, _) = crate::timeline::rail(
+        let catalog = icons.review_catalog(review.report.reference.as_ref());
+        let local = review.report.summary.hero.clone();
+        let analytics =
+            review
+                .index
+                .as_ref()
+                .map(|index| dota_review::timeline_analytics::Analytics {
+                    items: &index.activity.items,
+                    deaths: &index.deaths.deaths,
+                    icons,
+                    chat: &catalog,
+                    local_hero: Some(&local),
+                });
+        let (seek, _) = dota_review::timeline::rail(
             ui,
             [low, high],
             review.clock().unwrap_or(low),
             &review.timeline,
             &review.heroes,
             clock_label,
+            analytics,
         );
         if let Some(clock) = seek {
             review.seek(clock);
@@ -161,69 +175,6 @@ pub fn header(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, i
         ))
         .color(MUTED),
     );
-}
-
-fn metrics(ui: &mut Ui, raw: &Value, lang: Lang) {
-    let hero = &raw["hero"];
-    let player = &raw["player"];
-    let metrics = [
-        (lang.text("Level"), fallback(&hero["level"])),
-        (
-            "HP",
-            format!(
-                "{} / {}",
-                fallback(&hero["health"]),
-                fallback(&hero["max_health"])
-            ),
-        ),
-        (
-            "MP",
-            format!(
-                "{} / {}",
-                fallback(&hero["mana"]),
-                fallback(&hero["max_mana"])
-            ),
-        ),
-        (
-            "K / D / A",
-            format!(
-                "{} / {} / {}",
-                fallback(&player["kills"]),
-                fallback(&player["deaths"]),
-                fallback(&player["assists"])
-            ),
-        ),
-        (lang.text("Gold"), fallback(&player["gold"])),
-        ("GPM", fallback(&player["gpm"])),
-        ("XPM", fallback(&player["xpm"])),
-    ];
-    let width = ui.available_width().min(ui.clip_rect().width());
-    let gap = ui.spacing().item_spacing.x;
-    let columns = (((width + gap) / (96. + gap)) as usize).clamp(1, metrics.len());
-    let cell_width = ((width - gap * (columns - 1) as f32) / columns as f32).clamp(1., 135.);
-    for row in metrics.chunks(columns) {
-        ui.horizontal(|ui| {
-            for (label, value) in row {
-                let (r, _) = ui.allocate_exact_size(vec2(cell_width, 43.), egui::Sense::hover());
-                let painter = ui.painter_at(r);
-                painter.rect_filled(r, 4., PANEL);
-                painter.text(
-                    r.left_top() + vec2(7., 5.),
-                    egui::Align2::LEFT_TOP,
-                    label,
-                    egui::FontId::proportional(11.),
-                    MUTED,
-                );
-                painter.text(
-                    r.left_bottom() + vec2(7., -4.),
-                    egui::Align2::LEFT_BOTTOM,
-                    value,
-                    egui::FontId::proportional(15.),
-                    Color32::WHITE,
-                );
-            }
-        });
-    }
 }
 
 fn slots(ui: &mut Ui, raw: &Value, icons: &mut Icons, inbox: &Inbox, kind: &str, lang: Lang) {
@@ -283,12 +234,17 @@ fn slots(ui: &mut Ui, raw: &Value, icons: &mut Icons, inbox: &Inbox, kind: &str,
     });
 }
 
-fn shop(ui: &mut Ui, review: &Review, lang: Lang, icons: &mut Icons, inbox: &Inbox) {
+fn shop(
+    ui: &mut Ui,
+    report: &dk2b_report_types::Report,
+    packet_id: i64,
+    clock: Option<f64>,
+    lang: Lang,
+    icons: &mut Icons,
+    inbox: &Inbox,
+) {
     ui.label(RichText::new(lang.text("Recorded recommendations")).strong());
-    let Some(plan) = review
-        .report
-        .plan_at(review.cursor.packet_id, review.clock())
-    else {
+    let Some(plan) = report.plan_at(packet_id, clock) else {
         ui.weak(lang.text("No recommendation recorded at this moment"));
         return;
     };
@@ -346,43 +302,176 @@ fn shop(ui: &mut Ui, review: &Review, lang: Lang, icons: &mut Icons, inbox: &Inb
 }
 
 pub fn snapshot(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons, inbox: &Inbox) {
-    ScrollArea::vertical()
+    let cursor = review.clock();
+    let mut seek = None;
+    let catalog = icons.review_catalog(review.report.reference.as_ref());
+    let Some((raw, peers)) = &review.frame else {
+        if !review.failed_frame {
+            skeleton(ui, lang.text("Loading snapshot…"), 3);
+        }
+        return;
+    };
+    let background = icons.terrain(ui.ctx(), raw);
+    let combat = dota_review::scoreboard::Combat {
+        heroes: review.heroes.clone(),
+        party_names: Default::default(),
+        kills: serde_json::from_value(review.report.timeline["kills"].clone()).unwrap_or_else(
+            |_| {
+                let local =
+                    dota_review::player_slot(&raw["player"], raw["player"]["team_name"].as_str())
+                        .map(|n| n as u8);
+                review
+                    .timeline
+                    .events
+                    .iter()
+                    .filter_map(|e| {
+                        let actor = local?;
+                        let other = e
+                            .other_slot
+                            .and_then(|n| u8::try_from(n).ok())
+                            .filter(|n| *n < 10);
+                        Some(dota_review::scoreboard::HeroKill {
+                            clock: e.clock,
+                            killer: if e.kind == dk2b_report_types::LocalCombatKind::Kill {
+                                Some(actor)
+                            } else {
+                                other
+                            },
+                            victim: if e.kind == dk2b_report_types::LocalCombatKind::Death {
+                                Some(actor)
+                            } else {
+                                other
+                            },
+                        })
+                    })
+                    .collect()
+            },
+        ),
+    };
+    let score_peers: Vec<_> = peers
+        .iter()
+        .filter_map(|p| {
+            Some(dota_review::scoreboard::Peer {
+                state: &p.state,
+                team: p.state["player"]["team_name"].as_str()?,
+                nickname: &p.nickname,
+                clock: p.observed_clock,
+                stale: p.stale,
+            })
+        })
+        .collect();
+    let stats = |ui: &mut Ui, icons: &mut Icons| {
+        dota_review::theme::surface().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            dota_review::hud::review_packet(ui, raw, icons, &catalog, true);
+        });
+        dota_review::scoreboard::scoreboard(
+            icons,
+            &catalog,
+            ui,
+            raw,
+            &score_peers,
+            Some(&combat),
+            cursor,
+        );
+    };
+    let index = review.index.as_ref();
+    egui::ScrollArea::vertical()
         .id_salt(("snapshot", &review.report.id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            shop(ui, review, lang, icons, inbox);
-            ui.separator();
-            let Some((raw, peers)) = &review.frame else {
-                if !review.failed_frame {
-                    skeleton(ui, lang.text("Loading snapshot…"), 3);
+            if ui.available_width() >= 780. && index.is_some() {
+                ui.set_max_height(ui.ctx().content_rect().height().max(540.));
+                dota_review::theme::overview_columns(ui, false, |ui, column| {
+                    use dota_review::theme::OverviewColumn::*;
+                    let index = index.unwrap();
+                    match column {
+                        Stats => {
+                            stats(ui, icons);
+                            seek =
+                                dota_review::graphs::show(ui, &index.graphs, cursor, true).or(seek);
+                        }
+                        Recommendations => {
+                            seek = dota_review::recommendation_log::show(
+                                ui,
+                                &index.recommendations,
+                                cursor,
+                                icons,
+                                &catalog,
+                            )
+                            .or(seek)
+                        }
+                        Map | MapWithLog => {
+                            if column == MapWithLog {
+                                seek = dota_review::recommendation_log::compact(
+                                    ui,
+                                    &index.recommendations,
+                                    cursor,
+                                    icons,
+                                    &catalog,
+                                )
+                                .or(seek);
+                            }
+                            seek = dota_review::review_activity::show(
+                                ui,
+                                &index.activity,
+                                cursor,
+                                true,
+                                background.as_ref(),
+                                icons,
+                                &catalog,
+                            )
+                            .or(seek);
+                        }
+                    }
+                });
+            } else {
+                stats(ui, icons);
+                if let Some(index) = index {
+                    seek = dota_review::graphs::show(ui, &index.graphs, cursor, true).or(seek);
+                    seek = dota_review::recommendation_log::compact(
+                        ui,
+                        &index.recommendations,
+                        cursor,
+                        icons,
+                        &catalog,
+                    )
+                    .or(seek);
+                    seek = dota_review::review_activity::show(
+                        ui,
+                        &index.activity,
+                        cursor,
+                        true,
+                        background.as_ref(),
+                        icons,
+                        &catalog,
+                    )
+                    .or(seek);
+                } else if let Some(error) = &review.index_error {
+                    ui.weak(error);
+                } else {
+                    ui.spinner();
+                    ui.weak(lang.text("Loading snapshot…"));
                 }
-                return;
-            };
-            metrics(ui, raw, lang);
-            slots(ui, raw, icons, inbox, "abilities", lang);
-            slots(ui, raw, icons, inbox, "items", lang);
+            }
+            ui.separator();
+            shop(
+                ui,
+                &review.report,
+                review.cursor.packet_id,
+                cursor,
+                lang,
+                icons,
+                inbox,
+            );
             if !peers.is_empty() {
                 ui.separator();
                 ui.strong(lang.text("Party"));
                 for p in peers {
-                    ui.horizontal_wrapped(|ui| {
-                        let key = p.state["hero"]["name"]
-                            .as_str()
-                            .unwrap_or("")
-                            .trim_start_matches("npc_dota_hero_");
-                        let hero = entity_name(key);
-                        icons.draw(ui, inbox, "heroes", key, vec2(40., 25.), &hero);
-                        ui.label(&p.nickname);
-                        ui.weak(hero);
-                        ui.small(clock_text(Some(p.observed_clock)));
-                        if p.stale {
-                            ui.weak(lang.text("Last seen"));
-                        }
-                    });
+                    ui.label(&p.nickname);
                     slots(ui, &p.state, icons, inbox, "abilities", lang);
                 }
             }
-            ui.separator();
             ui.collapsing(lang.text("Raw snapshot"), |ui| {
                 let text = review
                     .formatted
@@ -390,6 +479,10 @@ pub fn snapshot(ui: &mut Ui, review: &mut Review, lang: Lang, icons: &mut Icons,
                 ui.add(egui::Label::new(RichText::new(text.as_str()).monospace().size(12.)).wrap());
             });
         });
+    if let Some(clock) = seek {
+        review.seek(clock);
+        ui.ctx().request_repaint();
+    }
 }
 
 pub fn player_chat(ui: &mut Ui, review: &Review, lang: Lang, icons: &mut Icons, inbox: &Inbox) {

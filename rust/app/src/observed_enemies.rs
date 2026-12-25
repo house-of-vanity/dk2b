@@ -4,8 +4,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::LazyLock;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct Evidence {
@@ -64,31 +63,8 @@ struct Fields {
 
 type Observations = BTreeMap<&'static str, (Side, Fields)>;
 
-static HEROES: LazyLock<HashMap<&'static str, u16>> = LazyLock::new(|| {
-    include_str!("../assets/hero_attack_types.txt")
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            Some((parts.next()?, parts.nth(1)?.parse().ok()?))
-        })
-        .collect()
-});
-
-pub(crate) fn hero(name: &str) -> Option<&'static str> {
-    HEROES
-        .get_key_value(name.strip_prefix("npc_dota_hero_").unwrap_or(name))
-        .map(|(key, _)| *key)
-}
-
-fn hero_by_id(value: &Value) -> Option<&'static str> {
-    let id = u16::try_from(value.as_u64()?).ok()?;
-    HEROES.iter().find_map(|(&name, &number)| (id == number).then_some(name))
-}
-
-pub(crate) fn player_hero(unit: &Value) -> Option<&'static str> {
-    unit["name"].as_str().and_then(hero).or_else(|| hero_by_id(&unit["id"]))
-}
-
+use dota_review::hero_identity::hero_by_id;
+pub(crate) use dota_review::hero_identity::{hero, player_hero};
 fn enemy_team(packet: &Value) -> Option<u8> {
     if packet
         .pointer("/player/activity")
@@ -132,9 +108,11 @@ pub(crate) fn draft_candidates(packet: &Value, radiant: bool) -> BTreeSet<&'stat
     let picks = &packet["draft"][if radiant { "team2" } else { "team3" }];
     let mut result: BTreeSet<_> = (0..5).filter_map(|n| pick(picks, n)).collect();
     if let Some(enemy) = enemy_team(packet) {
-        result.extend(minimap(packet, enemy).filter_map(|(hero,side)| {
-            ((side == Side::Enemy) == (team == enemy)).then_some(hero)
-        }));
+        result.extend(
+            minimap(packet, enemy).filter_map(|(hero, side)| {
+                ((side == Side::Enemy) == (team == enemy)).then_some(hero)
+            }),
+        );
     }
     result
 }

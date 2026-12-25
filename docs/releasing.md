@@ -33,8 +33,11 @@ catalog signing key, or long-running Arch Repo wait job is needed for either.
 ## One-time setup
 
 Enable Actions on the GitHub mirror. GitHub supplies its own release token.
-The separate report-server DockerHub workflow still uses its existing
-`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets.
+The separate report-server workflow tests the WASM and native receiver, then
+publishes SHA and release tags to `ghcr.io/house-of-vanity/dk2b-reports`.
+Docker Hub publication remains enabled when `DOCKERHUB_USERNAME` and
+`DOCKERHUB_TOKEN` are configured. A missing Docker Hub secret no longer
+prevents building and validating the image. See rust/reports-server/README.md.
 
 The HomeLab deployment generates the dedicated dk2b OIDC policies from
 k8s-ng/apps/openartifact/policies/github-release-publishers.json during

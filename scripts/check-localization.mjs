@@ -10,7 +10,7 @@ const catalogs = new Map(fs.readdirSync(assets).filter(f=>f.endsWith('.tsv')).ma
 const english=catalogs.get('en');
 const errors=[];
 function walk(dir){return fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name)):[path.join(dir,e.name)]).filter(p=>p.endsWith('.rs'));}
-for(const file of [...walk(path.join(root,'rust/app/src')),...walk(path.join(root,'rust/reports-web/src'))]){
+for(const file of [...walk(path.join(root,'rust/app/src')),...walk(path.join(root,'rust/reports-web/src')),...walk(path.join(root,'rust/dota-review/src'))]){
   if(file.includes('tests'))continue;
   const source=fs.readFileSync(file,'utf8').split('#[cfg(test)]')[0];
   for(const match of source.matchAll(/(?:\.text\(|\.format\(|localized_format!\([^,]+,|\btr\([^,]+,)\s*("(?:\\.|[^"\\])*")/gs)){

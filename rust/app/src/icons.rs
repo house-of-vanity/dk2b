@@ -6,28 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Contain artwork in a cell without distorting its native aspect ratio.
-pub(crate) fn fitted_rect(bounds: egui::Rect, size: egui::Vec2) -> egui::Rect {
-    let factor = (bounds.width() / size.x.max(1.))
-        .min(bounds.height() / size.y.max(1.))
-        .max(0.);
-    egui::Rect::from_center_size(bounds.center(), size * factor)
-}
-pub(crate) fn paint_fitted(
-    painter: &egui::Painter,
-    bounds: egui::Rect,
-    texture: &TextureHandle,
-    tint: egui::Color32,
-) -> egui::Rect {
-    let rect = fitted_rect(bounds, texture.size_vec2());
-    painter.image(
-        texture.id(),
-        rect,
-        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-        tint,
-    );
-    rect
-}
+pub(crate) use dota_review::icons::{fitted_rect, paint_fitted};
 #[cfg(test)]
 #[test]
 fn artwork_aspect_ratio_is_preserved() {
@@ -197,5 +176,29 @@ impl Icons {
             .grayscale
             .as_ref()?;
         Some((gray.clone(), tint))
+    }
+}
+
+impl dota_review::icons::Icons for Icons {
+    fn get(&mut self, ctx: &egui::Context, kind: &str, name: &str) -> Option<TextureHandle> {
+        self.get(ctx, kind, name)
+    }
+    fn ability(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        state: &crate::readiness::State,
+    ) -> Option<(TextureHandle, egui::Color32)> {
+        self.ability(ctx, name, state)
+    }
+    fn spell_art(
+        &mut self,
+        ui: &egui::Ui,
+        name: &str,
+        state: &crate::readiness::State,
+        total: Option<f64>,
+        art: egui::Rect,
+    ) {
+        crate::overlay_dashboard::spell_art(ui, name, state, total, art, self);
     }
 }

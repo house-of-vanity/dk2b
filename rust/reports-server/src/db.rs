@@ -25,13 +25,20 @@ pub async fn has_receipt(db: &PgPool, sender: &str, id: &str, digest: &str) -> R
 }
 
 /// An ACK is issued only after this entire transaction commits, including every packet.
-pub async fn import(db: &PgPool, sender: &str, digest: &str, mut report: Report) -> Result<String> {
+pub async fn import(db: &PgPool, sender: &str, digest: &str, report: Report) -> Result<String> {
+    let game = crate::plugins::for_report(&report)?;
+    if has_receipt(db,sender,&report.id,digest).await? {return Ok(report.id.clone());}
+    let (mut report, review_index) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let index = game.index(&report)?;
+        Ok((report, index))
+    })
+    .await??;
     let id = report.id.clone();
     let packets = std::mem::take(&mut report.packets);
     let peers = std::mem::take(&mut report.teammates);
     let mut tx = db.begin().await?;
-    let inserted = sqlx::query("INSERT INTO dk2b_reports(id,sender,digest,metadata) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING")
-        .bind(&id).bind(sender).bind(digest).bind(Json(&report)).execute(&mut *tx).await?.rows_affected();
+    let inserted = sqlx::query("INSERT INTO dk2b_reports(id,sender,digest,metadata,review_index) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING")
+        .bind(&id).bind(sender).bind(digest).bind(Json(&report)).bind(Json(&review_index)).execute(&mut *tx).await?.rows_affected();
     if inserted == 0 {
         let same: bool =
             sqlx::query_scalar("SELECT sender=$2 AND digest=$3 FROM dk2b_reports WHERE id=$1")
@@ -53,7 +60,7 @@ pub async fn import(db: &PgPool, sender: &str, digest: &str, mut report: Report)
 
 pub async fn listing(db: &PgPool) -> Result<Vec<Value>> {
     let rows = sqlx::query(
-        "SELECT r.id, coalesce(nullif(btrim(metadata->>'nickname'),''),left(r.sender,12)) AS nickname, metadata->'summary'->>'hero' AS hero,
+        "SELECT r.id, coalesce(nullif(btrim(metadata->>'nickname'),''),left(r.sender,12)) AS nickname, metadata->'summary'->>'hero' AS hero, coalesce(metadata->>'game_id','dota2') AS game_id,
         metadata->>'comment' AS comment, coalesce((metadata->'cursor'->>'requested_clock')::float8,p.clock) AS clock,
         (metadata->>'created_ms')::bigint AS created_ms FROM dk2b_reports r
         JOIN dk2b_report_packets p ON p.report_id=r.id AND p.id=(metadata->'cursor'->>'packet_id')::bigint
@@ -62,7 +69,7 @@ pub async fn listing(db: &PgPool) -> Result<Vec<Value>> {
     .fetch_all(db)
     .await?;
     Ok(rows.iter().map(|r|json!({"id":r.get::<String,_>("id"),"nickname":r.get::<String,_>("nickname"),
-        "hero":r.get::<String,_>("hero"),"comment":r.get::<String,_>("comment"),
+        "hero":r.get::<String,_>("hero"),"game_id":r.get::<String,_>("game_id"),"comment":r.get::<String,_>("comment"),
         "created_ms":r.get::<i64,_>("created_ms"),"requested_clock":r.get::<Option<f64>,_>("clock")})).collect())
 }
 
@@ -271,4 +278,47 @@ async fn copy_peers(
         "Incomplete report peer copy"
     );
     Ok(())
+}
+
+pub async fn review_index(db: &PgPool, id: &str) -> Result<Option<Value>> {
+    use futures_util::TryStreamExt;
+    let Some(report) = manifest(db, id).await? else {
+        return Ok(None);
+    };
+    let game = crate::plugins::for_report(&report)?;
+    if let Some(Json(index)) = sqlx::query_scalar::<_, Json<Value>>(
+        "SELECT review_index FROM dk2b_reports WHERE id=$1 AND review_index IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?
+    {
+        if index["version"].as_u64() == Some(game.index_version as u64) {
+            return Ok(Some(index));
+        }
+    }
+    let mut builder = (game.builder)(&report);
+    let mut rows=sqlx::query("SELECT id,session_id,received_ms,clock,raw::text AS raw,raw_gzip FROM dk2b_report_packets WHERE report_id=$1 ORDER BY id").bind(id).fetch(db);
+    while let Some(row) = rows.try_next().await? {
+        builder = tokio::task::spawn_blocking(move || -> Result<_> {
+            let packet = Packet {
+                id: row.get("id"),
+                session_id: row.get("session_id"),
+                received_ms: row.get("received_ms"),
+                clock: row.get("clock"),
+                raw: decode_raw(row.get("raw"), row.get("raw_gzip"))?,
+            };
+            builder.observe(&packet);
+            Ok(builder)
+        })
+        .await??;
+    }
+    drop(rows);
+    let index = builder.finish(&report)?;
+    sqlx::query("UPDATE dk2b_reports SET review_index=$2 WHERE id=$1")
+        .bind(id)
+        .bind(Json(&index))
+        .execute(db)
+        .await?;
+    Ok(Some(index))
 }

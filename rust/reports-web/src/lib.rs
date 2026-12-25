@@ -1,3 +1,5 @@
+#[cfg(any(test,target_arch = "wasm32"))]
+mod plugins;
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
@@ -21,28 +23,17 @@ mod entity_tooltip;
 #[cfg(target_arch = "wasm32")]
 mod i18n;
 #[cfg(target_arch = "wasm32")]
-#[path = "../../app/src/phosphor.rs"]
-mod phosphor;
+use dota_review::phosphor;
 #[cfg(target_arch = "wasm32")]
 mod rich_text;
 #[cfg(target_arch = "wasm32")]
-#[path = "../../app/src/ui/timeline.rs"]
-mod timeline;
-#[cfg(target_arch = "wasm32")]
-mod model {
-    pub use dk2b_report_types::{ArchiveTimeline, LocalCombatEvent, LocalCombatKind};
-}
-#[cfg(target_arch = "wasm32")]
-const GREEN: egui::Color32 = app::MINT;
-#[cfg(target_arch = "wasm32")]
-const MUTED: egui::Color32 = app::MUTED;
-#[cfg(target_arch = "wasm32")]
-fn clock_label(clock: f64) -> String {
-    review::clock_text(Some(clock))
+mod history_row {
+    pub use dota_review::clock_label;
 }
 #[cfg(target_arch = "wasm32")]
 mod icons {
     pub use crate::app::Icons;
+    pub use dota_review::icons::fitted_rect;
 }
 #[cfg(target_arch = "wasm32")]
 mod assets {

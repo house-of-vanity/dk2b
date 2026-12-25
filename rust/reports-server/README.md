@@ -94,3 +94,37 @@ Run the following from the repository root:
 cargo build --release --locked -p dk2b -p dk2b-reports
 python rust/reports-web/build.py --out target/release/reports-web
 ```
+
+
+## Buddy report plugins and publication
+
+The report host registers compiled game plugins at startup; currently the Dota
+2 implementation is enabled by default (`dota2` Cargo feature). `GET /api/games`
+lists the supported game IDs and archive versions. The existing Iroh upload
+and receipt ALPNs, stable identity, database and archive version remain intact;
+legacy archives without `game_id` mean Dota 2. A new archive explicitly carries
+`game_id=dota2`. Unknown games are rejected before committing a report.
+
+`dota-review` supplies the common egui theme, layout, hero card, timeline,
+recommendations, charts, lane geometry, death evidence and heat map. Both
+desktop and WASM use it. The receiver builds a small versioned derived index
+from the received GSI snapshots, and computes it lazily for old reports.
+Original metadata and raw packets are unchanged. Terrain is resolved only
+against a verified recorded build; the server fetches the pinned reference and
+checks its fingerprint at runtime, never bundles terrain in the image.
+
+CI tests the portable plugin, server, and WASM target independently of package
+publication. The container is built and its assets checked before login.
+The canonical GHCR image is `ghcr.io/house-of-vanity/dk2b-reports`; the original
+Docker Hub `ultradesu/doka2-buddy` is published when its two repository secrets
+are available. Main publishes `latest` and short SHA; release tags publish that
+exact tag and short SHA. On Kubernetes, pin an already published release tag
+(or digest) instead of relying on `imagePullPolicy: Always`, which only pulls
+on pod start. Verify GHCR package visibility/pull access before switching an
+existing cluster. Preserve PostgreSQL, the data volume and Iroh identity.
+
+Run `cargo test --locked -p dota-review -p dk2b-report-types -p dk2b-reports-web -p dk2b-reports`
+and `cargo check --locked -p dk2b-reports-web --target wasm32-unknown-unknown`
+before release. For end-to-end testing, use the existing
+`scripts/report_smoke.py --agent ... --server ... --browser` with an isolated
+temporary PostgreSQL instance; never run it against production.

@@ -14,13 +14,15 @@ use wasm_bindgen::{JsCast, closure::Closure};
 
 pub const MINT: Color32 = Color32::from_rgb(116, 223, 190);
 pub const MUTED: Color32 = Color32::from_rgb(156, 177, 191);
-pub const PANEL: Color32 = Color32::from_rgb(25, 36, 48);
+pub const PANEL: Color32 = dota_review::theme::SURFACE;
 
 pub use dk2b_locales::Language as Lang;
 
 #[derive(Deserialize)]
 pub struct Entry {
     pub id: String,
+    #[serde(default = "crate::plugins::legacy_id")]
+    pub game_id:String,
     pub hero: String,
     pub comment: String,
     #[serde(default)]
@@ -56,6 +58,8 @@ pub enum Event {
     Chat(String, Result<Vec<Message>, String>),
     Sent(String, Result<(), String>),
     Icon(String, Option<egui::ColorImage>),
+    Terrain(Option<egui::ColorImage>),
+    ReviewIndex(String, Result<dota_review::report::ReviewIndex, String>),
     Reference(String, Result<HashMap<String, serde_json::Value>, String>),
     Defaults(Result<AnalystSettings, String>),
     Deleted(Vec<String>, Result<(), String>),
@@ -66,6 +70,8 @@ pub struct Icons {
     entries: HashMap<String, Option<TextureHandle>>,
     pub inbox: Inbox,
     pub catalog: Rc<crate::entities::Catalog>,
+    pub terrain: Option<TextureHandle>,
+    pub terrain_requested: bool,
     pub paragraphs: HashMap<u64, (String, std::sync::Arc<crate::chat_layout::MessageLayout>)>,
 }
 impl Default for Icons {
@@ -73,6 +79,8 @@ impl Default for Icons {
         Self {
             entries: HashMap::new(),
             inbox: Default::default(),
+            terrain: None,
+            terrain_requested: false,
             catalog: Rc::new(crate::entities::Catalog::from_datasets(HashMap::new())),
             paragraphs: HashMap::new(),
         }
@@ -204,22 +212,13 @@ fn valid_id(id: &str) -> bool {
 impl Reports {
     pub fn new(cc: &eframe::CreationContext<'_>, surface: web_sys::HtmlCanvasElement) -> Self {
         let ctx = &cc.egui_ctx;
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(17, 25, 33);
-        visuals.extreme_bg_color = Color32::from_rgb(12, 19, 26);
-        visuals.selection.bg_fill = Color32::from_rgb(39, 91, 85);
-        visuals.weak_text_color = Some(MUTED);
-        visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(215, 225, 232);
-        ctx.set_visuals(visuals);
+        ctx.set_visuals(egui::Visuals::dark());
         let mut fonts = egui::FontDefinitions::default();
         crate::phosphor::install(&mut fonts);
         crate::i18n::fonts::append(&mut fonts);
+        dota_review::theme::add_display_font(&mut fonts);
         ctx.set_fonts(fonts);
-        ctx.style_mut(|style| {
-            style
-                .text_styles
-                .insert(egui::TextStyle::Small, egui::FontId::proportional(11.));
-        });
+        ctx.style_mut(dota_review::theme::theme);
         let window = web_sys::window().expect("browser window");
         let repaint = ctx.clone();
         let hash_listener = Closure::<dyn FnMut()>::new(move || repaint.request_repaint());
@@ -389,9 +388,30 @@ impl Reports {
                 Event::Detail(id, result) if self.selected == id => {
                     self.detail_loading = false;
                     match result.and_then(|report| Review::new(*report)) {
-                        Ok(review) => self.detail = Some(review),
+                        Ok(review) => {
+                            self.detail = Some(review);
+                            let report_id = id.clone();
+                            net::get(
+                                ctx,
+                                &self.inbox,
+                                format!("/api/reports/{id}/review"),
+                                move |r| Event::ReviewIndex(report_id, r),
+                            );
+                        }
                         Err(e) => self.detail_error = Some(e),
                     }
+                }
+                Event::ReviewIndex(id, result) if self.selected == id => {
+                    if let Some(review) = self.detail.as_mut() {
+                        match result {
+                            Ok(index) => review.index = Some(index),
+                            Err(e) => review.index_error = Some(e),
+                        }
+                    }
+                }
+                Event::Terrain(image) => {
+                    self.icons.terrain = image
+                        .map(|i| ctx.load_texture("dota-terrain", i, egui::TextureOptions::LINEAR));
                 }
                 Event::Frame(report_id, cursor, result) if self.selected == report_id => {
                     let Some(review) = self.detail.as_mut() else {
@@ -465,6 +485,7 @@ impl eframe::App for Reports {
         self.events(ctx);
         let lang = self.lang;
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("reference-language"), lang));
+        self.icons.inbox = self.inbox.clone();
         self.settings(ctx);
         self.delete_confirmation(ctx);
         let wide = ctx.content_rect().width() >= 780.;
@@ -643,7 +664,7 @@ impl eframe::App for Reports {
                 }
                 return;
             };
-            view::header(ui, detail, lang, &mut self.icons, &self.inbox);
+            crate::plugins::header(ui, detail, lang, &mut self.icons, &self.inbox);
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Match, lang.text("Snapshot"));
                 if ui
@@ -658,7 +679,7 @@ impl eframe::App for Reports {
             });
             ui.separator();
             match self.tab {
-                Tab::Match => view::snapshot(ui, detail, lang, &mut self.icons, &self.inbox),
+                Tab::Match => crate::plugins::snapshot(ui, detail, lang, &mut self.icons, &self.inbox),
                 Tab::Player => view::player_chat(ui, detail, lang, &mut self.icons, &self.inbox),
                 Tab::Analyst => {
                     if let Some(e) = &self.chat_error {
@@ -875,5 +896,103 @@ impl Reports {
                 });
             ctx.request_repaint_after(Duration::from_secs(3));
         }
+    }
+}
+
+impl dota_review::icons::Icons for Icons {
+    fn get(&mut self, ctx: &egui::Context, kind: &str, name: &str) -> Option<TextureHandle> {
+        self.get(ctx, kind, name)
+    }
+}
+pub struct ReviewCatalog<'a> {
+    pub catalog: Rc<crate::entities::Catalog>,
+    pub reference: Option<&'a serde_json::Value>,
+    pub icons: RefCell<Icons>,
+}
+impl Icons {
+    pub fn review_catalog<'a>(&self, reference: Option<&'a serde_json::Value>) -> ReviewCatalog<'a> {
+        ReviewCatalog {
+            catalog: self.catalog.clone(),
+            reference,
+            icons: RefCell::new(Icons {
+                entries: self.entries.clone(),
+                inbox: self.inbox.clone(),
+                catalog: self.catalog.clone(),
+                ..Default::default()
+            }),
+        }
+    }
+    pub fn terrain(
+        &mut self,
+        ctx: &Context,
+        raw: &serde_json::Value,
+    ) -> Option<dota_review::review_map::MapBackground> {
+        dota_review::review_map::verified_build(raw)?;
+        if !self.terrain_requested {
+            self.terrain_requested = true;
+            net::terrain(ctx, &self.inbox);
+        }
+        dota_review::review_map::background(self.terrain.as_ref()?.id(), raw)
+    }
+}
+impl dota_review::icons::Catalog for ReviewCatalog<'_> {
+    fn definition(&self, kind: &str, name: &str) -> Option<serde_json::Value> {
+        self.catalog
+            .definition(&crate::entities::Entity {
+                kind: kind.into(),
+                name: name.into(),
+            })
+            .cloned()
+    }
+    fn attach_tooltip(
+        &self,
+        response: &egui::Response,
+        _: egui::Rect,
+        kind: &str,
+        name: &str,
+        status: Option<(String, Color32)>,
+    ) -> bool {
+        response.clone().on_hover_ui(|ui| {
+            if let Some((text, color)) = status {
+                ui.colored_label(color, text);
+            }
+            crate::entity_tooltip::show(
+                ui,
+                &mut self.icons.borrow_mut(),
+                &self.catalog,
+                &crate::entities::Entity {
+                    kind: kind.into(),
+                    name: name.into(),
+                },
+            );
+        });
+        response.hovered()
+    }
+    fn attach_hero_tooltip(
+        &self,
+        response: &egui::Response,
+        _: egui::Rect,
+        name: &str,
+        snapshot: &serde_json::Value,
+    ) -> bool {
+        response.clone().on_hover_ui(|ui| {
+            let pinned = self
+                .reference
+                .filter(|r| r["verified"] == true && r["version"] == snapshot["dk2b_game_version"] && self.catalog.definition(&crate::entities::Entity{kind:"heroes".into(),name:name.into()}).is_some())
+                .map(|r| (&r["items"], &r["abilities"]));
+            let stats =
+                crate::entity_tooltip::HeroStats::from_snapshot(snapshot, &self.catalog, pinned);
+            crate::entity_tooltip::show_hero_snapshot(
+                ui,
+                &mut self.icons.borrow_mut(),
+                &self.catalog,
+                &crate::entities::Entity {
+                    kind: "heroes".into(),
+                    name: name.into(),
+                },
+                &stats,
+            );
+        });
+        response.hovered()
     }
 }

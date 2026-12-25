@@ -19,23 +19,7 @@ pub struct ReplayData {
     pub simulated: Option<OverlayPlan>,
 }
 
-/// Actual recorded recommendation revisions, not replay simulations or regenerated advice.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RecommendationHistory {
-    pub entries: Vec<RecommendationRevision>,
-    pub omitted: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RecommendationRevision {
-    pub id: i64,
-    pub packet_id: i64,
-    pub clock: Option<f64>,
-    pub intent: String,
-    pub purchases: Vec<crate::model::PurchaseOption>,
-}
-
+pub use dota_review::recommendations::{RecommendationHistory, RecommendationRevision};
 #[derive(Default)]
 pub(crate) struct RecommendationCache(Option<(i64, i64, i64, RecommendationHistory)>);
 

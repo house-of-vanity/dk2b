@@ -1,6 +1,7 @@
 mod analyst;
 mod db;
 mod http;
+mod plugins;
 mod receive;
 
 use anyhow::{Context, Result, ensure};
